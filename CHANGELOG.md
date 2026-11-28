@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.41.0] - 2026-11-28
+
+The board (`prefix+a`, `orch board`) no longer drops keys you typed while it was busy.
+
+Example: on a busy machine you press `↓`, `Enter`, `→` quickly while the board is still reading git. Before, all three reached it at once, were read as one unknown key, and nothing happened. Now it reads them one by one: it picks the milestone, opens its files, and moves to the next milestone.
+
+### Fixed
+- **Keys typed while the board was busy were lost.** The board read up to 8 bytes at a time, so keys waiting together in the terminal became one string that matched no key. It now reads one key at a time: a whole escape sequence (arrows, Page Up and Page Down) or one character. This was the 1 failing check in the main CI run after 6.33.0 ("↓ picks a milestone and Enter opens its files"). That run was on a loaded machine, so the keys queued up.
+- **Keys typed while the board was starting were thrown away.** This was the 1 failing check in the main CI run after 6.34.0 ("the board popup: f shows the changed files"). On a busy machine the board took over a second to start, and the test typed `f` and `Enter` in that time. Two things lost them. Turning on key-by-key mode flushed what was already typed (now `TCSANOW`). The half-second guard against terminal replies at open dropped every key, not only the replies. It now drops only what a terminal sends by itself (focus, cursor or size reports, OSC strings, a lone Esc), so `f`, Enter and the arrows count. A new check types the keys before the board has started.
+- New checks type the keys in one go, and before the board has started. They fail before this fix and pass after it.
+
 ## [6.40.0] - 2026-11-28
 
 Tokens per milestone no longer miss a reply written in a job's last second. That also made the CI check "orch report: ... tokens per milestone" fail now and then (main CI after 6.34.0, PR #68).
