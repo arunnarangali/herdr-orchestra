@@ -6187,10 +6187,13 @@ def _thinking(mid):
     return (base or "?"), (eff or "default")
 
 
-def cmd_plan_team(st):
+def cmd_plan_team(st, summary=False):
     """orch plan team -> one row per milestone and one for the reviewer: which coder builds it, on which model and
-    thinking level, and whether the developer locked it. Then what can be picked instead."""
+    thinking level, and whether the developer locked it. Then what can be picked instead, and the "Keep this team?"
+    question with the team in one line. summary=True returns only that line (no printing)."""
     if run_mode(st) == "subagent":
+        if summary:
+            return ""
         print("SUBAGENT MODE: the subagents run on the models in your orch config (`/orch-mode` in Pi sets them), "
               "not on a team of panels, so there is no team table to change here.")
         return
@@ -6209,6 +6212,8 @@ def cmd_plan_team(st):
         base, eff = _thinking(ri.get("model")) if ri.get("model") else ("?", "?")
         rows.append(("Reviewer", "checks the reviewed steps", st["reviewer"], base, eff,
                      "" if ri.get("model") else "model not written in the plan"))
+    if summary:
+        return "; ".join(f"{r[0]} {r[2]} {r[3]}" + (f" {r[4]}" if r[4] not in ("", "?", "-") else "") for r in rows)
     head = ("Step", "What", "Coder", "Model", "Thinking", "Chosen")
     cut = lambda x: x if len(x) <= 30 else x[:29] + "…"
     rows = [tuple(cut(str(c)) for c in r) for r in rows]
@@ -6231,6 +6236,12 @@ def cmd_plan_team(st):
     if deny:
         print(f"Never allowed: {', '.join(deny)}")
     print("Change one: orch plan model <Mn|reviewer> <model>@<thinking>   (`auto` gives a step back to its level)")
+    print(f"ASK: Keep this team? ({cmd_plan_team(st, summary=True)})   (the question for your picker, with the team "
+          f"in it, after the plan cards and this table are in your chat)")
+
+
+def plan_not_started(st):
+    return all(st["tasks"][t]["status"] in ("pending", "needs-answer", "skipped") for t in st["order"])
 
 
 def _plan_section(lines, tid):
@@ -6439,6 +6450,13 @@ def cmd_plan(args):
         print(f"\nWARN no `Plain:` line for {', '.join(missing)}: add one sentence in plain words to each "
               f"(what the developer will get, no code words), then `orch sync`.")
     print("\nEvery detail (files, criteria, models, notes) stays in .orchestrate/plan.md.")
+    if plan_not_started(st):
+        if run_mode(st) != "subagent":
+            print()
+            cmd_plan_team(st)
+        print("\nSHOW IN CHAT: the developer does not see this output: your tool folds command output away (Antigravity, "
+              "Claude Code, Codex, Pi). Write these cards" + ("" if run_mode(st) == "subagent" else " and the team table")
+              + " in your own reply, as they are, before you ask anything or say go.")
 
 
 def cmd_events(args):

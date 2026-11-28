@@ -2,6 +2,21 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.39.0] - 2026-11-28
+
+The lead now writes the plan and the team in its chat before it asks "Keep this team?". Before, an Antigravity lead ran `orch plan show` as a command, the agent folded its output away ("ctrl+o to expand"), and the picker came up right after, so you were asked to keep a team you never saw.
+
+Example: after `/orch-plan` the lead's chat now has the milestone cards, then the team table (M1 codex-2 gpt-6.2-sol medium, M2 codex-1 gpt-6-luna high, Reviewer gpt-6.2-sol medium), and only then the picker: "Keep this team? (M1 codex-2 gpt-6.2-sol medium; M2 codex-1 gpt-6-luna high; Reviewer reviewer gpt-6.2-sol medium)". Even if the table scrolls away, the question still says who builds what.
+
+### Changed
+- **Plan playbook, step 10:** running `orch plan show` is not showing it. The lead copies the cards and the team table into its own reply (Antigravity, Claude Code, Codex and Pi all fold command output), in this order: cards, team table, question. The quick-run five lines are written in chat too.
+- **`orch plan show`**, before the run starts, ends with the team table and a `SHOW IN CHAT:` line telling the lead to write it all in its reply before asking anything. Once the run has started it is the cards only, as before. In subagent mode there is no team table.
+- **`orch plan team`** ends with an `ASK:` line: the "Keep this team?" question with the whole team in one line, for the lead's picker.
+- Docs: the lead page and the commands page say the same.
+
+### Not checked with the real tool
+Antigravity can't be downloaded where this was built; the order is a playbook rule, tested with simulated agents.
+
 ## [6.35.0] - 2026-11-28
 
 Antigravity (`agy`) panes now start on a model the lead chose for the step, taken from the models your agy account really has. Before, orch knew no agy model, so every agy pane started on whatever model was saved last with `/model` (often an old one).
