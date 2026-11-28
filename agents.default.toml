@@ -32,6 +32,9 @@
 #                 `orch agents sync` picks the fewest folders so each installed tool reads exactly ONE copy
 #                 of each skill (a skill in two folders it reads is listed twice), and removes orch's copies
 #                 from every other folder
+#   project_skills_reads  the skill folders INSIDE a repo the tool reads (relative to the repo), e.g. ".agents/skills".
+#                 `orch onboard` shows which project skills each agent sees, finds one it can't see or sees twice,
+#                 and links a folder (never copies) so it sees the same ones; unset: not known for that tool
 #   commands_dirs slash-command folders the installer may put orch-plan.md / orch-run.md / orch-explain.md into
 #   skills_one_wins true when the tool shows a skill once even if two folders it reads have it (its docs
 #                 say one copy wins); false or unset: it lists both, so orch keeps exactly one copy
@@ -59,6 +62,7 @@ skills_one_wins = true
 old_dirs = ["~/.claude/commands"]
 invoke = "/orch-plan <feature>"
 verified = true
+project_skills_reads = [".claude/skills"]
 notes = "Claude Code 2.1: --permission-mode acceptEdits in --help; ~/.claude/skills present; herdr kind 'claude'. A skill is also a slash command (/orch-plan) and its docs say a skill beats a ~/.claude/commands file of the same name, so no commands copy is installed. review_launch: --disallowedTools is in --help (2.1); the reviewer keeps Write for its review file."
 
 [codex]
@@ -83,6 +87,7 @@ skills_dirs = ["~/.agents/skills", "~/.codex/skills"]
 skills_reads = ["~/.agents/skills", "~/.codex/skills"]
 invoke = "$orch-plan <feature>   (or: use the orch-plan skill: <feature>)"
 verified = true
+project_skills_reads = [".agents/skills"]
 notes = "codex-cli 0.167: --full-auto is gone; --approve-for-me routes approvals to automatic review in the workspace-write sandbox. Reads ~/.codex/skills and ~/.agents/skills (its docs name ~/.agents/skills as the user folder, and say two skills with the same name both show up, so orch keeps one copy). codex-cli 0.172 (checked with `codex sandbox`): in workspace-write, .git is read-only and connecting to a local socket is refused; sandbox_workspace_write.network_access=true lets the herdr socket through (it also allows the internet) and writable_roots with the repo's .git lets git work. Thinking level: -c model_reasoning_effort=low|medium|high|xhigh|max. `codex debug models` lists the models this Codex has (see [discover.codex] in models.default.toml). codex-cli 0.172 (checked with `codex features list`): default_mode_request_user_input is an 'under development' feature, off by default; -c features.default_mode_request_user_input=true turns it on (request_user_input is refused in `codex exec`)."
 
 [amp]
@@ -96,6 +101,7 @@ skills_reads = ["~/.config/agents/skills", "~/.agents/skills"]
 skills_one_wins = true
 invoke = "use the orch-plan skill: <feature>"
 verified = true
+project_skills_reads = [".agents/skills"]
 notes = "No auto-approve CLI flag; set amp.dangerouslyAllowAll or `amp permissions add` rules in its settings. `amp skill list` lists skills."
 
 [opencode]
@@ -113,6 +119,7 @@ commands_reads = ["~/.config/opencode/commands", "~/.config/opencode/command"]
 commands_from = "opencode-commands"
 invoke = "/orch-plan <feature>"
 verified = true
+project_skills_reads = [".opencode/skills", ".claude/skills", ".agents/skills"]
 notes = "Reads ~/.agents/skills and ~/.claude/skills, so only its slash commands are installed."
 
 [hermes]
@@ -137,6 +144,7 @@ roles = ["lead", "coder", "reviewer"]
 skills_dirs = ["~/.gemini/config/skills"]
 invoke = "use the orch-plan skill: <feature>"
 verified = true
+project_skills_reads = [".agent/skills"]
 notes = "Antigravity CLI 1.5: --mode accept-edits|auto|plan and --dangerously-skip-permissions. The binary documents ~/.gemini/config/skills/<name>/SKILL.md as the global skills folder."
 
 [pi]
@@ -150,4 +158,5 @@ skills_dirs = ["~/.agents/skills"]
 skills_reads = ["~/.pi/agent/skills", "~/.agents/skills"]
 invoke = "/skill:orch-plan <feature>"
 verified = false
+project_skills_reads = [".pi/skills", ".agents/skills"]
 notes = "Pi (pi.dev, npm @earendil-works/pi-coding-agent 1.6): `pi install npm:herdr-orchestra` adds the orch skills and the orch-mode extension (/orch-mode, /orch-setup). Pi also reads ~/.agents/skills, so it may warn once that orch-plan / orch-run are found twice; it keeps the first copy. Docs list `--model`; herdr detection of Pi is unverified, so orch relies on the done file in panes mode. Subagent mode (one Pi window): `/orch-mode subagent` in Pi sets it up (or `orch setup --mode subagent` in a terminal)."

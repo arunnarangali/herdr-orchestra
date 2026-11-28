@@ -173,7 +173,7 @@ def state_lock():
 # usable while autopilot drives: reads, and the lead's requests (the event manager carries them out)
 LEASE_FREE = {"status", "ready", "pick", "report", "approve", "autopilot", "events", "dispatch", "answer", "defer",
               "fix", "team", "resume", "bench", "stop", "doctor", "plan", "story", "check", "free", "manual", "view",
-              "board", "changes"}
+              "board", "changes", "onboard"}
 _LEASE = None
 
 
@@ -1664,6 +1664,21 @@ def cmd_sync(args):
             if not path_allowed(pth, files[tid]):
                 warns.append(f"{tid}'s acceptance criteria name {pth}, which is not in its Likely files — add it, so "
                              f"the coder may write it")
+    sk_all = None
+    for tid in enabled:                        # `Skills:` names skills the repo has, and none that clash with a run
+        vals = by_id[tid]["fields"].get("skills", [])
+        names = [w.strip(" `*-") for v in vals for w in re.split(r"[,;]", v)]
+        names = [w for w in names if w and w.lower() not in ("none", "n/a")]
+        if not names:
+            continue
+        if sk_all is None:
+            sk_all = project_skills(ROOT, registry(required=False) or {})
+        have, clash = {x["name"] for x in sk_all}, clash_skills(sk_all)
+        for n in names:
+            if n in clash:
+                warns.append(f"{tid} Skills: {n} does orch's job in a run ({clash[n]}) — leave it out")
+            elif n not in have:
+                warns.append(f"{tid} Skills: {n} is not a skill in this repo (`orch onboard skills` lists them)")
     max_tasks = int(os.environ.get("ORCH_MAX_TASKS", "0") or 0)     # no limit unless you set one
     if max_tasks and len(enabled) > max_tasks:
         warns.append(f"{len(enabled)} enabled milestones (> ORCH_MAX_TASKS={max_tasks}). Merge coupled milestones "
@@ -2620,6 +2635,7 @@ def cmd_start(args):
                 git("worktree", "add", "--detach", str(p), st["branch"], cwd=ROOT)
                 w["setup_done"] = False
                 print(f"CREATED worktree {p}")
+                onboard_overlay(p)
             w["dir"] = str(p)
     else:
         for w in st["workers"].values():
@@ -2848,6 +2864,8 @@ def cmd_prepare(args):
             src = task_ref(st, tid)
         if not in_place:
             git("switch", "-q", "--detach", src or st["branch"], cwd=d)
+        for rel in onboard_overlay(d):      # project setup kept on this machine: git can't bring it there
+            print(f"LINKED {rel} into {worker}'s folder (project setup, hidden from git)")
     else:
         if git("rev-parse", "--abbrev-ref", "HEAD", cwd=ROOT).stdout.strip() != st["branch"]:
             die(f"main tree is not on {st['branch']}")
@@ -4389,6 +4407,615 @@ def project_rules_lines(st, rules):
     return out + [""]
 
 
+# ---------------------------------------------------------------- onboard: set a project up for its agents (6.33.0)
+# `orch onboard` looks at a repo (stack, commands, rule files, the skills each agent can see) with no AI. The lead then
+# proposes only what is missing (`orch lead onboard`), the developer ticks what they want, and `orch onboard done`
+# keeps it on their machine only (.git/info/exclude) or puts it on its own branch with a PR. `orch lead plan` runs the
+# look by itself, so the developer never has to remember the command.
+ONBOARD_FILE = "onboard.json"          # .orchestrate/onboard.json: done or skipped, the mode, the files orch wrote
+ONBOARD_NOTES = "onboard-notes.md"     # .orchestrate/onboard-notes.md: notes for coders that a tracked file can't take
+ONBOARD_MARK = ("<!-- orch-onboard -->", "<!-- /orch-onboard -->")
+ONBOARD_BRANCH = "orch/onboard"
+# project skill folders orch looks in (each agent's own list is `project_skills_reads` in the agent registry)
+PROJECT_SKILL_DIRS = (".agent/skills", ".agents/skills", ".claude/skills", ".pi/skills", ".opencode/skills")
+RULE_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", ".agent/rules", ".agents/rules", ".cursor/rules", ".cursorrules",
+              ".github/copilot-instructions.md")
+# skills that run the work themselves (their own git folder, merging, helper agents): in a run orch does that
+CLASH_SKILLS = {
+    "using-git-worktrees": "it makes its own git worktree; orch already gave you a folder",
+    "finishing-a-development-branch": "it merges or pushes the branch; orch lands your work and a person merges the PR",
+    "dispatching-parallel-agents": "it starts helper agents; orch already split the work into milestones",
+    "subagent-driven-development": "it starts helper agents; orch already split the work into milestones",
+}
+CLASH_RE = re.compile(r"git worktree|\bworktrees?\b|\bmerg(?:e|es|ing) (?:the |a |this |your )?(?:feature |development )?"
+                      r"branch|\bparallel (?:sub)?agents\b", re.I)
+# package.json dependency -> what it means, in the words a developer uses
+STACK_NPM = (("next", "Next.js"), ("react-native", "React Native"), ("expo", "Expo"), ("react", "React"),
+             ("nuxt", "Nuxt"), ("vue", "Vue"), ("@sveltejs/kit", "SvelteKit"), ("svelte", "Svelte"),
+             ("@angular/core", "Angular"), ("@nestjs/core", "NestJS"), ("express", "Express"), ("fastify", "Fastify"),
+             ("hono", "Hono"), ("@supabase/supabase-js", "Supabase"), ("@supabase/ssr", "Supabase"),
+             ("firebase", "Firebase"), ("@prisma/client", "Prisma"), ("prisma", "Prisma"),
+             ("drizzle-orm", "Drizzle"), ("mongoose", "MongoDB (Mongoose)"), ("@trpc/server", "tRPC"),
+             ("tailwindcss", "Tailwind"), ("@tanstack/react-query", "TanStack Query"), ("zod", "Zod"),
+             ("stripe", "Stripe"), ("razorpay", "Razorpay"), ("next-intl", "i18n (next-intl)"),
+             ("i18next", "i18n (i18next)"), ("vitest", "Vitest"), ("jest", "Jest"),
+             ("@playwright/test", "Playwright"), ("cypress", "Cypress"), ("typescript", "TypeScript"))
+# a file in the repo -> what it means
+STACK_FILES = (("supabase/config.toml", "Supabase"), ("prisma/schema.prisma", "Prisma"), ("go.mod", "Go"),
+               ("Cargo.toml", "Rust"), ("pubspec.yaml", "Flutter"), ("Gemfile", "Ruby"), ("composer.json", "PHP"),
+               ("pyproject.toml", "Python"), ("requirements.txt", "Python"), ("docker-compose.yml", "Docker Compose"),
+               ("compose.yaml", "Docker Compose"))
+STACK_PY = (("django", "Django"), ("fastapi", "FastAPI"), ("flask", "Flask"), ("pytest", "pytest"))
+SCRIPT_KEYS = ("dev", "build", "test", "lint", "typecheck", "type-check", "check", "format", "e2e")
+
+
+def onboard_root(cwd=None):
+    """The repo's main folder (a coder's worktree counts as its main repo), or None outside a git repo."""
+    gd = git_common_dir(cwd or Path.cwd())
+    return Path(gd).parent if gd else None
+
+
+def onboard_state(root):
+    p = Path(root) / ".orchestrate" / ONBOARD_FILE
+    try:
+        d = json.loads(p.read_text()) if p.is_file() else {}
+    except (OSError, ValueError):
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def onboard_save(root, d):
+    p = Path(root) / ".orchestrate" / ONBOARD_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    ex = exclude_file(root)                    # .orchestrate/ is orch's own: never shown by git (as `orch start` does)
+    lines = ex.read_text().splitlines() if ex.exists() else []
+    if ".orchestrate/" not in lines:
+        ex.parent.mkdir(parents=True, exist_ok=True)
+        ex.write_text("\n".join(lines + [".orchestrate/"]) + "\n")
+    p.write_text(json.dumps(d, indent=2) + "\n")
+
+
+def skill_front(path):
+    """SKILL.md -> (name, description) from its front matter (plain `key: value` lines, quoted or folded)."""
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return None, ""
+    m = re.match(r"﻿?---\s*\n(.*?)\n---", text, re.S)
+    if not m:
+        return None, ""
+    out, key = {}, None
+    for line in m.group(1).splitlines():
+        km = re.match(r"([A-Za-z_-]+):\s*(.*)$", line)
+        if km and not line.startswith((" ", "\t")):
+            key, val = km.group(1).lower(), km.group(2).strip()
+            out[key] = "" if val in (">", "|", ">-", "|-") else val.strip("'\"")
+        elif key and line.strip():
+            out[key] = (out[key] + " " + line.strip()).strip()
+    return out.get("name") or None, out.get("description", "")
+
+
+def project_skill_dirs(reg):
+    """Every project skill folder orch knows of: its own list plus each agent's `project_skills_reads`."""
+    out = list(PROJECT_SKILL_DIRS)
+    for v in (reg or {}).values():
+        for d in v.get("project_skills_reads", []) or []:
+            if d not in out:
+                out.append(d)
+    return out
+
+
+def project_skills(root, reg):
+    """[{name, description, folder, path, real}] of every SKILL.md in the repo's project skill folders. `folder` is the
+    folder as the repo writes it (`.agent/skills`); `real` is where the skill really is (a link counts once)."""
+    out, real_dirs = [], set()
+    for d in project_skill_dirs(reg):
+        base = Path(root) / d
+        if not base.is_dir() or os.path.realpath(base) in real_dirs:    # a linked folder holds the same skills
+            continue
+        real_dirs.add(os.path.realpath(base))
+        for child in sorted(base.iterdir(), key=lambda p: p.name):
+            f = child / "SKILL.md"
+            if not f.is_file():
+                continue
+            name, desc = skill_front(f)
+            out.append({"name": name or child.name, "description": desc, "folder": d, "path": f"{d}/{child.name}",
+                        "real": os.path.realpath(child)})
+    return out
+
+
+def global_skill_names(v):
+    """Names of the skills in the home folders an agent reads (orch's own and the developer's)."""
+    names = set()
+    for d in agent_reads(v, "skills"):
+        if d.is_dir():
+            names |= {c.name for c in d.iterdir() if (c / "SKILL.md").is_file()}
+    return names
+
+
+def agent_project_view(root, kind, v, skills):
+    """What one agent sees of the repo's skills: {reads, skills (one per real folder), twice: names it sees twice}."""
+    reads = list(v.get("project_skills_reads", []) or [])
+    real_dirs, seen, twice = set(), {}, set()
+    for d in reads:
+        p = Path(root) / d
+        if not p.is_dir():
+            continue
+        rd = os.path.realpath(p)
+        if rd in real_dirs:            # two names for one folder (a link): one copy
+            continue
+        real_dirs.add(rd)
+        for s in skills:
+            if os.path.realpath(Path(root) / s["folder"]) != rd:
+                continue
+            if s["name"] in seen and seen[s["name"]]["real"] != s["real"]:
+                twice.add(s["name"])
+            seen.setdefault(s["name"], s)
+    home = {n for n in global_skill_names(v) if not n.startswith("orch-")}
+    if v.get("skills_one_wins") is not True:
+        twice |= set(seen) & home      # a project skill with the name of one in its home folder: listed twice
+    return {"reads": reads, "skills": list(seen.values()), "twice": sorted(twice)}
+
+
+def stack_of(root):
+    """(stack names, commands, package manager) found in the repo's manifests. Plain file reading, no AI."""
+    root = Path(root)
+    stack, cmds, pm = [], [], None
+    pj = root / "package.json"
+    if pj.is_file():
+        try:
+            data = json.loads(pj.read_text(errors="replace"))
+        except ValueError:
+            data = {}
+        deps = {**(data.get("dependencies") or {}), **(data.get("devDependencies") or {})}
+        for dep, label in STACK_NPM:
+            if dep in deps and label not in stack:
+                stack.append(label)
+        pm = ("pnpm" if (root / "pnpm-lock.yaml").exists() else "yarn" if (root / "yarn.lock").exists()
+              else "bun" if (root / "bun.lockb").exists() or (root / "bun.lock").exists() else "npm")
+        scripts = data.get("scripts") or {}
+        for k in SCRIPT_KEYS:
+            if k in scripts:
+                cmds.append(f"{pm} test" if k == "test" and pm in ("npm", "yarn", "pnpm") else f"{pm} run {k}")
+    for f, label in STACK_FILES:
+        if (root / f).exists() and label not in stack:
+            stack.append(label)
+    py = " ".join((root / f).read_text(errors="replace").lower() for f in ("pyproject.toml", "requirements.txt")
+                  if (root / f).is_file())
+    for word, label in STACK_PY:
+        if re.search(r"\b" + word + r"\b", py) and label not in stack:
+            stack.append(label)
+    if "pytest" in stack:
+        cmds.append("pytest")
+    if (root / "go.mod").exists():
+        cmds.append("go test ./...")
+    if (root / "Cargo.toml").exists():
+        cmds.append("cargo test")
+    mk = root / "Makefile"
+    if mk.is_file():
+        targets = re.findall(r"^([A-Za-z][\w-]*):", mk.read_text(errors="replace"), re.M)
+        cmds += [f"make {t}" for t in ("test", "lint", "check", "build") if t in targets]
+    return stack, cmds, pm
+
+
+def rule_files(root):
+    return [f for f in RULE_FILES if (Path(root) / f).exists()] + \
+           [f"docs/{f}" for f in ("glossary.md", "coding-standards.md", "adr") if (Path(root) / "docs" / f).exists()]
+
+
+def clash_skills(skills):
+    """The repo's skills that run the work themselves, with why they clash with a run: {name: why}."""
+    out = {}
+    for s in skills:
+        why = CLASH_SKILLS.get(s["name"])
+        if not why and CLASH_RE.search(s["description"] or ""):
+            why = "it runs the work itself (its own branch, worktree or helper agents); orch does that in a run"
+        if why:
+            out[s["name"]] = why
+    return out
+
+
+def is_tracked(root, rel):
+    return git("ls-files", "--error-unmatch", "--", rel, cwd=root, check=False).returncode == 0
+
+
+def onboard_scan(root, reg=None):
+    """The whole look at one repo, as a dict (`orch onboard --json`): stack, commands, rule files, skills, what each
+    installed agent sees, the gaps, and what to do now: full (no project skills: set it up), gaps (never set up, and
+    something is missing), quiet (set up or skipped before, or nothing missing)."""
+    root = Path(root)
+    reg = reg if reg is not None else (registry(required=False) or {})
+    stack, cmds, pm = stack_of(root)
+    rules = rule_files(root)
+    skills = project_skills(root, reg)
+    installed = {k: v for k, v in reg.items() if shutil.which(v.get("binary", k))}
+    agents = {k: agent_project_view(root, k, v, skills) for k, v in sorted(installed.items())}
+    clashes = clash_skills(skills)
+    rules_text = ""
+    for f in rules:
+        p = root / f
+        files = [p] if p.is_file() else sorted(p.rglob("*.md")) if p.is_dir() else []
+        for q in files[:50]:
+            try:
+                rules_text += q.read_text(errors="replace") + "\n"
+            except OSError:
+                pass
+    gaps = []
+    if not skills:
+        gaps.append({"id": "skills", "say": "no project skills: no agent here has a skill about this project"})
+    non_claude = [k for k in installed if k != "claude"]
+    if "AGENTS.md" not in rules and (non_claude or "CLAUDE.md" not in rules):
+        gaps.append({"id": "agents-md", "say": "no AGENTS.md: coders don't know the commands and where things live"})
+    elif cmds and not any(c in rules_text for c in cmds):
+        gaps.append({"id": "commands", "say": f"the rule files don't name the commands ({', '.join(cmds[:4])})"})
+    names = {s["name"] for s in skills}
+    for k, a in agents.items():
+        if skills and a["reads"] and not a["skills"]:
+            src = sorted({s["folder"] for s in skills})[0]
+            gaps.append({"id": f"link:{k}", "say": f"{k} can't see the {len(names)} skill(s) in {src} (it reads "
+                         f"{', '.join(a['reads'])})", "link": [a["reads"][0], src]})
+        if a["twice"]:
+            gaps.append({"id": f"twice:{k}", "say": f"{k} sees these skills twice: {', '.join(a['twice'])}"})
+    if clashes:
+        gaps.append({"id": "clash", "say": f"{len(clashes)} skill(s) clash with orch in a run: {', '.join(clashes)}"})
+    st = onboard_state(root)
+    if st.get("status") in ("done", "skipped"):
+        decide = "quiet"
+    elif not skills:
+        decide = "full"
+    else:
+        decide = "gaps" if any(g["id"] != "clash" for g in gaps) else "quiet"
+    return {"root": str(root), "stack": stack, "commands": cmds, "package_manager": pm, "rules": rules,
+            "skills": [{k: s[k] for k in ("name", "description", "path")} for s in skills],
+            "agents": {k: {"reads": a["reads"], "sees": len(a["skills"]), "twice": a["twice"]} for k, a in agents.items()},
+            "clash": clashes, "gaps": gaps, "state": st.get("status") or "never", "when": st.get("when"),
+            "decide": decide}
+
+
+def onboard_report_lines(r):
+    out = [f"Stack: {', '.join(r['stack']) or 'nothing found in the manifests'}",
+           f"Commands: {', '.join(r['commands']) or 'none found'}",
+           f"Rule files: {', '.join(r['rules']) or 'none'}",
+           f"Project skills: {len(r['skills'])}" + (f" ({', '.join(sorted({s['path'].rsplit('/', 1)[0] for s in r['skills']}))})"
+                                                   if r["skills"] else "")]
+    for k, a in r["agents"].items():
+        out.append(f"  {k} reads {', '.join(a['reads']) or 'no project folder (not known)'}: sees {a['sees']}"
+                   + (f", TWICE: {', '.join(a['twice'])}" if a["twice"] else ""))
+    out.append("Gaps:" if r["gaps"] else "Gaps: none")
+    out += [f"  - {g['say']}" for g in r["gaps"]]
+    out.append(f"Set up before: {r['state']}" + (f" ({r['when']})" if r.get("when") else ""))
+    return out
+
+
+def onboard_plan_note(cwd=None):
+    """What `orch lead plan` prints about project setup before the playbook: the ONBOARD step when the project needs
+    it, the project's skills for `Skills:` lines, or nothing. Never stops the plan."""
+    if os.environ.get("ORCH_ONBOARD") == "0":
+        return ""
+    try:
+        root = onboard_root(cwd)
+        if root is None or find_workspace(Path.cwd()) is not None:
+            return ""
+        r = onboard_scan(root)
+    except Exception as e:                    # a problem here never stops the plan
+        return f"NOTE project setup check failed ({e}); planning goes on without it.\n\n"
+    out = []
+    if r["decide"] in ("full", "gaps"):
+        why = ("this project has no skills for its agents yet" if r["decide"] == "full"
+               else "this project was never checked for its agents: " + "; ".join(g["say"] for g in r["gaps"]
+                                                                                  if g["id"] != "clash"))
+        out += [f"PROJECT SETUP: {why}.",
+                "  Do this right after step 1 (preflight), before step 2: run `orch lead onboard` and follow it. It asks the developer in one "
+                "list and writes nothing without their tick; the developer can say skip.",
+                "  Then come back here and plan the feature request as usual, in the same turn."]
+    if r["skills"]:
+        names = ", ".join(s["name"] for s in r["skills"][:40]) + (" ..." if len(r["skills"]) > 40 else "")
+        out.append(f"PROJECT SKILLS ({len(r['skills'])}, `orch onboard skills` shows what each is for): {names}")
+        if r["clash"]:
+            out.append(f"  Never give a milestone these (orch does their job in a run): {', '.join(r['clash'])}")
+    return ("\n".join(out) + "\n\n") if out else ""
+
+
+def exclude_file(root):
+    return Path(git_common_dir(root)) / "info" / "exclude"
+
+
+def exclude_add(root, rels):
+    """Hide paths from git on this machine only: .git/info/exclude (the repo's .gitignore is never touched)."""
+    ex = exclude_file(root)
+    ex.parent.mkdir(parents=True, exist_ok=True)
+    lines = ex.read_text().splitlines() if ex.exists() else []
+    added = []
+    for rel in rels:
+        pat = "/" + rel.strip("/")
+        if pat not in lines:
+            if "# orch onboard: only on this machine" not in lines:
+                lines.append("# orch onboard: only on this machine")
+            lines.append(pat)
+            added.append(pat)
+    ex.write_text("\n".join(lines) + "\n")
+    return added
+
+
+def take_marked_block(root, rel):
+    """A tracked file the lead added an orch-onboard block to: take the block out (the file is as git has it again)
+    and return its text, so it reaches the coders through the notes file instead of a quiet change to a tracked file."""
+    p = Path(root) / rel
+    text = p.read_text(errors="replace") if p.is_file() else ""
+    a, b = ONBOARD_MARK
+    i, j = text.find(a), text.find(b)
+    if i < 0 or j < i:
+        return None
+    block = text[i + len(a):j].strip()
+    git("checkout", "-q", "--", rel, cwd=root)
+    return block
+
+
+def onboard_links(root, d):
+    return [x for x in d.get("files", []) if x.get("type") == "link"]
+
+
+def cmd_onboard(args):
+    """orch onboard [scan] [--json] | skills [--json] | check | link <folder> <to> | done --mode local|shared [paths]
+    | skip | status."""
+    args = list(args)
+    root = onboard_root() or die("not inside a git repository")
+    sub = args[0] if args and not args[0].startswith("-") else "scan"
+    rest = args[1:] if args and not args[0].startswith("-") else args
+    reg = registry(required=False) or {}
+    if sub == "scan":
+        r = onboard_scan(root, reg)
+        if "--json" in rest:
+            print(json.dumps(r, indent=2))
+            return
+        print("\n".join(onboard_report_lines(r)))
+        print({"full": "NEEDED this project has no skills for its agents: `orch lead onboard` sets it up",
+               "gaps": "NEEDED some things are missing: `orch lead onboard` offers them",
+               "quiet": "OK nothing to set up now"}[r["decide"]])
+        return
+    if sub == "skills":
+        skills = project_skills(root, reg)
+        clashes = clash_skills(skills)
+        if "--json" in rest:
+            print(json.dumps([{**{k: s[k] for k in ("name", "description", "path")}, "clash": s["name"] in clashes}
+                              for s in skills], indent=2))
+            return
+        if not skills:
+            print("no project skills (`orch lead onboard` can write some)")
+        for s in skills:
+            print(f"{s['name']} ({s['path']}){' [clashes with orch in a run]' if s['name'] in clashes else ''}: "
+                  f"{s['description'][:160]}")
+        return
+    if sub == "check":
+        r = onboard_scan(root, reg)
+        bad = False
+        for k, a in r["agents"].items():
+            if a["twice"]:
+                bad = True
+                print(f"TWICE {k} sees {', '.join(a['twice'])} twice (in two folders it reads)")
+            else:
+                print(f"OK {k} sees {a['sees']} project skill(s), each once")
+        sys.exit(1 if bad else 0)
+    if sub == "link":
+        if len(rest) < 2:
+            die("usage: orch onboard link <folder> <to-folder>   e.g. orch onboard link .agents/skills .agent/skills")
+        link, to = rest[0].strip("/"), rest[1].strip("/")
+        lp, tp = root / link, root / to
+        if not tp.is_dir():
+            die(f"{to} is not a folder in this repo")
+        if lp.exists() or lp.is_symlink():
+            die(f"{link} already exists: orch never replaces a folder (put the skills in one of them by hand)")
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(os.path.relpath(tp, lp.parent), lp)
+        twice = {k: a["twice"] for k, a in onboard_scan(root, reg)["agents"].items() if a["twice"]}
+        if twice:
+            lp.unlink()
+            die("not linked: then " + "; ".join(f"{k} would see {', '.join(n)} twice" for k, n in twice.items()))
+        d = onboard_state(root)
+        d.setdefault("files", []).append({"path": link, "type": "link", "to": to})
+        onboard_save(root, d)
+        print(f"LINKED {link} -> {to} (one copy of the skills; no file copied)")
+        return
+    if sub == "skip":
+        d = onboard_state(root)
+        d.update({"status": "skipped", "when": time.strftime("%Y-%m-%d")})
+        onboard_save(root, d)
+        print("SKIPPED project setup: orch won't ask again here (`orch lead onboard` still sets it up by hand)")
+        return
+    if sub == "status":
+        d = onboard_state(root)
+        print(f"{d.get('status') or 'never'}" + (f" {d.get('when')}" if d.get("when") else "")
+              + (f", mode {d['mode']}" if d.get("mode") else ""))
+        for x in d.get("files", []):
+            print(f"  {x['path']}" + (f" -> {x['to']}" if x.get("type") == "link" else ""))
+        return
+    if sub == "done":
+        cmd_onboard_done(root, rest)
+        return
+    die("usage: orch onboard [scan|skills|check|link <folder> <to>|done --mode local|shared <paths>|skip|status]")
+
+
+def cmd_onboard_done(root, args):
+    """Record what onboarding wrote. local: hide each new path with .git/info/exclude. shared: commit them on their own
+    branch (the working folder and the current branch stay as they are), push it and open a PR. Either way a tracked
+    file's orch-onboard block moves to .orchestrate/onboard-notes.md for this run's coders."""
+    args = list(args)
+    mode = None
+    if "--mode" in args:
+        i = args.index("--mode")
+        mode = args[i + 1] if i + 1 < len(args) else None
+        del args[i:i + 2]
+    no_push = "--no-push" in args
+    no_clash = "--no-clash-note" in args
+    paths = [a.strip("/") for a in args if not a.startswith("--")]
+    if mode not in ("local", "shared"):
+        die("usage: orch onboard done --mode local|shared [--no-push] [--no-clash-note] <path>...")
+    d = onboard_state(root)
+    links = [x["path"] for x in onboard_links(root, d)]
+    missing = [p for p in paths if not (root / p).exists() and not (root / p).is_symlink()]
+    if missing:
+        die(f"not found: {', '.join(missing)}")
+    notes, new, changed, marked = [], [], [], []
+    for p in paths:
+        if (root / p).is_file() and is_tracked(root, p):
+            text = (root / p).read_text(errors="replace")
+            if ONBOARD_MARK[0] in text and ONBOARD_MARK[1] in text:
+                marked.append(p)
+            elif mode == "local":
+                die(f"{p} is tracked by git and has no {ONBOARD_MARK[0]} block: orch never changes a tracked file "
+                    f"quietly. Put the lines between {ONBOARD_MARK[0]} and {ONBOARD_MARK[1]}.")
+            changed.append(p)
+        elif p not in links:
+            new.append(p)
+    if mode == "local":
+        for p in marked:
+            notes.append((p, take_marked_block(root, p)))
+    pr = None
+    if mode == "local":
+        exclude_add(root, new + links)
+    else:
+        pr = onboard_commit(root, new + changed + links, no_push)
+        for p in changed:                    # committed on the branch; here the file is as git has it again
+            block = take_marked_block(root, p) if p in marked else None
+            if block:
+                notes.append((p, block))
+            else:
+                git("checkout", "-q", "--", p, cwd=root)
+        exclude_add(root, new + links)       # until the PR merges, this run's coders still get them
+    if notes:
+        np = root / ".orchestrate" / ONBOARD_NOTES
+        np.write_text("".join(f"From orch onboard (for {p}):\n{b}\n\n" for p, b in notes))
+    d.update({"status": "done", "when": time.strftime("%Y-%m-%d"), "mode": mode, "clash_note": not no_clash,
+              "files": [x for x in d.get("files", []) if x.get("type") == "link"]
+              + [{"path": p, "type": "file"} for p in new]})
+    if pr:
+        d["branch"] = pr["branch"]
+    onboard_save(root, d)
+    print(f"DONE project setup ({'only on this machine' if mode == 'local' else 'shared with the repo'}): "
+          f"{len(new)} new, {len(links)} link(s)" + (f", notes for {', '.join(p for p, _ in notes)}" if notes else ""))
+    if mode == "local":
+        print("  hidden from git on this machine only (.git/info/exclude); the repo's .gitignore is unchanged")
+    print("  every coder's folder gets them when its milestone starts")
+
+
+def onboard_commit(root, rels, no_push):
+    """Commit `rels` (as they are in the working folder) on top of HEAD into branch orch/onboard, without switching
+    branch or touching the index: a separate index file. Push it and open a PR when there is an origin."""
+    head = git("rev-parse", "HEAD", cwd=root).stdout.strip()
+    base = git("rev-parse", "--abbrev-ref", "HEAD", cwd=root).stdout.strip()
+    branch, n = ONBOARD_BRANCH, 1
+    while git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=root, check=False).returncode == 0:
+        n += 1
+        branch = f"{ONBOARD_BRANCH}-{n}"
+    fd, idx = tempfile.mkstemp(prefix="orch-onboard-index-")
+    os.close(fd)
+    env = {**os.environ, "GIT_INDEX_FILE": idx}
+    try:
+        subprocess.run(["git", "read-tree", head], cwd=root, env=env, check=True, capture_output=True)
+        subprocess.run(["git", "add", "-f", "--", *rels], cwd=root, env=env, check=True, capture_output=True)
+        tree = subprocess.run(["git", "write-tree"], cwd=root, env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(idx)
+    msg = "chore: set up agent rules and skills (orch onboard)"
+    commit = git("commit-tree", tree, "-p", head, "-m", msg, cwd=root).stdout.strip()
+    git("update-ref", f"refs/heads/{branch}", commit, cwd=root)
+    print(f"COMMITTED {len(rels)} path(s) on branch {branch} (your branch {base} and folder are unchanged)")
+    if no_push:
+        print(f"NOT PUSHED (--no-push): push {branch} and open a PR into {base} when ready")
+        return {"branch": branch}
+    remote = git("remote", "get-url", "origin", cwd=root, check=False)
+    if remote.returncode != 0:
+        print(f"NO REMOTE: no `origin` remote — merge {branch} into {base} yourself")
+        return {"branch": branch}
+    r = git("push", "-q", "-u", "origin", branch, cwd=root, check=False)
+    if r.returncode != 0:
+        print(f"NOTE push failed: {(r.stdout + r.stderr).strip()} — push {branch} yourself")
+        return {"branch": branch}
+    print(f"PUSHED {branch} to origin")
+    compare = github_compare_url(remote.stdout.strip(), base, branch)
+    if compare and shutil.which("gh"):
+        body = ("Agent rules and skills for this repo, set up by `orch onboard`. Nothing in the app changes.\n\n"
+                + "".join(f"- `{p}`\n" for p in rels))
+        try:
+            g = subprocess.run(["gh", "pr", "create", "--base", base, "--head", branch, "--title", msg, "--body", body],
+                               cwd=root, text=True, capture_output=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            g = subprocess.CompletedProcess([], 1, "", str(e))
+        if g.returncode == 0:
+            print(f"PR {g.stdout.strip().splitlines()[-1] if g.stdout.strip() else 'created'}")
+            return {"branch": branch}
+        print(f"NOTE gh pr create failed: {(g.stdout + g.stderr).strip()}")
+    print(f"OPEN A PR from {branch} into {base}" + (f": {compare}" if compare else ""))
+    return {"branch": branch}
+
+
+def onboard_overlay(dest):
+    """Put what onboarding kept on this machine into a coder's folder: a link to each new file or skill (git can't
+    carry them, they are hidden from it), and the same folder links. Paths that already exist there are left alone."""
+    if ROOT is None or Path(dest).resolve() == Path(ROOT).resolve():
+        return []
+    d = onboard_state(ROOT)
+    if d.get("status") != "done":
+        return []
+    made = []
+    for x in d.get("files", []):
+        rel = x["path"]
+        dst = Path(dest) / rel
+        if dst.exists() or dst.is_symlink():
+            continue
+        if x.get("type") == "link":
+            target = os.readlink(ROOT / rel) if (ROOT / rel).is_symlink() else None
+            if not target:
+                continue
+        else:
+            src = ROOT / rel
+            if not src.exists():
+                continue
+            target = str(src)
+        with contextlib.suppress(OSError):
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(target, dst)
+            made.append(rel)
+    return made
+
+
+def plan_skills(section):
+    """The skill names a milestone's `Skills:` line gives (`Skills: supabase-changes, test-driven-development`)."""
+    _, tasks = parse_plan(section)
+    vals = tasks[0]["fields"].get("skills", []) if tasks else []
+    names = [w.strip(" `*-") for v in vals for w in re.split(r"[,;]", v)]
+    return [w for w in names if w and w.lower() not in ("none", "n/a")]
+
+
+def task_skill_lines(section):
+    """The task file's skills blocks: the skills the plan gave this milestone (`Skills:`), and the skills the coder
+    must not use in a run because orch does their job."""
+    root = ROOT
+    reg = registry(required=False) or {}
+    skills = project_skills(root, reg)
+    by_name = {s["name"]: s for s in skills}
+    want = plan_skills(section)
+    out = []
+    if want:
+        out += ["## Skills for this step", "Use these skills while you work on this task (your tool lists them):"]
+        for w in want:
+            s = by_name.get(w)
+            out.append(f"- {w}" + (f" ({s['path']}): {s['description'][:200]}" if s else " (not found in this repo)"))
+        out.append("")
+    clashes = clash_skills(skills)
+    if clashes and onboard_state(root).get("clash_note", True):
+        out += ["## Skills orch does for you",
+                "orch handles your folder, the branch, merging and splitting the work. In this task don't use:"]
+        out += [f"- {n}: {why}" for n, why in clashes.items()]
+        out.append("")
+    np = root / ".orchestrate" / ONBOARD_NOTES
+    if np.is_file() and np.read_text(errors="replace").strip():
+        out += ["## Project notes (orch onboard)", np.read_text(errors="replace").strip(), ""]
+    return out, want
+
+
 WORKER_RULES = """## Rules for you (the coder)
 - You own the HOW: the approach, the design inside this milestone, the code, the tests and every fix. This file says what and why; it deliberately doesn't say how.
 - Follow the repo's existing patterns (AGENTS.md / CLAUDE.md) and any Interfaces listed above exactly; other milestones rely on them.
@@ -4405,7 +5032,7 @@ WORKER_RULES = """## Rules for you (the coder)
 
 
 # plan.md lines that are for the lead and orch, not the coder: they stay in plan.md and task.json
-LEAD_ONLY_FIELDS = {"depends on", "why separate", "prefer", "model", "tier", "needs", "model why", "estimate", "role", "door",
+LEAD_ONLY_FIELDS = {"depends on", "why separate", "prefer", "model", "tier", "needs", "model why", "estimate", "role", "door", "skills",
                     "review", "parallel", "plain", "side", "repo"}
 
 
@@ -4449,6 +5076,10 @@ def cmd_write_task(args):
         parts += ["## Global instructions", glob, ""]
     rules = project_rules(st, secs[tid] + "\n" + (glob or ""))
     parts += project_rules_lines(st, rules)
+    skill_lines, skill_names = task_skill_lines(secs[tid])
+    parts += skill_lines
+    if skill_names:
+        contract["skills"] = skill_names
     if t.get("door") == "one-way":
         parts += ["## Hard to undo: show proof",
                   "This milestone is hard to undo once it runs" + (f" ({t['door_why']})" if t.get("door_why") else "")
@@ -8972,10 +9603,11 @@ COMMANDS = {
     "escalate": cmd_escalate, "fix": cmd_fix, "plan": cmd_plan, "story": cmd_story, "manual": cmd_manual, "team": cmd_team, "bench": cmd_bench, "stop": cmd_stop,
     "free": cmd_free, "doctor": lambda a: cmd_doctor_crash(a), "check": lambda a: cmd_check(a), "sub": lambda a: cmd_sub(a),
     "view": lambda a: cmd_view(a), "board": lambda a: cmd_board(a), "changes": lambda a: cmd_changes(a),
+    "onboard": lambda a: cmd_onboard(a),
 }
 # they lock per step instead of for the whole command (long-running, or they start the event manager after)
 UNLOCKED = {"manual", "autopilot", "poll", "merge", "events", "dispatch", "answer", "defer", "fix", "team", "resume", "bench", "stop",
-            "doctor", "check", "free", "view", "board", "changes"}
+            "doctor", "check", "free", "view", "board", "changes", "onboard"}
 
 USAGE = """usage: orch <command> [args]
   version                  print the installed herdr-orchestra version
@@ -8986,6 +9618,17 @@ USAGE = """usage: orch <command> [args]
   lead plan|run            print the lead playbook (any agent can lead: "Run `orch lead plan` and follow it")
   lead plan quick|full     the rest of the plan playbook: a quick run's rules, or steps 3-10 of the full process
   lead run --section <EVENT|ALL_DONE|rules>   one part of the run playbook (orch events prints these for you)
+  lead onboard             the setup playbook: set this project up for its agents (rules, skills) with the
+                           developer's tick; `orch lead plan` points the lead to it when a project needs it
+  onboard [--json]         what the project has for its agents: stack, commands, rule files, the skills each
+                           installed agent sees, and what is missing (no AI, changes nothing)
+  onboard skills|check|status   the project's skills (for a milestone's `Skills:`) / skills an agent sees twice /
+                           what setup did here
+  onboard link <folder> <to>    one folder link so another agent sees the same skills (.agents/skills -> .agent/skills)
+  onboard done --mode local|shared [--no-push] [--no-clash-note] <path>...   record the setup: local hides the
+                           files from git on this machine only (.git/info/exclude); shared commits them on branch
+                           orch/onboard and opens a PR. Coders' folders get them either way
+  onboard skip             don't offer project setup here again
   lead check               preflight: is this agent in a Herdr pane / can it reach herdr?
   lead whoami              show the lead's own herdr pane and name it as the plan's `Lead:` (default `lead`)
   team <kind> [--coders N] [--models a,b] [--no-reviewer] [--prefix <name>]
@@ -9024,7 +9667,7 @@ USAGE = """usage: orch <command> [args]
                            rounds or escalation for them; the summary lists them as NOT done, with a follow-up
   fix <Mn> <text> [--to <worker>]   a change to something Mn already landed: a small follow-up milestone, sent
                            straight to the coder who built Mn (no new plan; check, review and summary still apply)
-  agents sync [kind...]    install the orch-plan / orch-run / orch-explain skills so every installed agent sees each one exactly once,
+  agents sync [kind...]    install the orch-plan / orch-run / orch-explain / orch-onboard skills so every installed agent sees each one exactly once,
                            and remove old copies (run it after adding a new agent; the installer runs it)
   agents check             check every installed agent sees each orch skill once (not missing, not twice)
   guard [status|--print]   install the pre-push guard: no agent ever pushes to main/master/the default branch
@@ -9348,9 +9991,22 @@ def cmd_lead(args):
         guard_ensure(say_changes=False)     # no agent pushes to main: the repo refuses it from the start
         if sub == "plan" and not part:
             print(picker_note(lead_kind()), end="")
+            print(onboard_plan_note(), end="")      # a project never set up for its agents: set it up first
         if subagent and sub == "plan":
             print(SUBAGENT_PLAN_NOTE, end="")
         print(plan_playbook_part(pb.read_text(), part) if sub == "plan" else pb.read_text(), end="")
+        return
+    if sub == "onboard":
+        pb = asset("playbooks/onboard.md") or die("playbooks/onboard.md not found next to orch or in the install")
+        root = onboard_root() or die("not inside a git repository: run it in the repo to set up")
+        if find_workspace(Path.cwd()) is not None:
+            die("this folder is a workspace of several repos: run `orch lead onboard` inside each repo")
+        r = onboard_scan(root)
+        print(f"herdr-orchestra {installed_version()} — lead playbook: onboard\n")
+        print(picker_note(lead_kind()), end="")
+        print("WHAT ORCH FOUND (`orch onboard --json` has all of it):")
+        print("\n".join("  " + l for l in onboard_report_lines(r)) + "\n")
+        print(pb.read_text(), end="")
         return
     if sub == "check":
         lead_check()
@@ -9383,7 +10039,7 @@ def cmd_lead(args):
             print(f"This pane is YOU (the lead). Name it:  herdr agent rename {pid or '<pane id>'} {name}")
         print(f"Write `Lead: {name} (<your kind>)` in the plan header, and never prompt this pane.")
         return
-    die("usage: orch lead plan | run | check | whoami")
+    die("usage: orch lead plan | run | onboard | check | whoami")
 
 
 def manifest_path():
@@ -9702,7 +10358,7 @@ def cmd_agents(args):
     missing = [k for k, v in reg.items()
                if installed[k] and any(st != "ok" for _, st in agent_assets(v))]
     if missing:
-        print(f"\n{', '.join(missing)}: orch skills (orch-plan/orch-run/orch-explain) missing or listed twice — run: orch agents sync")
+        print(f"\n{', '.join(missing)}: orch skills (orch-plan/orch-run/orch-explain/orch-onboard) missing or listed twice — run: orch agents sync")
     print(f"\nOverride or add kinds in {user_agents_file()}")
 
 
@@ -11027,6 +11683,8 @@ def workspace_main(ws, cmd, args):
             print(f"== {name} ({paths[name]})")
             sys.stdout.flush()
         return subprocess.run(me + [cmd, *a], cwd=paths[name]).returncode
+    if cmd == "onboard":
+        die(f"project setup is per repo: run `orch onboard` inside each repo ({', '.join(paths.values())})")
     if cmd in ("view", "board"):
         die(f"`orch {cmd}` shows one repo's run: run it inside one of the repos ({', '.join(paths.values())})")
     if cmd == "sub":

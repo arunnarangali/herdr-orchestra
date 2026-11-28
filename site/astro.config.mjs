@@ -37,6 +37,7 @@ export default defineConfig({
           items: [
             { label: 'How a run works', slug: 'docs/workflow' },
             { label: 'Writing a feature request', slug: 'docs/feature-request' },
+            { label: 'Project setup (orch-onboard)', slug: 'docs/project-setup' },
             { label: 'The orchestration plan', slug: 'docs/planning' },
             { label: 'Quick runs for small changes', slug: 'docs/quick-runs' },
             { label: 'The orchestration run', slug: 'docs/driving' },

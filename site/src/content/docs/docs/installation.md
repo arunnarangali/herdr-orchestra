@@ -41,8 +41,8 @@ Using [Pi](https://pi.dev)? Add the package with `pi install git:github.com/arun
 | What | Where |
 |---|---|
 | `orch` CLI | `~/.local/bin/orch` |
-| `orch-plan`, `orch-run`, `orch-explain` skills | one folder per agent: `~/.agents/skills/` or the agent's own skills folder |
-| `/orch-plan`, `/orch-run`, `/orch-explain` slash commands | OpenCode's command folder (in Claude Code the skill is the command) |
+| `orch-plan`, `orch-run`, `orch-explain`, `orch-onboard` skills | one folder per agent: `~/.agents/skills/` or the agent's own skills folder |
+| `/orch-plan`, `/orch-run`, `/orch-explain`, `/orch-onboard` slash commands | OpenCode's command folder (in Claude Code the skill is the command) |
 | every installed version, side by side | `~/.local/share/herdr-orchestra/` |
 
 ## Adding an agent later

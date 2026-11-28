@@ -73,7 +73,8 @@ skills_dirs = ["~/.myagent/skills"]
 | `compact` | The command that shrinks the tool's chat to a short summary (`/compact` for Claude Code, Codex and AGY). orch types it into a coder's or the reviewer's pane between milestones. Leave it out (or `""`) where it is not known to work. See [Compact between milestones](/docs/agents/#compact-between-milestones) |
 | `compact_min_version` | The first version of the tool that has that command (AGY: `1.2.15`). An older or unreadable `--version` means no compacting, said once in `orch story` |
 | `roles` | Any of `lead`, `coder`, `reviewer` |
-| `skills_dirs` | Folders the `orch-plan` / `orch-run` / `orch-explain` skills are copied into |
+| `skills_dirs` | Folders the `orch-plan` / `orch-run` / `orch-explain` / `orch-onboard` skills are copied into |
+| `project_skills_reads` | The skill folders inside a repo the tool reads (`.agents/skills` for Codex, `.agent/skills` for AGY). `orch onboard` uses them to show which project skills each agent sees, and to link one folder so it sees the same ones. See [Project setup](/docs/project-setup/) |
 | `commands_dirs`, `commands_from` | Slash-command folders and flavour (`claude-commands` or `opencode-commands`) |
 | `invoke` | How you start the plan playbook in that agent |
 

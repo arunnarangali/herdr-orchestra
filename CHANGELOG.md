@@ -2,6 +2,30 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.33.0] - 2026-11-28
+
+Project setup before the first plan (`orch-onboard`). orch checks what a project has for its agents: the stack, the commands, the rule files and the skills each agent can see. If something is missing, the lead offers it in one list and writes only what you tick.
+
+Example: you type `/orch-plan add budget alerts` in rupee-flow. Its 21 skills are in `.agent/skills`, which only AGY reads. Before planning, the lead shows: `[x] Link .agents/skills -> .agent/skills so Codex sees your 21 skills`, `[x] Add the test and lint commands to AGENTS.md`, `[x] Tell coders to skip 4 skills that clash with orch`, and asks **Only for me** or **Share with the repo**. You tick, it sets things up, then it plans budget alerts in the same turn. Next time it says nothing.
+
+### Added
+- **`orch lead plan` checks the project by itself.** A project with no skills, or one never checked that has a real gap, gets a `PROJECT SETUP` line: the lead runs `orch lead onboard` right after preflight and then plans as usual. A project set up or skipped before gets no line. `ORCH_ONBOARD=0` turns the check off.
+- **`orch lead onboard`** (the `orch-onboard` skill, `/orch-onboard`): what orch found, then the setup playbook. The lead proposes only gaps: an `AGENTS.md` with the commands, up to 3 new short skills about this repo when none covers a topic, a folder link, and the clash note. It asks once with the agent's question picker. Rules: nothing written without a tick, your skills and rule files never edited, no skill pack ever downloaded or suggested, no skill created under a name an agent already sees.
+- **`orch onboard [--json]`**: the look itself, with no AI and no changes. Stack from `package.json`, `pyproject.toml`, `go.mod` and others, commands from scripts and the Makefile, rule files, every project skill, what each installed agent sees, and the gaps. `orch onboard skills` lists the skills with what each is for. `orch onboard check` reports a skill an agent sees twice (in the repo and its home folder, or in two folders it reads).
+- **`orch onboard link <folder> <to>`**: one relative folder link (`.agents/skills -> .agent/skills`) so another agent reads the same skills. It never replaces a folder, and it undoes itself if an agent would then see a skill twice.
+- **`orch onboard done --mode local|shared`**:
+  - `local`: new files are hidden from git on this machine only, in `.git/info/exclude`. The repo's `.gitignore` is never touched.
+  - `shared`: the files are committed on their own branch, `orch/onboard`, without switching branch or touching your index. orch pushes it and opens a PR, and you merge it.
+  - Either way, orch never changes a tracked file quietly. Lines you add to a tracked `AGENTS.md` go between `<!-- orch-onboard -->` marks. In local mode they move to `.orchestrate/onboard-notes.md` and the file goes back to how git has it.
+  - `orch onboard skip` stops the offer in that project, and `orch onboard status` shows what was done.
+- **Coders get what stayed on this machine.** When a worktree is made or a milestone starts in it, orch links each hidden file and the folder link into the coder's folder. git there stays clean, and nothing lands in a commit.
+- **`Skills:` per milestone.** The plan playbook lists the project's skills (`PROJECT SKILLS`), and the lead gives each milestone the ones that fit. The coder's task file gets **Skills for this step** (each with what it is for), **Skills orch does for you** (skills like `using-git-worktrees`, `finishing-a-development-branch`, `dispatching-parallel-agents` and `subagent-driven-development` are not to be used in a run, because orch does their job) and **Project notes (orch onboard)**. `task.json` lists `skills`. `orch sync` warns about a `Skills:` name the repo doesn't have, or one that clashes.
+- Agent registry: `project_skills_reads`, the skill folders inside a repo each tool reads: Claude Code `.claude/skills`, Codex and Amp `.agents/skills`, AGY `.agent/skills`, Pi `.pi/skills` and `.agents/skills`, OpenCode `.opencode/skills`, `.claude/skills` and `.agents/skills`. These come from each tool's documentation. They were not tried live with every tool, and Hermes is left out.
+- Site: a new page, "Project setup (orch-onboard)", a how-to answer, and the commands and configuration rows.
+
+### After updating
+Nothing to do. `orch update` (or the auto-update) installs the `orch-onboard` skill for every agent. The next `/orch-plan` in each project offers the setup once if the project needs it.
+
 ## [6.32.0] - 2026-11-28
 
 The board key (`prefix+a`) opens the board again. Since 6.22.0 the popup flashed open and closed at once.
