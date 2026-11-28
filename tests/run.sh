@@ -2718,10 +2718,10 @@ check "orch onboard check: a skill Codex sees twice (repo and home folder) is re
 rm -rf "$OBH/.agents"
 mkdir -p .agent/skills/supabase-changes; printf -- '---\nname: supabase-changes\ndescription: Use when adding a table\n---\nmigrations live in supabase/migrations\n' > .agent/skills/supabase-changes/SKILL.md
 printf 'Tests: npm test\n' >> AGENTS.md
-out=$(OB onboard done --mode local AGENTS.md .agent/skills/supabase-changes 2>&1); code=$?
+out=$(OB onboard "done" --mode local AGENTS.md .agent/skills/supabase-changes 2>&1); code=$?
 check "only for me: a tracked file without the orch-onboard block is refused and nothing changes" '[ $code -ne 0 ] && grep -q "orch never changes a tracked file quietly" <<<"$out" && ! grep -q "supabase-changes" "$(git rev-parse --git-common-dir)/info/exclude" && grep -q "^Tests: npm test" AGENTS.md'
 git checkout -q AGENTS.md; printf '<!-- orch-onboard -->\nTests: npm test (Vitest)\n<!-- /orch-onboard -->\n' >> AGENTS.md
-out=$(OB onboard done --mode local AGENTS.md .agent/skills/supabase-changes 2>&1); code=$?
+out=$(OB onboard "done" --mode local AGENTS.md .agent/skills/supabase-changes 2>&1); code=$?
 EX="$(git rev-parse --git-common-dir)/info/exclude"
 check "only for me: new files hidden by .git/info/exclude (no .gitignore), the tracked AGENTS.md as git has it, its block kept for coders" '[ $code -eq 0 ] && grep -qx "/.agent/skills/supabase-changes" "$EX" && grep -qx "/.agents/skills" "$EX" && [ ! -e .gitignore ] && [ -z "$(git status --porcelain)" ] && ! grep -q "orch-onboard" AGENTS.md && grep -q "^Tests: npm test (Vitest)" .orchestrate/onboard-notes.md && grep -q "^DONE project setup (only on this machine)" <<<"$out"'
 check "set up once: orch lead plan says nothing more about setup, but still lists the skills" 'out=$(OB lead plan 2>&1); ! grep -q "^PROJECT SETUP" <<<"$out" && grep -q "^PROJECT SKILLS (3, .*frontend-developer, supabase-changes, using-git-worktrees" <<<"$out" && grep -q "Never give a milestone these (orch does their job in a run): using-git-worktrees" <<<"$out" && OB onboard status | qgrep -q "^done .*, mode local"'
@@ -2743,7 +2743,7 @@ newrepo onb3
 git init -q --bare "$WORK/onb3/origin.git"; git remote add origin "$WORK/onb3/origin.git"; git push -q origin main 2>/dev/null
 printf '# Agents\nUse pnpm.\n<!-- orch-onboard -->\nTests: pnpm test\n<!-- /orch-onboard -->\n' > AGENTS.md
 mkdir -p .agents/skills/db-changes; printf -- '---\nname: db-changes\ndescription: Use when changing tables\n---\nx\n' > .agents/skills/db-changes/SKILL.md
-out=$(OB onboard done --mode shared AGENTS.md .agents/skills/db-changes 2>&1); code=$?
+out=$(OB onboard "done" --mode shared AGENTS.md .agents/skills/db-changes 2>&1); code=$?
 check "share with the repo: its own branch orch/onboard, pushed, with the files; your branch and folder unchanged" '[ $code -eq 0 ] && grep -q "^COMMITTED 2 path(s) on branch orch/onboard" <<<"$out" && grep -q "^PUSHED orch/onboard to origin" <<<"$out" && git --git-dir="$WORK/onb3/origin.git" show orch/onboard:AGENTS.md | qgrep -q "^Tests: pnpm test" && git --git-dir="$WORK/onb3/origin.git" show orch/onboard:.agents/skills/db-changes/SKILL.md | qgrep -q "db-changes" && [ "$(git rev-parse --abbrev-ref HEAD)" = main ] && [ "$(git rev-list --count main)" = 1 ] && [ -z "$(git status --porcelain)" ] && [ -f .agents/skills/db-changes/SKILL.md ] && git check-ignore -q AGENTS.md'
 check "orch-onboard skill: strict YAML front matter, runs orch lead onboard, the main rule; same in both command flavours" 'python3 -c "
 import sys,yaml
