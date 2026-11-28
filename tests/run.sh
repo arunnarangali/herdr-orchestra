@@ -2756,8 +2756,6 @@ check "orch-onboard: the Pi package lists it, install and uninstall name it" 'py
 OXH="$WORK/onboard-home"; mkdir -p "$OXH"
 HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" bash "$ROOT/install.sh" --no-herdr-skill >/dev/null 2>&1
 check "orch-onboard: a fresh install puts it next to the others once per agent; --uninstall removes it" '[ -f "$OXH/.agents/skills/orch-onboard/SKILL.md" ] && [ -f "$OXH/.config/opencode/commands/orch-onboard.md" ] && HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" "$OXH/.local/bin/orch" agents check >/dev/null 2>&1 && HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" bash "$ROOT/install.sh" --uninstall >/dev/null 2>&1 && [ -z "$(find "$OXH" -name "orch-onboard*" -print -quit)" ]'
-cd "$WORK" || exit
-
 echo "65. tokens per milestone, read from each agent's own log (Claude Code, Codex, Pi, agy)"
 newrepo tk
 TH="$WORK/tk/logs"
@@ -2848,6 +2846,50 @@ check "the board shows tokens per milestone and the run's total with the lead" '
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" report 2>&1)
 check "orch report prints the token table; the coder is no longer asked to report usage it can't see" 'grep -q "^Tokens per milestone" <<<"$out" && ! grep -q "\`usage\` if your tool shows tokens" "$ROOT/bin/orch" && ! grep -q "\"usage\": {\"input_tokens\"" "$ROOT/bin/orch"'
 check "the browser view shows tokens on each milestone card, its details and the time and tokens card" 'grep -q "tokShort(m.tokens)" "$ROOT/view/index.html" && grep -q "Time and tokens" "$ROOT/view/index.html" && grep -q "lead (whole run)" "$ROOT/view/index.html"'
+cd "$WORK" || exit
+
+echo "66. Antigravity: orch asks agy for its models (plain list) and the lead picks per step, nothing fixed"
+AG="$WORK/agbin"; mkdir -p "$AG"
+cat > "$AG/agy" <<'FAKE'
+#!/bin/sh
+case "$*" in
+  models) [ -f "$AGY_FAKE_FAIL" ] && { echo "Please sign in to view available models."; exit 1; }; cat "$AGY_LIST";;
+  --version) echo "Antigravity CLI v1.5.9";;
+esac
+FAKE
+chmod +x "$AG/agy"
+export AGY_FAKE_FAIL="$WORK/ag-fail" AGY_LIST="$WORK/ag-list"
+printf 'Available models:\ngemini-3.8-flash-high\ngemini-3.8-flash-medium\ngemini-3.8-flash-low\ngemini-3.5-flash-low\ngemini-4-hydrogen-high\ngemini-4-hydrogen-medium\ngemini-4-hydrogen-low\ngemini-3.1-pro-high\nclaude-opus-4.6-thinking\ngpt-oss-120b-medium\n' > "$AGY_LIST"
+AGM(){ ORCH_MODELS_DISCOVER=1 ORCH_SHARE="$1" PATH="$AG:$PATH" "$ORCH" "${@:2}" 2>&1; }
+out=$(AGM "$WORK/share-ag" models)
+check "agy ids with the level at the end: Hydrogen fills high (high thinking) and medium (low), the newest Flash small" 'grep -qE "^gemini-4-hydrogen@high +high +agy" <<<"$out" && grep -qE "^gemini-4-hydrogen@low +medium +agy" <<<"$out" && grep -qE "^gemini-3.8-flash@low +small +agy" <<<"$out"'
+check "…older Flash, Pro, Claude and GPT in agy are not put in a level; the header line is not a model" '! grep -qE "^(gemini-3.5|gemini-3.1|claude-opus-4.6|gpt-oss|available)" <<<"$out" && grep -q "agy models found by \`agy models\`: gemini-3.8-flash, gemini-4-hydrogen" <<<"$out"'
+check "…ratings are borrowed from a model of the same level and say so" 'AGM "$WORK/share-ag" models show gemini-4-hydrogen@high | qgrep -q "Ratings copied from opus (same level, another tool)"'
+printf 'Gemini 3.5 Flash (Medium)\nGemini 3.5 Flash (High)\nGemini 3.5 Flash (Low)\nGemini 3.1 Pro (Low)\nGemini 3.1 Pro (High)\nClaude Sonnet 4.6 (Thinking)\n' > "$AGY_LIST"
+out=$(AGM "$WORK/share-ag2" models)
+check "an older agy that prints names (Gemini 3.1 Pro (High)): no Hydrogen, so Pro fills medium and high" 'grep -qE "^gemini-3.1-pro@high +high +agy" <<<"$out" && grep -qE "^gemini-3.1-pro@low +medium +agy" <<<"$out" && grep -qE "^gemini-3.5-flash@low +small +agy" <<<"$out"'
+printf 'gemini-3.8-flash-high\ngemini-3.8-flash-low\n' > "$AGY_LIST"
+out=$(AGM "$WORK/share-ag3" models)
+check "only Flash on the account: each level once, small on low and high on high thinking" 'grep -qE "^gemini-3.8-flash@low +small +agy" <<<"$out" && grep -qE "^gemini-3.8-flash@high +high +agy" <<<"$out" && [ "$(grep -c "^gemini-3.8-flash@low" <<<"$out")" -eq 1 ]'
+touch "$AGY_FAKE_FAIL"
+out=$(AGM "$WORK/share-ag4" models)
+check "agy not signed in: no agy models, nothing breaks" '! grep -q "agy" <<<"$out" && grep -qE "^opus +high" <<<"$out"'
+rm -f "$AGY_FAKE_FAIL"
+printf 'gemini-4-hydrogen-high\ngemini-4-hydrogen-low\ngemini-3.8-flash-low\n' > "$AGY_LIST"
+out=$(AGM "$WORK/share-ag5" team agy)
+check "orch team agy writes the found models into the plan header" 'grep -q "^Workers: agy-1 (agy: gemini-3.8-flash@low), agy-2 (agy: gemini-4-hydrogen@high)$" <<<"$out" && grep -q "^Reviewer: reviewer (agy: gemini-4-hydrogen@high)$" <<<"$out"'
+check "an agy pane starts on the model with --model and the thinking level with --effort" '[ "$("$ORCH" agents launch agy --model gemini-4-hydrogen@high)" = "agy --mode accept-edits --model gemini-4-hydrogen --effort high" ]'
+check "with no model agy still starts on its saved model, as before" '[ "$("$ORCH" agents launch agy)" = "agy --mode accept-edits" ]'
+printf '[discover.agy]\nhigh = { family = ["flash"], effort = "medium" }\n' > "$ORCH_MODELS_FILE"
+out=$(AGM "$WORK/share-ag5" models)
+check "your models.toml can change which family fills a level; a level agy does not list falls back to the nearest" 'grep -qE "^gemini-3.8-flash@low +small" <<<"$out" && ! grep -q "^gemini-4-hydrogen@high" <<<"$out"'
+rm -f "$ORCH_MODELS_FILE"
+printf 'opencode/sonnet-5\nanthropic/claude-sonnet-5  Claude Sonnet 5\n' > "$WORK/oc-list"
+printf '#!/bin/sh\n[ "$1" = models ] && cat "%s"\n' "$WORK/oc-list" > "$AG/opencode"; chmod +x "$AG/opencode"
+printf '[discover.opencode]\ncmd = "opencode models"\nhigh = { family = ["sonnet"] }\n' > "$ORCH_MODELS_FILE"
+check "any other tool with a plain list works the same way from your models.toml (OpenCode provider/model ids)" 'AGM "$WORK/share-ag6" models | qgrep -qE "^(opencode/sonnet-5|anthropic/claude-sonnet-5) +high +opencode"'
+rm -f "$ORCH_MODELS_FILE" "$AG/opencode"
+unset AGY_FAKE_FAIL AGY_LIST
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

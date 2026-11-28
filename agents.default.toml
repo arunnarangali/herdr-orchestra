@@ -136,6 +136,9 @@ notes = "Not installed on the machine this was written on: launch flag and skill
 [agy]
 binary = "agy"
 launch = "agy --mode accept-edits"
+model_flag = "--model"
+effort_flag = "--effort {effort}"
+efforts = ["low", "medium", "high"]
 herdr_detect = true
 interrupt_keys = ["esc"]
 compact = "/compact"
@@ -145,7 +148,7 @@ skills_dirs = ["~/.gemini/config/skills"]
 invoke = "use the orch-plan skill: <feature>"
 verified = true
 project_skills_reads = [".agent/skills"]
-notes = "Antigravity CLI 1.5: --mode accept-edits|auto|plan and --dangerously-skip-permissions. The binary documents ~/.gemini/config/skills/<name>/SKILL.md as the global skills folder."
+notes = "Antigravity CLI 1.5: --mode accept-edits|auto|plan and --dangerously-skip-permissions. The binary documents ~/.gemini/config/skills/<name>/SKILL.md as the global skills folder. Model and thinking (from public agy guides, 2026-11, not run here): --model <id> and --effort low|medium|high (added in 1.1.5; some guides add xhigh/max for API-key sign-in: add them to efforts in your agents.toml if your agy takes them). `agy models` lists the account's models (see [discover.agy] in models.default.toml)."
 
 [pi]
 binary = "pi"

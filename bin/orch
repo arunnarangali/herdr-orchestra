@@ -814,9 +814,59 @@ def split_effort(mid):
     return mid, None
 
 
+EFFORT_ORDER = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+_EFFORT_TAIL = re.compile(r"^(.+?)[-_ ](minimal|low|medium|high|xhigh|max)$", re.I)
+_NOT_A_MODEL = re.compile(r"(?i)sign[ -]?in|log[ -]?in|please|error|usage:|available models|^warning|\bcli\b|\bversion\b")
+
+
+def _slugify(name):
+    return re.sub(r"\s+", "-", name.strip()).strip("-").lower()
+
+
+def parse_model_lines(out):
+    """A tool's model list printed as plain text (no JSON), one model per line, as `agy models` does:
+    `gemini-3.8-flash-high` (thinking level at the end of the id), `Gemini 3.1 Pro (High)` (level in brackets),
+    or `<id>  <description>` (two spaces or a tab between). Bullets, headers, empty and sign-in lines are skipped.
+    Ids that differ only by thinking level become ONE model with the levels it was listed with, in list order."""
+    rows, by = [], {}
+    for raw in out.splitlines():
+        line = re.sub(r"^\s*(?:[-*\u2022>]|\d+[.)])\s+", "", raw).strip()
+        if not line or line.startswith("#") or line.endswith(":") or _NOT_A_MODEL.search(line):
+            continue
+        cols = re.split(r"\t+|\s{2,}|\s+[\u2014|]\s+", line, maxsplit=1)
+        name, desc = cols[0].strip(), (cols[1].strip() if len(cols) > 1 else "")
+        eff = None
+        m = re.fullmatch(r"(.+?)\s*\(([^()]+)\)", name)
+        if m:
+            name, tag = m.group(1), m.group(2).strip().lower()
+            if tag in EFFORT_ORDER:
+                eff = tag
+            else:
+                desc = (desc + " " + m.group(2)).strip()
+        if len(name.split()) > 5:
+            continue                      # a sentence, not a model name
+        slug = _slugify(name)
+        if not eff:
+            t = _EFFORT_TAIL.match(slug)
+            if t:
+                slug, eff = t.group(1), t.group(2).lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._/:+-]*", slug):
+            continue
+        if slug not in by:
+            by[slug] = {"slug": slug, "description": desc, "visibility": None, "upgrade": None, "priority": None,
+                        "efforts": []}
+            rows.append(by[slug])
+        if eff and eff not in by[slug]["efforts"]:
+            by[slug]["efforts"].append(eff)
+        if desc and not by[slug]["description"]:
+            by[slug]["description"] = desc
+    return rows
+
+
 def _tool_models(kind, cmd):
-    """The models `cmd` lists ([{slug, description, visibility, upgrade, priority}]), or None. The answer is kept
-    for DISCOVER_TTL_S in the share folder; an older answer is used when the command fails now."""
+    """The models `cmd` lists ([{slug, description, visibility, upgrade, priority, efforts}]), or None. JSON output
+    (`codex debug models`) or a plain list, one model per line (`agy models`, see parse_model_lines). The answer is
+    kept for DISCOVER_TTL_S in the share folder; an older answer is used when the command fails now."""
     cache = share_dir() / f"models-{kind}.json"
     try:
         old = json.loads(cache.read_text())
@@ -827,12 +877,18 @@ def _tool_models(kind, cmd):
     models = None
     try:
         r = subprocess.run(shlex.split(cmd), text=True, capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
-        out = r.stdout
-        data = json.loads(out[out.index("{"):]) if r.returncode == 0 and "{" in out else None
+        out = r.stdout if r.returncode == 0 else ""
+        data = None
+        if "{" in out or out.lstrip().startswith("["):
+            with contextlib.suppress(ValueError):
+                start = min(i for i in (out.find("{"), out.find("[")) if i >= 0)
+                data = json.loads(out[start:])
         rows = data.get("models") if isinstance(data, dict) else data
         if isinstance(rows, list):
             models = [{k: m.get(k) for k in ("slug", "description", "visibility", "upgrade", "priority")}
                       for m in rows if isinstance(m, dict) and isinstance(m.get("slug"), str)]
+        elif out.strip():
+            models = parse_model_lines(out)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         models = None
     if not models:
@@ -843,13 +899,33 @@ def _tool_models(kind, cmd):
     return models
 
 
+def _version_key(slug):
+    """Higher version numbers first: gemini-4-hydrogen before gemini-3.8-flash (sorts as a negative tuple)."""
+    m = re.search(r"\d+(?:\.\d+)*", slug)
+    return tuple(-int(x) for x in m.group(0).split(".")) if m else (0,)
+
+
 def newest_of(models, family):
-    """The tool's preferred current model of a family (a word in its id): not hidden, not legacy, lowest priority."""
-    cands = [m for m in models if family.lower() in re.split(r"[-_.@/]", m["slug"].lower())
-             and m.get("visibility") != "hide" and not m.get("upgrade")
-             and not LEGACY_RE.search(m.get("description") or "")]
-    prio = lambda m: m["priority"] if isinstance(m.get("priority"), (int, float)) else 1e9
-    return min(cands, key=lambda m: (prio(m), m["slug"]), default=None)
+    """The tool's preferred current model of a family (a word in its id): not hidden, not legacy. A list that ranks
+    its models (Codex's priority) decides; else the highest version number in the id, then list order. `family`
+    may be a list: the first family the tool has wins (e.g. ["hydrogen", "pro"])."""
+    for fam in ([family] if isinstance(family, str) else list(family or [])):
+        cands = [(i, m) for i, m in enumerate(models) if str(fam).lower() in re.split(r"[-_.@/:]", m["slug"].lower())
+                 and m.get("visibility") != "hide" and not m.get("upgrade")
+                 and not LEGACY_RE.search(m.get("description") or "")]
+        prio = lambda m: m["priority"] if isinstance(m.get("priority"), (int, float)) else 1e9
+        best = min(cands, key=lambda im: (prio(im[1]), _version_key(im[1]["slug"]), im[0]), default=None)
+        if best:
+            return best[1]
+    return None
+
+
+def nearest_effort(want, listed):
+    """The thinking level to use: `want`, or when the tool listed the model only on other levels, the closest one."""
+    if not want or not listed or want in listed:
+        return want
+    order = {e: i for i, e in enumerate(EFFORT_ORDER)}
+    return min(listed, key=lambda e: (abs(order.get(e, 3) - order.get(want, 3)), -order.get(e, 3)))
 
 
 def discover_models(cat):
@@ -878,12 +954,23 @@ def discover_models(cat):
             m = newest_of(models, want["family"])
             if not m:
                 continue
-            mid = m["slug"].lower() + (f"@{want['effort']}" if want.get("effort") else "")
-            like = next((x for x in shipped.values() if str(x.get("tier", "")).lower() == level), None) or {}
+            eff = nearest_effort(want.get("effort"), m.get("efforts") or [])
+            mid = m["slug"].lower() + (f"@{eff}" if eff else "")
+            if mid in made:             # the same model and level already fills a lower level: one level per model
+                continue
+            like = next((x for x in shipped.values() if str(x.get("tier", "")).lower() == level), None)
+            src = f"the shipped {level} entry"
+            if like is None:            # a kind with no shipped entries (agy): borrow the ratings of a model of this level
+                other = next(((oid, x) for oid, x in cat["models"].items() if not x.get("found")
+                              and str(x.get("tier", "")).lower() == level and not x.get("open_weights")), None)
+                like, src = (other[1], f"{other[0]} (same level, another tool)") if other else ({}, "nowhere (unrated)")
+                like = {k: v for k, v in like.items() if k not in ("context_k", "open_weights")}
+            fams = [want["family"]] if isinstance(want["family"], str) else list(want["family"])
+            fam = next((f for f in fams if str(f).lower() in re.split(r"[-_.@/:]", m["slug"].lower())), fams[0])
             made[mid] = dict(like, kinds=[kind], tier=level, found=True, evidence=(
-                f"found by `{cmd}`: \"{(m.get('description') or '').strip()}\". {level} level = the newest "
-                f"{want['family']} model" + (f" on {want['effort']} thinking" if want.get("effort") else "")
-                + f" ([discover.{kind}]). Ratings copied from the shipped {level} entry; not benchmarked here."))
+                f"found by `{cmd}`: \"{(m.get('description') or m['slug']).strip()}\". {level} level = the newest "
+                f"{fam} model" + (f" on {eff} thinking" if eff else "")
+                + f" ([discover.{kind}]). Ratings copied from {src}; not benchmarked here."))
             used.add(m["slug"])
         if not made:
             continue
