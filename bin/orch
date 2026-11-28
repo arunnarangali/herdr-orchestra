@@ -2236,7 +2236,6 @@ RESULT_FORMAT = {
     "check": {"ran": True, "passed": True, "summary": "lint ok, 42 tests pass"},
     "criteria": [{"id": "AC1", "met": True, "evidence": "test 'rejects a missing amount column' passes"}],
     "questions": ["only when status is question: what you need decided, with 2-3 options"],
-    "usage": {"input_tokens": None, "output_tokens": None, "cost_usd": None},
     "proof": "only when task.md says the milestone is hard to undo: what you ran to show it is safe, and what it showed",
 }
 REVIEW_FORMAT = {
@@ -2272,10 +2271,473 @@ def read_result(path):
     return d, None
 
 
-def read_usage(path):
-    d, _ = read_json(path) if path else (None, None)
-    u = d.get("usage") if isinstance(d, dict) else None
-    return {k: v for k, v in u.items() if v is not None} or None if isinstance(u, dict) else None
+# ---- token usage, read from each tool's OWN session log (6.33.0). Nothing is guessed: a job whose log orch can't
+# find or read gets {"na": "<why>"} and shows as "not available (<why>)". In = everything the agent read (cached
+# included), cached = the part it re-read from its own chat, out = everything it wrote (thinking included).
+TOKEN_GRACE_S = int(os.environ.get("ORCH_TOKEN_GRACE_S", "20"))     # let the tool write its last reply first
+TOKEN_GIVE_UP_S = int(os.environ.get("ORCH_TOKEN_GIVE_UP_S", "600"))  # no log after this: "not available"
+TOKEN_KINDS = ("claude", "codex", "pi", "agy")
+
+
+class TokenNA(Exception):
+    """Why this job's tokens are not available (shown to the developer as is)."""
+
+
+def token_roots(kind):
+    """Where each tool keeps its session logs (each tool's own setting first)."""
+    home = Path.home()
+    test = os.environ.get("ORCH_TOKEN_HOME")      # tests: every tool's logs under one folder, never the real ones
+    if test:
+        return [Path(test) / {"claude": "claude/projects", "codex": "codex/sessions", "pi": "pi/sessions",
+                              "agy": "agy/brain"}.get(kind, kind)]
+    if kind == "claude":
+        return [Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"]
+    if kind == "codex":
+        return [Path(os.environ.get("CODEX_HOME") or home / ".codex") / "sessions"]
+    if kind == "pi":
+        return [Path(os.environ.get("PI_CODING_AGENT_SESSION_DIR") or home / ".pi" / "agent" / "sessions")]
+    if kind == "agy":
+        return [home / ".gemini" / "antigravity-cli" / "brain"]
+    return []
+
+
+TOKEN_GLOBS = {"claude": "*/*.jsonl", "codex": "**/rollout-*.jsonl*", "pi": "*/*.jsonl",
+               "agy": "*/.system_generated/logs/transcript_full.jsonl"}
+
+
+def _tok_text(path):
+    p = str(path)
+    if p.endswith(".zst"):
+        if not shutil.which("zstd"):
+            raise TokenNA("the log is compressed (.zst) and the `zstd` tool is not installed")
+        r = subprocess.run(["zstd", "-dcq", p], capture_output=True, timeout=120)
+        if r.returncode:
+            raise TokenNA("the compressed log could not be unpacked")
+        return r.stdout.decode("utf-8", "replace")
+    try:
+        return Path(p).read_text(errors="replace")
+    except OSError:
+        raise TokenNA("the log could not be read")
+
+
+def _tok_rows(text):
+    for ln in text.splitlines():
+        if not ln.startswith("{"):
+            continue
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            yield d
+
+
+def _tok_ts(v):
+    """A log timestamp (ISO text, or epoch seconds / milliseconds) as epoch seconds, or None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return v / 1000 if v > 1e11 else float(v)
+    if isinstance(v, str) and v:
+        import datetime as _dt
+        try:
+            t = _dt.datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return (t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)).timestamp()
+    return None
+
+
+def _tok_str(c):
+    """Message content (a string, or a list of text parts) as one string."""
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(_tok_str(x.get("text") if isinstance(x, dict) else x) for x in c)
+    return ""
+
+
+def _tok_user_text(kind, d):
+    """What the PERSON (here: orch typing into the pane) said in this log line, else ""."""
+    if kind == "claude":
+        if d.get("type") == "user" and not d.get("toolUseResult") and isinstance(d.get("message"), dict):
+            c = d["message"].get("content")
+            if isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c):
+                return ""
+            return _tok_str(c)
+    elif kind == "codex":
+        p = d.get("payload") if isinstance(d.get("payload"), dict) else {}
+        if d.get("type") == "event_msg" and p.get("type") == "user_message":
+            return _tok_str(p.get("message"))
+        if d.get("type") == "response_item" and p.get("role") == "user":
+            return _tok_str(p.get("content"))
+    elif kind == "pi":
+        m = d.get("message") if isinstance(d.get("message"), dict) else {}
+        if d.get("type") == "message" and m.get("role") == "user":
+            return _tok_str(m.get("content"))
+    elif kind == "agy":
+        if d.get("source") == "USER_EXPLICIT" or d.get("type") == "USER_INPUT":
+            return _tok_str(d.get("content"))
+    return ""
+
+
+def token_log_has(kind, path, marker):
+    """True when orch's own prompt with this marker is a user message in the log."""
+    try:
+        text = _tok_text(path)
+    except TokenNA:
+        return False
+    if marker not in text:
+        return False
+    return any(marker in _tok_user_text(kind, d) for d in _tok_rows(text))
+
+
+def token_log_find(kind, marker, since, known=()):
+    """The session log of `kind` in which orch typed the prompt holding `marker` (unique per job), or None. Logs
+    orch already tied to this pane are tried first; then every log of that tool changed since the job started."""
+    for p in known:
+        if Path(p).exists() and token_log_has(kind, p, marker):
+            return str(p)
+    cands = []
+    for r in token_roots(kind):
+        if not r.is_dir():
+            continue
+        for p in r.glob(TOKEN_GLOBS.get(kind, "*.jsonl")):
+            try:
+                mt = p.stat().st_mtime
+            except OSError:
+                continue
+            if mt >= since - 5 and str(p) not in known:
+                cands.append((mt, p))
+    for _, p in sorted(cands, reverse=True):
+        if token_log_has(kind, p, marker):
+            return str(p)
+    return None
+
+
+def _tok_add(acc, ts, start, end, inp, cached, out):
+    if ts is None or ts < start or ts > end:
+        return
+    acc["in"] += int(inp or 0)
+    acc["cached"] += int(cached or 0)
+    acc["out"] += int(out or 0)
+    acc["replies"] += 1
+
+
+def token_window(kind, path, start, end):
+    """Tokens one session log used between start and end (epoch seconds): {"in", "cached", "out", "replies"}.
+    Raises TokenNA when the log has no token counts at all."""
+    acc = {"in": 0, "cached": 0, "out": 0, "replies": 0}
+    text = _tok_text(path)
+    seen_counts = False
+    if kind == "claude":
+        files = [text] + [_tok_text(s) for s in sorted((Path(path).with_suffix("") / "subagents").glob("*.jsonl"))]
+        for tx in files:
+            msgs = {}                   # one reply is often written as several lines with the same message id
+            for d in _tok_rows(tx):
+                m = d.get("message") if isinstance(d.get("message"), dict) else {}
+                u = m.get("usage")
+                if d.get("type") != "assistant" or not isinstance(u, dict):
+                    continue
+                seen_counts = True
+                key = (m.get("id"), d.get("requestId")) if m.get("id") else d.get("uuid") or id(d)
+                ts = _tok_ts(d.get("timestamp"))
+                row = (int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+                       + int(u.get("cache_read_input_tokens") or 0), int(u.get("cache_read_input_tokens") or 0),
+                       int(u.get("output_tokens") or 0))
+                old = msgs.get(key)
+                msgs[key] = (ts if old is None else old[0], tuple(max(a, b) for a, b in zip(row, old[1])) if old else row)
+            for ts, (i, c, o) in msgs.values():
+                _tok_add(acc, ts, start, end, i, c, o)
+    elif kind == "codex":
+        before = last = None            # Codex writes a running total: the job's share is end total - start total
+        for d in _tok_rows(text):
+            p = d.get("payload") if isinstance(d.get("payload"), dict) else {}
+            if d.get("type") != "event_msg" or p.get("type") != "token_count":
+                continue
+            tot = (p.get("info") or {}).get("total_token_usage") if isinstance(p.get("info"), dict) else None
+            if not isinstance(tot, dict):
+                continue
+            seen_counts = True
+            ts = _tok_ts(d.get("timestamp"))
+            if ts is None:
+                continue
+            row = (int(tot.get("input_tokens") or 0), int(tot.get("cached_input_tokens") or 0),
+                   int(tot.get("output_tokens") or 0))
+            if ts < start:
+                before = row
+            elif ts <= end:
+                if last is not None and row != last:
+                    acc["replies"] += 1
+                elif last is None:
+                    acc["replies"] += 1
+                last = row
+        if last is not None:
+            b = before or (0, 0, 0)
+            acc.update({"in": max(0, last[0] - b[0]), "cached": max(0, last[1] - b[1]), "out": max(0, last[2] - b[2])})
+    elif kind == "pi":
+        for d in _tok_rows(text):
+            m = d.get("message") if isinstance(d.get("message"), dict) else {}
+            u = m.get("usage") if d.get("type") == "message" and m.get("role") == "assistant" else d.get("usage")
+            if not isinstance(u, dict) or d.get("type") == "message" and m.get("role") != "assistant":
+                continue
+            seen_counts = True
+            _tok_add(acc, _tok_ts(d.get("timestamp")) or _tok_ts(m.get("timestamp")), start, end,
+                     int(u.get("input") or 0) + int(u.get("cacheRead") or 0) + int(u.get("cacheWrite") or 0),
+                     u.get("cacheRead"), u.get("output"))
+    elif kind == "agy":
+        steps = 0
+        for d in _tok_rows(text):
+            if d.get("source") == "MODEL" or d.get("type") == "PLANNER_RESPONSE":
+                steps += 1
+            if not any(k in d for k in ("input_tokens", "output_tokens")):
+                continue
+            seen_counts = True
+            _tok_add(acc, _tok_ts(d.get("created_at")), start, end,
+                     int(d.get("input_tokens") or 0) + int(d.get("cache_read_tokens") or 0),
+                     d.get("cache_read_tokens"), d.get("output_tokens"))
+        if steps and not seen_counts:
+            raise TokenNA("this agy version saves no token counts (update agy)")
+    else:
+        raise TokenNA(f"orch can't read {kind}'s logs")
+    if not seen_counts:
+        raise TokenNA(f"{kind}'s log has no token counts")
+    return acc
+
+
+def agent_kind_of(st, agent):
+    if (st.get("lead") or {}).get("name") == agent:
+        return st["lead"].get("kind")
+    if agent and agent == st.get("reviewer"):
+        return (st.get("reviewer_info") or {}).get("kind")
+    return (st.get("workers", {}).get(agent) or {}).get("kind")
+
+
+def token_marker(prompt):
+    """The part of orch's job prompt that is unique to that one job: the result or review file it names."""
+    m = re.search(r"[\w./-]*(?:result-\d+\.json|review-task-\d+\.md)", prompt or "")
+    return m.group(0) if m else None
+
+
+def token_measure(st, agent, kind, marker, start, end, cap=None):
+    """{"in", "cached", "out", "log"} for one job, or {"na": why}, or None (not written yet: try again later)."""
+    if not kind:
+        return {"na": "orch does not know which tool this agent runs"}
+    if kind not in TOKEN_KINDS:
+        return {"na": f"orch can't read {kind}'s logs"}
+    if not marker:
+        return {"na": "no job prompt to find the log by"}
+    logs = st.setdefault("token_logs", {})
+    known = logs.get(agent) or []
+    try:
+        path = token_log_find(kind, marker, start, known)
+        if not path:
+            return None if now() - end < TOKEN_GIVE_UP_S else {"na": f"no {kind} log has this job's prompt"}
+        acc = token_window(kind, path, start, min(end + TOKEN_GRACE_S, cap or float("inf")))
+    except TokenNA as e:
+        return {"na": str(e)}
+    if path not in known:
+        logs[agent] = (known + [path])[-6:]
+    if not acc["replies"]:
+        return None if now() - end < TOKEN_GIVE_UP_S else {"na": "no replies in the log during this job"}
+    return {"in": acc["in"], "cached": acc["cached"], "out": acc["out"], "log": kind}
+
+
+def token_fill(st, force=False):
+    """Read the tokens of every finished job that has none yet (each tool's log, read only). True if any changed.
+    `force` (summary, report): don't wait for the grace time and give up on logs that are not there."""
+    changed = False
+    starts = {}                                   # the agent's next job starts where this one's window must end
+    for t in st.get("tasks", {}).values():
+        for a in t.get("attempts") or []:
+            starts.setdefault(a.get("agent"), []).append(a.get("start", 0))
+    for w in st.get("tasks", {}).values():
+        if w.get("wait"):
+            starts.setdefault(w["wait"].get("agent"), []).append(w["wait"].get("started", w["wait"].get("since", 0)))
+    for tid in st.get("order", []):
+        for a in (st["tasks"].get(tid) or {}).get("attempts") or []:
+            if "tokens" in a or not a.get("tok_marker"):
+                continue
+            if not force and now() - a.get("end", 0) < TOKEN_GRACE_S:
+                continue
+            r = token_measure(st, a.get("agent"), a.get("tok_kind") or agent_kind_of(st, a.get("agent")),
+                              a["tok_marker"], a.get("start", 0), a.get("end", now()),
+                              min([x for x in starts.get(a.get("agent"), []) if x > a.get("start", 0)] or [None],
+                                  key=lambda x: x or float("inf")))
+            if r is not None:
+                a["tokens"] = r
+                changed = True
+    return changed
+
+
+def token_fill_saved():
+    """token_fill on the saved state, under the state lock (orch report, orch tokens, orch view)."""
+    if not STATE.exists():
+        return
+    try:
+        with state_lock():
+            st = load()
+            if token_fill(st, force=True):
+                save(st)
+    except Exception as e:                       # a strange log never stops a report
+        print(f"(token count skipped: {e})", file=sys.stderr)
+
+
+def lead_tokens(st):
+    """The lead's tokens from the run's start to its end (or now), found by orch's wake-up text."""
+    ld, run = st.get("lead") or {}, st.get("run") or {}
+    if not ld.get("name"):
+        return None
+    if not run.get("started"):
+        return {"na": "the run has not started"}
+    marker = f"in the run on {st.get('branch')} need the lead"
+    r = token_measure(st, ld["name"], ld.get("kind"), marker, run["started"], run.get("ended") or now()) \
+        or {"na": "the lead was never woken by orch, so its log can't be told apart"}
+    saved = run.get("lead_tokens")                 # read at ALL_DONE: still good if the tool deleted the log since
+    return saved if "na" in r and isinstance(saved, dict) and "na" not in saved else r
+
+
+def between_tokens(st, account_rows):
+    """Tokens agents used outside every job window during the run (their /compact, the developer typing into the
+    pane between jobs): the logs' run total minus what the jobs got."""
+    run = st.get("run") or {}
+    if not run.get("started"):
+        return None
+    start, end = run["started"], run.get("ended") or now()
+    total = {"in": 0, "cached": 0, "out": 0}
+    got = {"in": 0, "cached": 0, "out": 0}
+    lead = (st.get("lead") or {}).get("name")
+    for agent, paths in (st.get("token_logs") or {}).items():
+        if agent == lead:
+            continue
+        kind = agent_kind_of(st, agent)
+        for p in paths:
+            try:
+                w = token_window(kind, p, start, end)
+            except TokenNA:
+                return None
+            for k in total:
+                total[k] += w[k]
+    for r in account_rows:
+        for part in ("coder", "review"):
+            u = r[part]
+            if u and "na" not in u:
+                for k in got:
+                    got[k] += u[k]
+    out = {k: max(0, total[k] - got[k]) for k in total}
+    return out if any(out.values()) else None
+
+
+def _tok_merge(rows):
+    """Add up job token rows: {"in", "cached", "out", "jobs", "na": [why, ...]} or None for no jobs."""
+    if not rows:
+        return None
+    acc = {"in": 0, "cached": 0, "out": 0, "jobs": 0, "known": 0, "na": []}
+    for u in rows:
+        acc["jobs"] += 1
+        if not isinstance(u, dict) or "na" in u:
+            acc["na"].append((u or {}).get("na") if isinstance(u, dict) else "not read yet")
+            continue
+        acc["known"] += 1
+        for k in ("in", "cached", "out"):
+            acc[k] += int(u.get(k) or 0)
+    return acc
+
+
+_TOK_CACHE = {}
+
+
+def _tok_cached(key, fn, ttl=60):
+    """For the live board and view: read the logs at most once a minute."""
+    hit = _TOK_CACHE.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    v = fn()
+    _TOK_CACHE[key] = (time.time(), v)
+    return v
+
+
+def token_account(st, live=False):
+    """Tokens per milestone (coder jobs, review rounds), the lead, between jobs and the total. Only what the logs
+    said: a milestone with a job whose log was missing is marked so the total reads "at least"."""
+    rows = []
+    for tid in st.get("order", []):
+        t = st["tasks"][tid]
+        if t.get("status") == "skipped":
+            continue
+        at = [a for a in t.get("attempts") or [] if isinstance(a, dict)]
+        at = [a for a in at if a.get("tok_marker") or a.get("tokens")]     # jobs that were really sent
+        co = [a for a in at if a.get("kind") != "reviewer"]
+        rv = [a for a in at if a.get("kind") == "reviewer"]
+        fixes = [a for a in co if a.get("file") and a["file"] != "task.md"]
+        rows.append({"task": tid, "title": t.get("title") or tid,
+                     "coders": list(dict.fromkeys(a.get("agent") for a in co if a.get("agent"))),
+                     "reviewers": list(dict.fromkeys(a.get("agent") for a in rv if a.get("agent"))),
+                     "coder": _tok_merge([a.get("tokens") for a in co]),
+                     "fixes": _tok_merge([a.get("tokens") for a in fixes]),
+                     "review": _tok_merge([a.get("tokens") for a in rv])})
+    if live:                      # board / view redraw often: lead once a minute, "between jobs" only in the summary
+        lead = _tok_cached(("lead", st.get("branch")), lambda: lead_tokens(json.loads(json.dumps(st)))) \
+            if st.get("lead") else None
+        between = None
+    else:
+        lead = lead_tokens(st) if st.get("lead") else None
+        between = between_tokens(st, rows)
+    total, partial = 0, False
+    for r in rows:
+        r["total"] = sum(r[p]["in"] + r[p]["out"] for p in ("coder", "review") if r[p])
+        r["partial"] = any(r[p] and r[p]["na"] for p in ("coder", "review"))
+        total += r["total"]
+        partial |= r["partial"]
+    if lead and "na" not in lead:
+        total += lead["in"] + lead["out"]
+    elif lead:
+        partial = True
+    if between:
+        total += between["in"] + between["out"]
+    return {"tasks": rows, "lead": lead, "between": between, "total": total, "partial": partial}
+
+
+def _tk(n):
+    n = int(n or 0)
+    return f"{n / 1e6:.1f}M" if n >= 1_000_000 else f"{round(n / 1000)}k" if n >= 1000 else str(n)
+
+
+def _tok_cell(u, who=""):
+    if not u:
+        return "-"
+    if not u["known"]:
+        return f"not available ({u['na'][0]})"
+    s = f"{_tk(u['in'] + u['out'])} (in {_tk(u['in'])}, of which {_tk(u['cached'])} cached; out {_tk(u['out'])})"
+    if u["na"]:
+        s += f" + {len(u['na'])} job(s) not available ({u['na'][0]})"
+    return s + (f" {who}" if who else "")
+
+
+def token_lines(acct):
+    """Tokens per milestone as markdown."""
+    out = ["| Milestone | Built by | Coder tokens | Review tokens | Total |", "|---|---|---|---|---|"]
+    for r in acct["tasks"]:
+        fx = r["fixes"]
+        coder = _tok_cell(r["coder"]) + (f"; fixes {_tk(fx['in'] + fx['out'])}" if fx and fx["known"] else "")
+        out.append(f"| {r['task']} {r['title']} | {', '.join(r['coders']) or '-'} | {coder} | "
+                   f"{_tok_cell(r['review'], '(' + ', '.join(r['reviewers']) + ')' if r['reviewers'] else '')} | "
+                   f"{_tk(r['total'])}{'+' if r['partial'] else ''} |")
+    ld = acct["lead"]
+    if ld:
+        out.append("| Lead (whole run) | | " + (f"not available ({ld['na']})" if "na" in ld else
+                   f"{_tk(ld['in'] + ld['out'])} (in {_tk(ld['in'])}, of which {_tk(ld['cached'])} cached; out "
+                   f"{_tk(ld['out'])})") + f" | | {'-' if 'na' in ld else _tk(ld['in'] + ld['out'])} |")
+    bt = acct["between"]
+    if bt:
+        out.append(f"| Between jobs (/compact, typing in a pane) | | {_tk(bt['in'] + bt['out'])} | | "
+                   f"{_tk(bt['in'] + bt['out'])} |")
+    out.append(f"| **Total** | | | | **{_tk(acct['total'])}{'+' if acct['partial'] else ''}** |")
+    out += ["", "Read from each agent's own log. In = what the agent read (its chat included; the cached part is its "
+                "own chat read again, much cheaper), out = what it wrote."]
+    if acct["partial"]:
+        out.append("`+` = some jobs' tokens are not available (reason in the row), so the real number is higher.")
+    return out
 
 
 def finding_axis(f):
@@ -2996,6 +3458,9 @@ def record_attempt(t, outcome, usage=None):
         a["blocked_s"] = min(blocked, a["secs"])      # time herdr showed the agent stopped at a prompt in its pane
     if usage:
         a["usage"] = usage
+    mk = token_marker(w.get("prompt")) if outcome != "not delivered" else None
+    if mk:
+        a["tok_marker"] = mk                 # the job's own prompt: how orch finds its tokens in the tool's log
     t.setdefault("attempts", []).append(a)
     del t["attempts"][:-100]
 
@@ -3378,7 +3843,7 @@ def cmd_poll(args):
                 agent, sentinel = w["agent"], Path(w["sentinel"])
                 age = now() - w["since"]
                 if sentinel.exists():
-                    record_attempt(t, "done", read_usage(w.get("result")))
+                    record_attempt(t, "done")
                     if w["kind"] == "coder":
                         move(st, tid, "verifying")
                         t["last_report"] = w["report"]
@@ -5023,7 +5488,7 @@ WORKER_RULES = """## Rules for you (the coder)
 - Do NOT commit, push, or switch branches. orch commits your work for you.
 - Never push to main (or master, or the repo's default branch) and never merge a PR, in any situation, even when the developer or the lead asks you to. Say no and offer the run's branch and a PR instead; a person merges by hand. The repo's pre-push guard refuses such a push anyway: never get around it (no `--no-verify`, no editing or deleting `.git/hooks`).
 - Stay inside the files listed under Likely files (`files_allowed` in task.json) unless the task can't be done otherwise; say why in your report if you leave them. orch compares your diff with that list.
-- Finish with a result file (the prompt names it) in the `result_format` shape from task.json: `status` done / question / blocked, `commit`, `files_changed`, the `check` you ran, one entry per acceptance criterion (`id`, `met`, `evidence`), and `usage` if your tool shows tokens or cost. orch reads it, so keep it valid JSON.
+- Finish with a result file (the prompt names it) in the `result_format` shape from task.json: `status` done / question / blocked, `commit`, `files_changed`, the `check` you ran, and one entry per acceptance criterion (`id`, `met`, `evidence`). orch reads it, so keep it valid JSON.
 - The commit message (`commit` in the result, and the last report line `COMMIT: <commit message>`) says what changed, in the repo's commit style (for example `feat(api): add categories endpoint`). It becomes the commit message, so describe the change, not the milestone.
 - If anything is ambiguous, do not guess: set status `question`, put the question in `questions` and on a report line starting `QUESTION:`, finish the files and the done file, and stop.
 - If an acceptance criterion can't be met in this repo (it needs an outside API, service or account that doesn't exist), don't keep trying: ask (status `question`), name the criterion and why, and offer to build the rest. A criterion marked DEFERRED above was approved to stay undone: don't build it, and report it `met: false`.
@@ -6860,6 +7325,22 @@ def _autopilot(args):
         return s_["workers"].get(name) if name in s_.get("workers", {}) else \
             (s_.get("reviewer_info") if name == s_.get("reviewer") else None)
 
+    tok_tick = [0.0]
+
+    def tend_tokens():
+        """Read the tokens of jobs that finished (each tool's own log, read only) soon after they end, so the numbers
+        are saved in state.json before the tool may delete its old logs. At most every 30s, only when a job waits."""
+        if time.time() - tok_tick[0] < 30:
+            return
+        tok_tick[0] = time.time()
+        st_ = load()
+        if any("tokens" not in a and a.get("tok_marker") and now() - a.get("end", 0) >= TOKEN_GRACE_S
+               for t in st_["tasks"].values() for a in t.get("attempts") or []):
+            try:
+                patch_state(lambda s_: token_fill(s_))
+            except Exception as e:                 # a strange log must never stop the run
+                say(f"token count skipped this time: {e}")
+
     def tend_compacts():
         """Coders and the reviewer whose milestone landed get their tool's compact command while they are idle and
         hold no job; one that is compacting is free again once herdr shows it idle (or after COMPACT_MAX_S)."""
@@ -7128,6 +7609,7 @@ def _autopilot(args):
         watch_herdr()
         tend_stops()
         tend_compacts()
+        tend_tokens()
         # 0. budget: driving time adds up across restarts (time spent only waiting for an answer doesn't count)
         el, last_tick = time.time() - last_tick, time.time()
         asleep = slept()
@@ -7192,8 +7674,14 @@ def _autopilot(args):
                     sugg += [f"- {k}: {s}" for s in review_findings(k, rnd)[1]]
                 if v.get("out_of_scope"):
                     scope.append(f"- {k}: {', '.join(v['out_of_scope'])}")
-            _, report = run("report", "--no-time", ok=(0, 1, 2))
+            _, report = run("report", "--no-time", "--no-tokens", ok=(0, 1, 2))
             timing = "\n".join(time_lines(time_account(load())))
+            try:
+                patch_state(lambda s_: token_fill(s_, force=True))
+                tokens_md = "\n".join(token_lines(token_account(load())))
+            except Exception as e:                 # a strange log must never stop the summary
+                tokens_md = f"not available ({e})"
+            patch_state(lambda s_: s_["run"].update(lead_tokens=lead_tokens(s_)) if s_.get("lead") else None)
             models = []
             for k, v in tasks.items():
                 used = [a for a in v.get("attempts") or [] if a.get("kind") == "coder" and a.get("model")]
@@ -7221,6 +7709,7 @@ def _autopilot(args):
                 + ("## Models: planned and actual\n| Milestone | Planned tier | Ran on | Escalated | Why this tier |\n"
                    "|---|---|---|---|---|\n" + "\n".join(models) + "\n\n" if models else "") +
                 f"## Time: estimate vs actual\n{timing}\n\n"
+                f"## Tokens: per milestone\n{tokens_md}\n\n"
                 f"## Waiting: time milestones sat still\nA finished or ready milestone that waited for something else "
                 f"first (counted in the times above).\n{wait_table(tasks)}\n\n"
                 f"## Checked automatically\nAlready verified by the run; nobody needs to redo these by hand.\n"
@@ -7348,7 +7837,7 @@ def run_report(st):
     """Numbers for one run, from what orch recorded (attempts, checks, rounds). No guesses: unknown stays unknown."""
     rows, tot = [], {"tasks": 0, "merged": 0, "failed": 0, "first_pass": 0, "reviewed": 0, "re_reviewed": 0,
                      "conflicts": 0, "lost": 0, "fix_rounds": 0, "agent_s": 0, "wasted_s": 0, "check_s": 0,
-                     "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "usage_known": 0}
+                     }
     for tid in st["order"]:
         t = st["tasks"][tid]
         if t["status"] == "skipped":
@@ -7360,13 +7849,6 @@ def run_report(st):
         check_s = sum(c.get("secs", 0) for c in t.get("checks") or [])
         first = (t["status"] == "merged" and t.get("fix", 0) == 0 and t.get("review_round", 0) <= 1
                  and not t.get("conflicts") and len([a for a in coder if a.get("outcome") == "done"]) <= 1)
-        for a in at:
-            u = a.get("usage") or {}
-            if u:
-                tot["usage_known"] += 1
-            for k in ("input_tokens", "output_tokens", "cost_usd"):
-                if isinstance(u.get(k), (int, float)):
-                    tot[k] += u[k]
         rows.append({"task": tid, "status": t["status"], "attempts": len(coder), "fix_rounds": t.get("fix", 0),
                      "review_rounds": t.get("review_round", 0), "conflicts": t.get("conflicts", 0),
                      "lost": t.get("lost", 0), "agent_s": agent_s, "wasted_s": wasted, "check_s": check_s,
@@ -7646,14 +8128,27 @@ def time_lines(acct):
     return out
 
 
+def cmd_tokens(args):
+    """orch tokens [--json] -> tokens per milestone, read from each agent's own session log (read only)."""
+    token_fill_saved()
+    acct = token_account(load())
+    if "--json" in args:
+        print(json.dumps(acct, indent=2))
+        return
+    print("\n".join(token_lines(acct)))
+
+
 def cmd_report(args):
-    """orch report [--json] [--no-time] -> estimated vs actual time (and why it took longer), rounds, first-pass
-    rate and wasted work for this run."""
+    """orch report [--json] [--no-time] [--no-tokens] -> estimated vs actual time (and why it took longer), tokens
+    per milestone, rounds, first-pass rate and wasted work for this run."""
+    if "--no-tokens" not in args or "--json" in args:
+        token_fill_saved()
     st = load()
     rep_ = run_report(st)
     by_axis, rules_broken = review_axes(st)
     if "--json" in args:
         rep_["time"] = time_account(st)
+        rep_["tokens"] = token_account(st)
         rep_["review_axes"] = {"spec": len(by_axis["spec"]), "rules": len(by_axis["rules"]), "rules_broken": rules_broken}
         rep_["risk"] = [{"task": k, "door": v.get("door") or "two-way", "door_why": v.get("door_why"),
                          "blast": v.get("blast"), "proof": v.get("proof")}
@@ -7662,6 +8157,8 @@ def cmd_report(args):
         return
     if "--no-time" not in args:
         print("Estimate vs actual\n" + "\n".join(time_lines(time_account(st))) + "\n")
+    if "--no-tokens" not in args:
+        print("Tokens per milestone\n" + "\n".join(token_lines(token_account(st))) + "\n")
     tot = rep_["totals"]
     print(f"{'task':<5} {'status':<15} {'tries':>5} {'fix':>4} {'review':>6} {'confl':>5} {'lost':>4} "
           f"{'agent time':>10} {'wasted':>8} {'checks':>8}  first pass")
@@ -7682,11 +8179,6 @@ def cmd_report(args):
                   f"{m['first_pass']:>10} {m['escalated_away']:>8} {_fmt_secs(m['agent_s']):>10}")
         print("(moved up = milestones this model could not finish, escalated to a stronger one; compare with "
               "`orch models`)")
-    if tot["usage_known"]:
-        print(f"usage reported by agents on {tot['usage_known']} attempt(s): {tot['input_tokens']} input tokens, "
-              f"{tot['output_tokens']} output tokens, ${tot['cost_usd']:.2f}")
-    else:
-        print("tokens/cost: unknown (no agent reported `usage` in its result file)")
     if "--no-time" in args:          # the summary (its only caller) has its own sections for the lines below
         return
     rows = risk_rows(st)
@@ -8220,6 +8712,16 @@ VIEW_WORDS = {"pending": "waiting", "coding": "building", "needs-fix": "fix roun
 VIEW_PORT = int(os.environ.get("ORCH_VIEW_PORT", "47231"))
 
 
+def _tok_view(r):
+    """One milestone's tokens for the board and the browser view (None: no job sent yet)."""
+    if not r or not (r["coder"] or r["review"]):
+        return None
+    part = {p: (None if not r[p] else {"total": r[p]["in"] + r[p]["out"], "in": r[p]["in"], "cached": r[p]["cached"],
+                                      "out": r[p]["out"], "known": r[p]["known"], "jobs": r[p]["jobs"],
+                                      "na": r[p]["na"][:1]}) for p in ("coder", "review")}
+    return {"total": r["total"], "partial": r["partial"], **part}
+
+
 def _usage_sum(rows):
     tok = cost = 0
     known = False
@@ -8319,6 +8821,11 @@ def view_model(st=None, recent=40):
                     "notices": run_notices(None)}
     tasks, t_now = st.get("tasks", {}), now()
     ms, by_model = [], {}
+    try:
+        tacct = token_account(st, live=True)
+    except Exception:
+        tacct = {"tasks": [], "lead": None, "total": 0, "partial": False}
+    trow = {r["task"]: r for r in tacct["tasks"]}
     for tid in st.get("order", []):
         t = tasks.get(tid) or {}
         w = t.get("wait") or {}
@@ -8342,6 +8849,7 @@ def view_model(st=None, recent=40):
             "estimate_s": t.get("estimate_s"), "started": (w.get("started") or w.get("since")) if cur else None,
             "spent_s": int(sum(a.get("secs", 0) for a in atts) + cur),
             "usage": _usage_sum([a.get("usage") for a in atts if a.get("usage")]),
+            "tokens": _tok_view(trow.get(tid)),
             "attempts": [{"kind": a.get("kind"), "agent": a.get("agent"), "model": a.get("model"),
                           "tier": a.get("tier"), "secs": a.get("secs"), "outcome": a.get("outcome")}
                          for a in atts[-12:]],
@@ -8382,6 +8890,11 @@ def view_model(st=None, recent=40):
                    "active": len([g for g in groups if g in ("building", "checking", "review", "landing")]),
                    "waiting": groups.count("waiting")},
         "time": {"driven_s": int(run.get("driven_s", 0)), "estimate_s": st.get("estimate_s")},
+        "tokens": {"total": tacct["total"], "partial": tacct["partial"],
+                   "lead": None if not tacct["lead"] else
+                   {"na": tacct["lead"]["na"]} if "na" in tacct["lead"] else
+                   {"total": tacct["lead"]["in"] + tacct["lead"]["out"], "in": tacct["lead"]["in"],
+                    "cached": tacct["lead"]["cached"], "out": tacct["lead"]["out"]}},
         "usage": {"total": _usage_sum([u for v in by_model.values() for u in v]),
                   "by_model": {k: _usage_sum(v) for k, v in by_model.items()}},
         "milestones": ms, "agents": agents,
@@ -9199,9 +9712,12 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
            + (" · " + c("r", f"{cn['needs_you']} needs you") if cn["needs_you"] else "")
            + c("d", f" · {_fmt_min(vm['time']['driven_s'])} so far"
                     + (f" of ~{_fmt_min(vm['time']['estimate_s'])}" if vm["time"].get("estimate_s") else ""))]
-    u = (vm.get("usage") or {}).get("total")
-    if u:
-        out.append(c("d", f"tokens {u['tokens'] / 1e6:.1f}M · cost ~${u['cost_usd']:.2f}"))
+    tk = vm.get("tokens") or {}
+    if tk.get("total") or tk.get("lead"):
+        ld = tk.get("lead") or {}
+        out.append(c("d", f"tokens {_tk(tk.get('total'))}{'+' if tk.get('partial') else ''} so far"
+                          + (f" · lead {_tk(ld['total'])}" if ld.get("total") else
+                             " · lead: not available" if ld.get("na") else "")))
     if vm.get("all_done"):
         out.append(c("g", "ALL DONE — `orch finish` pushes the branch and opens the PR"))
     out += notes
@@ -9217,6 +9733,10 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
         who = m.get("worker") or ""
         extra = (f"{_fmt_min(m['spent_s'])} of ~{_fmt_min(m['estimate_s'])}" if m.get("started")
                  and m.get("estimate_s") else f"{_fmt_min(m['spent_s'])}" if m["spent_s"] else "")
+        mt = m.get("tokens")
+        if mt:
+            extra += ("  " if extra else "") + (f"{_tk(mt['total'])}{'+' if mt['partial'] else ''} tok"
+                                                 if mt["total"] else "tokens n/a")
         if g == "waiting" and m["deps"]:
             word = "waits for " + ",".join(d for d in m["deps"] if ms.get(d, {}).get("group") != "landed") \
                 if any(ms.get(d, {}).get("group") != "landed" for d in m["deps"]) else "ready"
@@ -9599,7 +10119,7 @@ COMMANDS = {
     "write-task": cmd_write_task, "nudge": cmd_nudge, "autopilot": cmd_autopilot,
     "send-job": cmd_send_job, "handoff": cmd_handoff, "needs-fix": cmd_needs_fix, "review-ok": cmd_review_ok,
     "requeue-review": cmd_requeue_review, "finish": cmd_finish, "resend": cmd_resend, "approve": cmd_approve,
-    "report": cmd_report, "events": cmd_events, "dispatch": cmd_dispatch, "answer": cmd_answer, "defer": cmd_defer,
+    "report": cmd_report, "tokens": cmd_tokens, "events": cmd_events, "dispatch": cmd_dispatch, "answer": cmd_answer, "defer": cmd_defer,
     "escalate": cmd_escalate, "fix": cmd_fix, "plan": cmd_plan, "story": cmd_story, "manual": cmd_manual, "team": cmd_team, "bench": cmd_bench, "stop": cmd_stop,
     "free": cmd_free, "doctor": lambda a: cmd_doctor_crash(a), "check": lambda a: cmd_check(a), "sub": lambda a: cmd_sub(a),
     "view": lambda a: cmd_view(a), "board": lambda a: cmd_board(a), "changes": lambda a: cmd_changes(a),
@@ -9688,7 +10208,10 @@ USAGE = """usage: orch <command> [args]
                            [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff
   changes [Mn [file]] [--json]  what each milestone changed: files with +/- counts, or one file's diff
                            (live while a coder works, unsaved files included; landed = its commit). Read-only
-  report [--json]          estimate vs actual time (why longer, who), rounds, first-pass rate, wasted work, tokens/cost
+  report [--json] [--no-tokens]  estimate vs actual time (why longer, who), tokens per milestone, rounds,
+                           first-pass rate, wasted work
+  tokens [--json]          tokens per milestone (coder, review, fix rounds), the lead and the total, read from each
+                           agent's own log (Claude Code, Codex, Pi, agy); "not available" when a log has none
   ready                    free coder slots, FIX jobs (do these first), then READY milestones
   pick <Mn>                first available worker for the task (respects Tier, then Prefer), or NONE (exit 3)
   escalate <Mn> [reason]   out of rounds: one more go on a stronger model, if the team has one (exit 3 if not)

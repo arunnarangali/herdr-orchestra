@@ -53,7 +53,6 @@ The prompt names the exact file. `N` is the attempt number.
   "check": {"ran": true, "passed": true, "summary": "lint ok, 42 tests pass"},
   "criteria": [{"id": "AC1", "met": true, "evidence": "test 'rejects a missing amount column' passes"}],
   "questions": [],
-  "usage": {"input_tokens": 182000, "output_tokens": 9400, "cost_usd": 1.12},
   "proof": "only for a hard-to-undo milestone: what you ran to show it is safe, and what it showed"
 }
 ```
@@ -65,7 +64,7 @@ What orch does with it:
 | `status` | Required: `done`, `question` or `blocked`. `question`/`blocked` pause the milestone with `questions`. |
 | `commit` | Becomes the commit subject (falls back to the report's `COMMIT:` line, then the milestone title). |
 | `criteria` | Each entry needs `id` and `met` (true/false). Any `met: false` sends the milestone back for a fix round. |
-| `usage` | Optional. Only what the agent's own tool reports; `orch report` sums it and says "unknown" otherwise. |
+| `usage` | No longer asked for (6.34.0): coders cannot see their own token counts. orch reads them from the tool's own log instead (`orch tokens`). |
 | `proof` | Optional; asked for only on a `Door: one-way` milestone (falls back to the report's `PROOF:` line). Shown when the milestone is held for `orch approve`, and in the summary's "Undo and blast radius" table. |
 | invalid JSON or shape | One request to rewrite it; a second invalid file pauses the milestone. |
 | no file at all | The short `report-N.md` is parsed as before (`QUESTION:`, `COMMIT:`). |
@@ -140,8 +139,8 @@ the summary's model table and `orch report`'s per-model rows come from.
 ## The run summary (orch → views and tools)
 
 `orch status --json` prints it; `orch view` serves the same JSON at `/api/state` (and pushes it on `/api/stream`,
-Server-Sent Events, whenever `state.json` or `events.jsonl` changes). It is built from those two files only: it never
-asks herdr, never takes the state lock and never writes.
+Server-Sent Events, whenever `state.json` or `events.jsonl` changes). It is built from those two files (and, at most once a minute, the lead's own agent log for its token count): it
+never asks herdr, never takes the state lock and never writes.
 
 ```json
 {
@@ -150,13 +149,15 @@ asks herdr, never takes the state lock and never writes.
   "manager": {"running": true, "beat": 1764072398, "applies": true},
   "counts": {"total": 7, "landed": 3, "needs_you": 1, "active": 2, "waiting": 1},
   "time": {"driven_s": 2280, "estimate_s": 4200},
-  "usage": {"total": {"tokens": 1200000, "cost_usd": 3.4}, "by_model": {"gpt-6.2-sol@low": {"tokens": 900000, "cost_usd": 2.8}}},
+  "tokens": {"total": 456000, "partial": true, "lead": {"total": 120000, "in": 110000, "cached": 90000, "out": 10000}},
+  "usage": {"total": null, "by_model": {}},
   "milestones": [
     {"id": "M2", "title": "Categories API", "plain": "Endpoint that lists and creates categories",
      "desc": "Endpoint that lists and creates categories", "status": "coding", "group": "building", "word": "building",
      "deps": ["M1"], "worker": "codex-1", "tier": "medium", "attempt": 1, "fix": 0, "review_round": 0,
      "reason": "", "question": "", "estimate_s": 1200, "started": 1764071700, "spent_s": 720,
-     "usage": null, "attempts": [], "files": ["server/routes/categories.ts"], "door": null}
+     "usage": null, "tokens": {"total": 86000, "partial": false, "coder": {"total": 64000, "in": 58000, "cached": 40000, "out": 6000, "known": 1, "jobs": 1, "na": []}, "review": null},
+     "attempts": [], "files": ["server/routes/categories.ts"], "door": null}
   ],
   "agents": [{"name": "codex-1", "role": "coder", "kind": "codex", "model": "gpt-6.2-sol@low", "tier": "medium",
               "task": "M2", "state": "building"}],
@@ -170,7 +171,11 @@ asks herdr, never takes the state lock and never writes.
 - `desc` is the plan's `Plain:` line, or the title when the plan has none.
 - `group` is one of `waiting`, `building`, `checking`, `review`, `landing`, `needs_you`, `landed`, `skipped`.
 - `manager.applies` is false in subagent mode (Pi drives the run one milestone at a time; there is no event manager).
-- `usage` is null when no agent reported its usage.
+- `tokens` (6.34.0): per milestone and for the run, read from each agent's own log (see `orch tokens`). A milestone's
+  `tokens` is null before its first job; `coder` / `review` hold `in` (cached included), `cached`, `out`, how many jobs
+  had counts (`known` of `jobs`) and the first reason when some did not (`na`). `partial` means some jobs' tokens are
+  not available, so the real number is higher. The lead's is `{"na": "<why>"}` when its log can't be found.
+- `usage` is the old self-reported field: null for runs from 6.34.0 on (kept so older pages still load).
 - `notices` is empty while a run is going. Otherwise it holds plain-words notes: `old_run` (every milestone of the run shown landed and
   nothing is going now), `plan_unsynced` (`plan.md` is newer than the run: run `orch sync`) and `other_plan`
   (a `.orchestrate/*.md` file that orch does not read: orch reads `plan.md` only). The same list is in the empty

@@ -28,6 +28,8 @@ unset ORCH_AGENT ORCH_MODE AI_AGENT PI_CODING_AGENT CLAUDECODE OPENCODE
 export ORCH_HALT_WAIT_S=2 ORCH_HALT_SETTLE_S=1
 # a coder or reviewer that got /compact between milestones: free again 1s after herdr shows it idle (section 59)
 export ORCH_COMPACT_SETTLE_S=1
+# ...nor reads the developer's own agent logs for token counts: the fake agents write theirs here (section 64)
+export ORCH_TOKEN_HOME="$WORK/toklogs" ORCH_TOKEN_GRACE_S=0
 pass=0 fail=0
 ok()   { echo "  ok   $*"; pass=$((pass+1)); }
 bad()  { echo "  FAIL $*"; fail=$((fail+1)); }
@@ -543,7 +545,7 @@ check "a state file from 4.5 (no schema) loads and is migrated" '[ $code -eq 0 ]
 import json; st = json.load(open(\".orchestrate/state.json\")); assert st[\"schema\"] == 1 and st[\"notified\"] == [] and st[\"tasks\"][\"M16\"][\"lost\"] == 0"'
 cd "$WORK/rj/app" && FH="$WORK/rj/fh"; APP="$WORK/rj/app"
 out=$("$ORCH" report 2>&1); code=$?
-check "orch report: per-task rows, first-pass rate, usage the agents reported" '[ $code -eq 0 ] && grep -qE "^M14 +merged" <<<"$out" && grep -q "first pass 0/2" <<<"$out" && grep -q "input tokens" <<<"$out"'
+check "orch report: per-task rows, first-pass rate, tokens per milestone from the agents' logs" '[ $code -eq 0 ] && grep -qE "^M14 +merged" <<<"$out" && grep -q "first pass 0/2" <<<"$out" && grep -q "^Tokens per milestone" <<<"$out" && grep -qE "^\| M14 .*\| claude-1 \| [0-9.]+k \(in " <<<"$out"'
 check "orch report --json is machine-readable" '"$ORCH" report --json | python3 -c "import json,sys; r=json.load(sys.stdin); assert r[\"totals\"][\"merged\"] == 2 and r[\"totals\"][\"fix_rounds\"] >= 1"'
 check "the summary includes the run report" 'grep -q "## Run report" .orchestrate/summary.md && grep -q "first pass" .orchestrate/summary.md'
 check "the summary has the estimate vs actual section once, not again inside the run report" '[ "$(grep -c "Whole feature: estimated" .orchestrate/summary.md)" -eq 1 ] && grep -q "## Time: estimate vs actual" .orchestrate/summary.md && grep -q "| M14 | none |" .orchestrate/summary.md'
@@ -2754,6 +2756,98 @@ check "orch-onboard: the Pi package lists it, install and uninstall name it" 'py
 OXH="$WORK/onboard-home"; mkdir -p "$OXH"
 HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" bash "$ROOT/install.sh" --no-herdr-skill >/dev/null 2>&1
 check "orch-onboard: a fresh install puts it next to the others once per agent; --uninstall removes it" '[ -f "$OXH/.agents/skills/orch-onboard/SKILL.md" ] && [ -f "$OXH/.config/opencode/commands/orch-onboard.md" ] && HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" "$OXH/.local/bin/orch" agents check >/dev/null 2>&1 && HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" bash "$ROOT/install.sh" --uninstall >/dev/null 2>&1 && [ -z "$(find "$OXH" -name "orch-onboard*" -print -quit)" ]'
+cd "$WORK" || exit
+
+echo "65. tokens per milestone, read from each agent's own log (Claude Code, Codex, Pi, agy)"
+newrepo tk
+TH="$WORK/tk/logs"
+printf '# Plan: t\nBranch: feature/tk\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: Goals\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: Card\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M3: Codex step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M4: Pi step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M5: agy step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M6: old agy\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M7: lost log\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n' > .orchestrate/plan.md
+"$ORCH" sync >/dev/null 2>&1
+ORCH_TOKEN_HOME="$TH" python3 - "$TH" <<'PY'
+import datetime, json, os, sys
+H = sys.argv[1]; T = 1_700_000_000
+iso = lambda s: datetime.datetime.fromtimestamp(T + s, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+def w(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+    os.utime(path, (T + 5000, T + 5000))
+P = lambda tid, k: f"Read .orch-task/{tid}/task.md and carry it out exactly. When completely finished, write .orch-task/{tid}/result-{k}.json ..."
+R = lambda tid, k: f"Read .orchestrate/review/{tid}/review-task-{k}.md and do exactly what it says."
+WAKE = "orch: 1 new event(s) in the run on feature/tk need the lead. Run `orch events` and handle what it prints, then stop."
+# Claude Code: M1 then M2 in ONE chat (each reply written twice), a /compact between them, a sub-agent's own log
+cu = lambda s, i, cr, o, mid: {"type": "assistant", "requestId": "r" + mid, "timestamp": iso(s), "message": {"id": mid, "role": "assistant", "usage": {"input_tokens": i, "cache_creation_input_tokens": 0, "cache_read_input_tokens": cr, "output_tokens": o}}}
+user = lambda s, text: {"type": "user", "timestamp": iso(s), "message": {"role": "user", "content": text}}
+w(f"{H}/claude/projects/-app/s1.jsonl", [
+    user(0, P("M1", 1)), cu(10, 1000, 9000, 500, "a"), cu(10, 1000, 9000, 500, "a"), cu(200, 2000, 18000, 1500, "b"),
+    {"type": "user", "timestamp": iso(210), "toolUseResult": {"x": 1}, "message": {"role": "user", "content": [{"type": "tool_result", "content": P("M7", 1)}]}},
+    user(650, "/compact"), cu(660, 4000, 0, 1000, "c"),
+    user(700, P("M2", 1)), cu(710, 500, 4500, 1000, "d")])
+w(f"{H}/claude/projects/-app/s1/subagents/agent-1.jsonl", [cu(300, 100, 900, 0, "s")])
+# Codex: running totals; a total from before the job, a token_count with no info, user turns as response_item
+tc = lambda s, i, c, o: {"timestamp": iso(s), "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": i, "cached_input_tokens": c, "output_tokens": o, "reasoning_output_tokens": 10, "total_tokens": i + o}, "last_token_usage": {}}}}
+w(f"{H}/codex/sessions/2027/01/15/rollout-a.jsonl", [
+    {"timestamp": iso(-100), "type": "session_meta", "payload": {"cwd": "/app"}}, tc(-50, 5000, 4000, 100),
+    {"timestamp": iso(0), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": P("M3", 1)}]}},
+    {"timestamp": iso(5), "type": "event_msg", "payload": {"type": "token_count", "info": None}},
+    tc(100, 25000, 20000, 1100), tc(400, 65000, 50000, 3100), tc(900, 99999, 99999, 9999)])
+# the reviewer (codex) and the lead (codex), each in its own chat
+w(f"{H}/codex/sessions/2027/01/15/rollout-rev.jsonl", [
+    {"timestamp": iso(610), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": R("M1", 1)}]}},
+    tc(620, 8000, 6000, 1000)])
+w(f"{H}/codex/sessions/2027/01/15/rollout-lead.jsonl", [
+    {"timestamp": iso(1), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": WAKE}]}},
+    tc(2, 30000, 20000, 2000), tc(3000, 50000, 30000, 4000)])
+# Pi: assistant usage, a usage entry (cache warm) and an errored reply with zeros
+pu = lambda s, i, o, cr: {"type": "message", "timestamp": iso(s), "message": {"role": "assistant", "usage": {"input": i, "output": o, "cacheRead": cr, "cacheWrite": 0, "totalTokens": i + o + cr}}}
+w(f"{H}/pi/sessions/--app--/2027_x.jsonl", [
+    {"type": "session", "cwd": "/app"},
+    {"type": "message", "timestamp": iso(0), "message": {"role": "user", "content": [{"type": "text", "text": P("M4", 1)}]}},
+    pu(30, 3000, 700, 6000), {"type": "usage", "timestamp": iso(40), "kind": "cache_warm", "usage": {"input": 0, "output": 0, "cacheRead": 1000, "cacheWrite": 0}},
+    pu(50, 0, 0, 0)])
+# agy: a new one with token counts per step, an old one with none
+st = lambda s, i, cr, o: {"step_index": s, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": iso(s), "input_tokens": i, "cache_read_tokens": cr, "output_tokens": o}
+w(f"{H}/agy/brain/c1/.system_generated/logs/transcript_full.jsonl", [
+    {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": iso(0), "content": f"<USER_REQUEST>{P('M5', 1)}</USER_REQUEST>"},
+    st(20, 3000, 12000, 800), st(90, 1000, 15000, 200)])
+w(f"{H}/agy/brain/c2/.system_generated/logs/transcript_full.jsonl", [
+    {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": iso(0), "content": f"<USER_REQUEST>{P('M6', 1)}</USER_REQUEST>"},
+    {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": iso(30)}])
+p = ".orchestrate/state.json"; s = json.load(open(p))
+s["run"] = {"started": T, "ended": T + 3600}
+s["workers"] = {n: {"kind": k} for n, k in (("claude-1", "claude"), ("codex-1", "codex"), ("pi-1", "pi"), ("agy-1", "agy"), ("agy-2", "agy"))}
+s["reviewer"], s["reviewer_info"] = "rev-1", {"kind": "codex"}
+s["lead"] = {"name": "lead-1", "kind": "codex"}
+a = lambda agent, st_, en, mk, kind="coder", f="task.md": {"kind": kind, "agent": agent, "file": f, "start": T + st_, "end": T + en, "secs": en - st_, "outcome": "done", "tok_marker": mk}
+s["tasks"]["M1"]["attempts"] = [a("claude-1", 0, 600, ".orch-task/M1/result-1.json"), a("rev-1", 610, 640, ".orchestrate/review/M1/review-task-1.md", "reviewer")]
+s["tasks"]["M2"]["attempts"] = [a("claude-1", 700, 800, ".orch-task/M2/result-1.json")]
+s["tasks"]["M3"]["attempts"] = [a("codex-1", 0, 500, ".orch-task/M3/result-1.json")]
+s["tasks"]["M4"]["attempts"] = [a("pi-1", 0, 100, ".orch-task/M4/result-1.json")]
+s["tasks"]["M5"]["attempts"] = [a("agy-1", 0, 100, ".orch-task/M5/result-1.json")]
+s["tasks"]["M6"]["attempts"] = [a("agy-2", 0, 100, ".orch-task/M6/result-1.json")]
+s["tasks"]["M7"]["attempts"] = [a("claude-1", 900, 950, ".orch-task/M7/result-1.json")]
+for t in s["tasks"].values():
+    t["status"] = "merged"
+json.dump(s, open(p, "w"))
+PY
+J=$(ORCH_TOKEN_HOME="$TH" "$ORCH" tokens --json 2>&1)
+TJ(){ python3 -c "import json,sys; a=json.loads(sys.argv[1]); r={x['task']: x for x in a['tasks']}; $1" "$J"; }
+check "Claude Code: a reply written twice counts once; the sub-agent's log counts; only replies inside the job" 'TJ "c=r[\"M1\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (31000, 27900, 2000), c"'
+check "one coder, two milestones in the same chat: M2 gets only its own replies; the /compact between them is not M2s" 'TJ "c=r[\"M2\"][\"coder\"]; assert (c[\"in\"], c[\"out\"]) == (5000, 1000), c"'
+check "Codex: the job's share of its running total (end minus start), a token_count with no info skipped" 'TJ "c=r[\"M3\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (60000, 46000, 3000), c"'
+check "Pi: reply usage and usage entries (cache warm) count; an errored reply with zeros adds nothing" 'TJ "c=r[\"M4\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (10000, 7000, 700), c"'
+check "agy: token counts per step are added up" 'TJ "c=r[\"M5\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (31000, 27000, 1000), c"'
+check "an old agy without token counts: not available, and why (never a guess)" 'TJ "c=r[\"M6\"][\"coder\"]; assert c[\"known\"] == 0 and \"saves no token counts\" in c[\"na\"][0] and r[\"M6\"][\"partial\"], c"'
+check "a job whose prompt is in no log: not available; a tool result quoting the prompt does not count" 'TJ "c=r[\"M7\"][\"coder\"]; assert c[\"known\"] == 0 and \"no claude log has this job\" in c[\"na\"][0], c"'
+check "the review round is counted for its milestone, the lead from the run's start to its end" 'TJ "v=r[\"M1\"][\"review\"]; assert (v[\"in\"], v[\"out\"]) == (8000, 1000), v; l=a[\"lead\"]; assert (l[\"in\"], l[\"out\"]) == (50000, 4000), l"'
+check "between jobs: the /compact and anything else outside every job, so the total adds up" 'TJ "b=a[\"between\"]; assert b and b[\"in\"] >= 4000 and b[\"out\"] >= 1000, b; assert a[\"partial\"] and a[\"total\"] > 0"'
+out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" tokens 2>&1)
+check "orch tokens: one row per milestone with coder, review, total; the lead; + when some jobs are not available" 'grep -qF "| M1 Goals | claude-1 | 33k (in 31k, of which 28k cached; out 2k) | 9k (in 8k, of which 6k cached; out 1k) (rev-1) | 42k |" <<<"$out" && grep -q "| Lead (whole run) | | 54k" <<<"$out" && grep -q "not available (this agy version saves no token counts" <<<"$out" && grep -qE "\*\*[0-9.]+k\+\*\*" <<<"$out" && grep -q "Between jobs" <<<"$out"'
+check "the numbers are saved in state.json, so they stay after the tool deletes its old logs" 'mv "$TH" "$TH.gone" && ORCH_TOKEN_HOME="$TH" "$ORCH" tokens --json | python3 -c "import json,sys; r={x[\"task\"]: x for x in json.load(sys.stdin)[\"tasks\"]}; assert r[\"M3\"][\"coder\"][\"in\"] == 60000"; mv "$TH.gone" "$TH"'
+out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
+check "the board shows tokens per milestone and the run's total with the lead" 'grep -qE "M1 Goals .* 42k tok" <<<"$out" && grep -q "M6 old agy.*tokens n/a" <<<"$out" && grep -qE "^tokens [0-9.]+k\+ so far · lead 54k" <<<"$out"'
+out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" report 2>&1)
+check "orch report prints the token table; the coder is no longer asked to report usage it can't see" 'grep -q "^Tokens per milestone" <<<"$out" && ! grep -q "\`usage\` if your tool shows tokens" "$ROOT/bin/orch" && ! grep -q "\"usage\": {\"input_tokens\"" "$ROOT/bin/orch"'
+check "the browser view shows tokens on each milestone card, its details and the time and tokens card" 'grep -q "tokShort(m.tokens)" "$ROOT/view/index.html" && grep -q "Time and tokens" "$ROOT/view/index.html" && grep -q "lead (whole run)" "$ROOT/view/index.html"'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

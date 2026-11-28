@@ -108,7 +108,9 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const mins = (s) => s == null ? "?" : (s >= 3600 ? `${Math.floor(s/3600)}h ${Math.floor(s%3600/60)}m` : `${Math.max(0, Math.floor(s/60))}m`);
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
-const money = (u) => u ? `${(u.tokens/1e6).toFixed(1)}M tok · $${u.cost_usd.toFixed(2)}` : "unknown";
+const tk = (n) => n >= 1e6 ? `${(n/1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n/1000)}k` : String(n || 0);
+const tokPart = (p) => !p ? "-" : !p.known ? `not available (${p.na[0] || "no log"})` : `${tk(p.total)} (in ${tk(p.in)}, ${tk(p.cached)} cached · out ${tk(p.out)})${p.na.length ? " + some jobs not available" : ""}`;
+const tokShort = (t) => !t ? "" : t.total ? `${tk(t.total)}${t.partial ? "+" : ""} tok` : "tokens n/a";
 
 function view() { return replayAt == null || !HIST ? VM : replayed(VM, HIST, replayAt); }
 
@@ -198,7 +200,7 @@ function nodeHTML(m, v) {
   return `<div><span class="id">${esc(m.id)}</span> <span class="nm">${esc(m.title)}</span></div>
     ${m.desc && m.desc !== m.title ? `<div class="ds" title="${esc(m.desc)}">${esc(m.desc)}</div>` : ""}
     <div class="s">${ICON[m.group]} ${esc(m.group === "needs_you" ? "NEEDS YOU · " + m.word : word)}${m.attempt > 1 ? " · try " + m.attempt : ""}</div>
-    <div class="m">${esc([who, tm].filter(Boolean).join(" · "))}</div>
+    <div class="m">${esc([who, tm, tokShort(m.tokens)].filter(Boolean).join(" · "))}</div>
     ${pct != null ? `<div class="bar"><i style="width:${pct}%;background:${GROUP_COLOR[m.group]}"></i></div>` : ""}`;
 }
 function waitsFor(m, v) {
@@ -270,6 +272,7 @@ function detail(v) {
     ${you && ask ? `<div class="q">${esc(ask)}</div>` : (m.reason ? `<div class="muted" style="margin-top:6px">${esc(m.reason)}</div>` : "")}
     <div class="muted" style="margin-top:6px">${esc([m.worker ? "coder " + m.worker : "", m.tier ? "tier " + m.tier : "", m.deps.length ? "after " + m.deps.join(", ") : "", m.door === "one-way" ? "hard to undo" : ""].filter(Boolean).join(" · "))}</div>
     ${you && how ? `<div style="margin-top:8px">Answer in the lead's pane, or run:</div><code>${esc(how)}</code>` : ""}
+    ${m.tokens ? `<div class="h" style="margin:10px 0 4px">Tokens</div><table><tr><td class="muted">coder</td><td>${esc(tokPart(m.tokens.coder))}</td></tr><tr><td class="muted">review</td><td>${esc(tokPart(m.tokens.review))}</td></tr><tr><td><b>total</b></td><td><b>${esc(tokShort(m.tokens))}</b></td></tr></table>` : ""}
     ${m.attempts.length ? `<div class="h" style="margin:10px 0 4px">Steps so far</div><table>${m.attempts.map((a) => `<tr><td class="muted">${esc(a.kind || "step")} · ${esc(a.agent || "")}${a.model ? " · " + esc(a.model) : ""}</td><td>${mins(a.secs)} ${esc(a.outcome || "")}</td></tr>`).join("")}</table>` : ""}
     <div class="h" style="margin:12px 0 2px">Changed files</div><div class="chg" id="chg" data-id="${esc(m.id)}">${chgHTML(m.id)}</div>
     ${m.files && m.files.length ? `<div class="h" style="margin:10px 0 4px">Files the plan expects</div><div class="mono muted">${m.files.map(esc).join("<br>")}</div>` : ""}
@@ -343,14 +346,15 @@ function cost(v) {
   const est = v.time.estimate_s, so = v.time.driven_s;
   const rows = done.map((m) => {
     const late = m.spent_s > m.estimate_s * 1.2;
-    return `<tr><td class="muted">${esc(m.id)} ${esc(m.title)}</td><td class="${late ? "warn" : ""}">${mins(m.spent_s)} / est ${mins(m.estimate_s)}</td></tr>` +
+    return `<tr><td class="muted">${esc(m.id)} ${esc(m.title)}</td><td class="${late ? "warn" : ""}">${mins(m.spent_s)} / est ${mins(m.estimate_s)}${m.tokens ? " · " + esc(tokShort(m.tokens)) : ""}</td></tr>` +
       (late && (m.fix || m.review_round > 1 || m.attempt > 1) ? `<tr><td colspan="2" class="faint" style="text-align:left;font-size:10.5px">longer: ${esc([m.fix ? m.fix + " fix round(s)" : "", m.attempt > 1 ? m.attempt + " tries" : "", m.review_round > 1 ? m.review_round + " review rounds" : ""].filter(Boolean).join(", "))}</td></tr>` : "");
   }).join("");
-  const models = Object.entries(v.usage.by_model || {}).map(([k, u]) => `<tr><td class="muted">${esc(k)}</td><td>${money(u)}</td></tr>`).join("");
-  $("cost").innerHTML = `<div class="card"><div class="h" style="margin-bottom:6px">Time and cost</div>
+  const T = v.tokens || {}, L = T.lead;
+  const lead = L ? `<tr><td class="muted">lead (whole run)</td><td>${L.total != null ? tk(L.total) + " tok" : "tokens n/a (" + esc(L.na) + ")"}</td></tr>` : "";
+  $("cost").innerHTML = `<div class="card"><div class="h" style="margin-bottom:6px">Time and tokens</div>
     <div style="margin-bottom:8px">${mins(so)} so far${est ? ` of ~${mins(est)} planned` : ""}</div>
-    <table>${rows}${models}<tr><td><b>Total</b></td><td><b>${v.usage.total ? money(v.usage.total) : "tokens unknown"}</b></td></tr></table>
-    ${v.usage.total ? "" : `<div class="faint" style="font-size:11px;margin-top:6px">Cost shows when the agents report their usage in their result files.</div>`}</div>`;
+    <table>${rows}${lead}<tr><td><b>Total tokens</b></td><td><b>${T.total ? tk(T.total) + (T.partial ? "+" : "") : "none yet"}</b></td></tr></table>
+    <div class="faint" style="font-size:11px;margin-top:6px">Read from each agent's own log. In = what it read (cached = its own chat read again, much cheaper), out = what it wrote. + = some jobs not available.</div></div>`;
 }
 
 function timeline(v) {
