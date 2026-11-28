@@ -2620,7 +2620,9 @@ def token_measure(st, agent, kind, marker, start, end, cap=None):
         path = token_log_find(kind, marker, start, known)
         if not path:
             return None if now() - end < TOKEN_GIVE_UP_S else {"na": f"no {kind} log has this job's prompt"}
-        acc = token_window(kind, path, start, min(end + TOKEN_GRACE_S, cap or float("inf")))
+        # orch's clock has whole seconds (now() is an int): a reply written in the job's last second is later than
+        # `end`, so the window always runs at least one second past it (the next job's start cuts it off after that)
+        acc = token_window(kind, path, start, max(end + 1, min(end + 1 + TOKEN_GRACE_S, cap or float("inf"))))
     except TokenNA as e:
         return {"na": str(e)}
     if path not in known:

@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.40.0] - 2026-11-28
+
+Tokens per milestone no longer miss a reply written in a job's last second. That also made the CI check "orch report: ... tokens per milestone" fail now and then (main CI after 6.34.0, PR #68).
+
+Example: a coder's last reply is saved at 10:42:07.6 and orch sees the job's done file in the same second. orch keeps whole seconds, so it took 10:42:07 as the job's end and left that reply out. The milestone showed fewer tokens, or "not available" when it was the job's only reply.
+
+### Fixed
+- **A job's token window now runs at least one second past its end**, the next job's start still cutting it off after that (`token_measure`).
+- A new check in section 65 has a reply 0.6 s after the job's whole-second end. It fails before the fix and passes after. Section 18 run 12 times at once: 3 failed before the fix, none after.
 ## [6.39.0] - 2026-11-28
 
 The lead now writes the plan and the team in its chat before it asks "Keep this team?". Before, an Antigravity lead ran `orch plan show` as a command, the agent folded its output away ("ctrl+o to expand"), and the picker came up right after, so you were asked to keep a team you never saw.
