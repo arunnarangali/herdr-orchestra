@@ -2227,7 +2227,7 @@ WT="$APP/../app-wt/claude-1"; git -C "$WT" switch -q --detach feature/cat
 stpy 'st["tasks"]["M4"].update(status="coding", worker="claude-1", dir="'"$WT"'"); st["workers"]["claude-1"]["task"]="M4"'
 printf 'base\nedited\n' > "$WT/shared.txt"; mkdir -p "$WT/lib/hooks"; printf 'one\ntwo\nthree\n' > "$WT/lib/hooks/use-totals.ts"
 git -C "$WT" rm -q b.txt; printf 'plain\n\033[31mRED\033]0;title\007\n' > "$WT/evil.txt"
-before=$(git -C "$WT" status --porcelain; md5sum < "$(git -C "$WT" rev-parse --git-dir)/index"; find .git/objects -type f | wc -l; ls -l --time-style=full-iso "$(git -C "$WT" rev-parse --git-dir)/index")
+before=$(GIT_OPTIONAL_LOCKS=0 git -C "$WT" status --porcelain; md5sum < "$(git -C "$WT" rev-parse --git-dir)/index"; find .git/objects -type f | wc -l; ls -l --time-style=full-iso "$(git -C "$WT" rev-parse --git-dir)/index")
 out=$("$ORCH" changes M4 --json)
 check "a milestone being built shows the coder's changes so far: changed, new (not in git yet) and deleted files" 'python3 -c "
 import json,sys; d=json.loads(sys.argv[1]); f={x[\"path\"]:x for x in d[\"files\"]}
@@ -2245,7 +2245,7 @@ out=$(PATH="$ROOT/bin:$PATH" $INPTY 'f|\r|q|q|q' 1 8 sh "$ROOT/view/herdr-plugin
 check "the board popup: f shows the changed files of the milestone being built, Enter a file's diff, q goes back" '[[ "$out" == *"orch board · changed files"* && "$out" == *"M4 Totals"* && "$out" == *"use-totals.ts"* && "$out" == *"orch board · diff"* && "$out" == *"EXIT 0" ]]'
 out=$(PATH="$ROOT/bin:$PATH" $INPTY '\x1b[B|\r|\x1b[C|q|q' 1 6 sh "$ROOT/view/herdr-plugin/board.sh")
 check "…↓ picks a milestone and Enter opens its files; → moves to the next milestone" '[[ "$out" == *"M1 Model"*"a.txt"* && "$out" == *"M2 Endpoint"* && "$out" == *"EXIT 0" ]]'
-after=$(git -C "$WT" status --porcelain; md5sum < "$(git -C "$WT" rev-parse --git-dir)/index"; find .git/objects -type f | wc -l; ls -l --time-style=full-iso "$(git -C "$WT" rev-parse --git-dir)/index")
+after=$(GIT_OPTIONAL_LOCKS=0 git -C "$WT" status --porcelain; md5sum < "$(git -C "$WT" rev-parse --git-dir)/index"; find .git/objects -type f | wc -l; ls -l --time-style=full-iso "$(git -C "$WT" rev-parse --git-dir)/index")
 check "…looking never changes the coder's folder: same files, same git index, no new git objects" '[ "$before" = "$after" ]'
 # saved work between steps (waiting for review): the hidden ref, then the coder's folder is not read any more
 git -C "$WT" add -A && git -C "$WT" commit -qm "orch wip M4: for review" && git -C "$WT" update-ref refs/orch/feature-cat/M4 HEAD
