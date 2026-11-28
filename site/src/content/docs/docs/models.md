@@ -27,6 +27,32 @@ A Codex model id can end in a thinking level: `gpt-6.2-sol@low` starts `codex --
 
 Astra stays blocked. You don't keep this list up to date: when `codex` is installed, `orch models` asks it (`codex debug models`, at most every 6 hours) and puts the newest Luna and Sol into these levels, skipping models Codex hides or calls legacy. Example: Codex adds `gpt-6.3-sol` → `orch models` shows `gpt-6.3-sol@low` and `gpt-6.3-sol@medium`, and the next plan uses them. Which family and thinking level fills each tier is set in `[discover.codex]` in `models.default.toml`; change it in your own `models.toml`. If Codex can't be asked, the three entries above are used.
 
+## Antigravity: found by asking agy, never written by hand
+
+orch ships no Antigravity model ids. When `agy` is installed and signed in, `orch models` runs `agy models` (the models your own account can use, at most every 6 hours) and fills each level with the newest model of a family:
+
+| Tier | Antigravity choice |
+|---|---|
+| small | newest Flash, low thinking (e.g. `gemini-3.8-flash@low`) |
+| medium | newest Hydrogen, low thinking (e.g. `gemini-4-hydrogen@low`); no Hydrogen on your plan: Pro, then Flash |
+| high | newest Hydrogen, high thinking (e.g. `gemini-4-hydrogen@high`); else Pro, then Flash |
+
+The lead still picks the tier for each step, so a small step runs on Flash and a hard one on Hydrogen. `gemini-4-hydrogen@high` starts `agy --model gemini-4-hydrogen --effort high`. When Google adds a newer model, `agy models` lists it and the next plan uses it: nothing to update. Claude or GPT models that agy offers are never put in a level, but you can pick one for a step with `orch plan model`. If `agy models` fails (for example you are not signed in), agy panes start on the model agy saved last (`/model` inside agy), as before.
+
+agy prints its list as plain lines (`gemini-3.8-flash-high` on newer versions, `Gemini 3.1 Pro (High)` on older ones); orch reads both. Change which family fills a level in `[discover.agy]` in your own `models.toml`.
+
+## Any other agent that can list its models
+
+The same works for any tool that prints its models, as JSON or one per line. Add a `[discover.<kind>]` table to your `models.toml` with the command and the family for each level. Example for OpenCode:
+
+```toml
+[discover.opencode]
+cmd = "opencode models"
+high = { family = ["sonnet"] }
+```
+
+Claude Code needs none: `haiku`, `sonnet` and `opus` always mean the newest version.
+
 ## Chosen by capability, not by name
 
 `orch models` prints the catalog. Each model is rated 1 to 5 on:

@@ -2,6 +2,25 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.35.0] - 2026-11-28
+
+Antigravity (`agy`) panes now start on a model the lead chose for the step, taken from the models your agy account really has. Before, orch knew no agy model, so every agy pane started on whatever model was saved last with `/model` (often an old one).
+
+Example: your account has Gemini 4 Hydrogen. `orch models` asks `agy models` and shows `gemini-3.8-flash@low` (small), `gemini-4-hydrogen@low` (medium) and `gemini-4-hydrogen@high` (high). The lead gives a rename step to the small level and a new API contract to the high one, so `orch team up` opens `agy --mode accept-edits --model gemini-4-hydrogen --effort high` for that coder. When Google adds a newer model, agy lists it and orch uses it the next time: no model name is written in orch.
+
+### Added
+- **orch asks agy for its models.** New `[discover.agy]` in `models.default.toml` runs `agy models` (cached for 6 hours, like Codex) and fills small with the newest Flash on low thinking, medium with the newest Hydrogen on low, high with the newest Hydrogen on high. Without Hydrogen it falls back to Pro, then Flash. Claude and GPT models inside agy are never put in a level (you can still pick one with `orch plan model`).
+- **agy starts on a model and thinking level.** The agy registry entry has `model_flag = "--model"`, `effort_flag = "--effort {effort}"` and `efforts = ["low", "medium", "high"]`, so `orch agents launch agy --model gemini-4-hydrogen@high`, `orch team agy`, `orch team up` and `orch plan model` work for agy like they do for Codex.
+- **Any tool with a plain model list.** Model discovery now reads a list printed one model per line, not only Codex's JSON: `gemini-3.8-flash-high` (level at the end), `Gemini 3.1 Pro (High)` (level in brackets) or `<id>  <description>`. Ids that differ only by level become one model with those levels. A `family` can be a list tried in order, and a model without a ranking is chosen by its highest version number. Add `[discover.<kind>]` in your own `models.toml` for another tool (the docs show OpenCode).
+
+### Changed
+- A model found for a tool with no shipped entries borrows the ratings of a model of the same level from another tool and says so in `orch models show <id>` (e.g. "Ratings copied from opus").
+
+### Not checked with the real tool
+agy's model options come from public agy guides (1.1 to 1.5): the agy download is blocked where this was built. Tests use a fake agy that prints both list formats. If your `agy models` looks different, `orch models` simply shows no agy models and agy panes start as before.
+
+### After updating
+Run `orch models` once: you should see agy lines with Hydrogen. If not, run `agy models` yourself and check you are signed in.
 ## [6.34.0] - 2026-11-28
 
 The summary now shows how many tokens each milestone used, next to the estimate vs actual time. The board and `orch view` show the same numbers, and `orch tokens` prints the table at any time.

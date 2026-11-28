@@ -124,11 +124,27 @@ evidence = "`codex debug models` (codex-cli 0.172, 2026-11): \"Fast, go-to model
 [discover.codex]
 # How orch finds Codex's current models: it runs `cmd` (at most every few hours, the answer is cached), skips
 # models Codex hides or calls legacy / previous generation, and takes the newest model of each family (a word in
-# its id). Each level is that model on a thinking level. If the command fails, the entries above are used.
+# its id; a list of families is tried in order). Each level is that model on a thinking level. If the command fails,
+# the entries above are used. A tool that prints plain lines instead of JSON works too (see [discover.agy]).
 cmd = "codex debug models"
 small = { family = "luna", effort = "high" }
 medium = { family = "sol", effort = "low" }
 high = { family = "sol", effort = "medium" }
+
+# ---------------------------------------------------------------- Antigravity CLI (`agy --model <id> --effort <level>`)
+# No agy model is written here: orch asks agy itself (`agy models`, the models YOUR account can use) and fills each
+# level with the newest model of a family, so a new Gemini is picked up the day agy lists it. The family list is
+# tried in order: Hydrogen when your plan has it, else Pro, else Flash. Claude or GPT models agy offers are never
+# put in a level (you can still pick one with `orch plan model`). If `agy models` fails (not signed in), agy panes
+# start on the model agy has saved (`/model` inside agy), as before.
+[discover.agy]
+cmd = "agy models"
+small = { family = ["flash"], effort = "low" }
+medium = { family = ["hydrogen", "pro", "flash"], effort = "low" }
+high = { family = ["hydrogen", "pro", "flash"], effort = "high" }
+
+# Any other tool that can print its models (one per line, or JSON) can be added the same way in your models.toml,
+# e.g. for OpenCode:  [discover.opencode]  cmd = "opencode models"  high = { family = ["sonnet"] }
 
 # ---------------------------------------------------------------- open-weight models (optional)
 # These need somewhere to run: a local server (Ollama, LM Studio, vLLM) or a hosted provider. The id is what
