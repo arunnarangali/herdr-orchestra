@@ -32,9 +32,9 @@ The lead never watches or polls the agents. It works like a function on a call s
 
 After each wake-up the lead says in its chat, one short line per event, what happened and what it did. For example: `M1 (Model) is done and on the branch. M3 started by itself because it was waiting for M1. Nothing for me to do.` or `M4 is paused: the coder asks which currency to use. INR only, or several?` The same lines go into the run diary: `orch story`.
 
-After planning, the lead shows the plan as short cards from `orch plan show`, one per milestone in plain words, instead of the whole plan file.
+After planning, the lead writes the plan in its chat as short cards from `orch plan show`, one per milestone in plain words, instead of the whole plan file. It writes them as its own text: agents fold command output away, so running the command alone shows you nothing.
 
-Then, and only then, it shows who builds what (`orch plan team`) and asks whether to keep it:
+Then, and only then, it writes who builds what (the team table, which `orch plan show` prints under the cards) and asks whether to keep it. The question carries the team in one line, so you can judge it even if the table scrolls away:
 
 ```
 Step      What             Coder     Model        Thinking  Chosen
@@ -43,7 +43,8 @@ M2        Discount box     codex-1   gpt-6-luna   high      by level (small)
 M3        Update docs      codex-1   gpt-6-luna   high      by level (small)
 Reviewer                   reviewer  gpt-6.2-sol  medium
 
-Keep this team?   > Keep it   Change a step   Change the reviewer
+Keep this team? (M1 codex-2 gpt-6.2-sol medium; M2 codex-1 gpt-6-luna high; M3 codex-1 gpt-6-luna high; Reviewer reviewer gpt-6.2-sol medium)
+  > Keep it   Change a step   Change the reviewer
 ```
 
 Pick "Change a step" and it asks one thing at a time: which step, which model, which thinking level (only models your tool really has; never a blocked one). Without a picker you type it: `M3 sol low`. Your choice is locked: that step only goes to a coder on that model, and if no coder runs it, a new coder panel opens when the run starts. Later, say "M3 use luna high" in the lead's chat and it changes it.
