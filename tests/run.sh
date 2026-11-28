@@ -2193,6 +2193,10 @@ out=$(PATH="$ROOT/bin:$PATH" $HPOP "$APP" q 2 4)
 check "the board popup started the way herdr starts it (in the repo, manifest command) stays open until q" '[[ "$out" == *"M4 Totals"* && "$out" == *"EXIT 0" && "$out" != *"cannot open"* ]]'
 out=$(PATH="$ROOT/bin:$PATH" $HPOP "$APP/sub" "" 0 2.5)
 check "…also from a folder inside the repo" '[[ "$out" == *"M4 Totals"* && "$out" == *RUNNING ]]'
+: > "$FH/team.log"; out=$(PATH="$ROOT/bin:$PATH" $HPOP "$APP" 'k|\r' 1.5 5)
+check "Enter on an agent in the board popup jumps to it and closes the popup" '[[ "$out" == *"EXIT 0" ]] && grep -q "^focus reviewer" "$FH/team.log" && grep -q "closed by enter (jumped to reviewer)" "$ORCH_SHARE/board-last-close.log"'
+: > "$FH/team.log"; out=$(PATH="$ROOT/bin:$PATH" $INPTY 'k|\r' 1.5 4 "$ORCH" board)
+check "…in a pane of its own (not the popup) the board jumps and stays open" '[[ "$out" == *RUNNING && "$out" == *"jumped to reviewer"* ]] && grep -q "^focus reviewer" "$FH/team.log"'
 out=$(PATH="$ROOT/bin:$PATH" $INPTY "\\x1b[I" 0.1 2.5 sh "$BSH")
 check "…what a terminal sends as the popup opens does not close it" '[[ "$out" == *RUNNING ]]'
 cp .orchestrate/state.json "$WORK/state.keep"
