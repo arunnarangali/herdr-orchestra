@@ -655,6 +655,17 @@ def presence_word(st, name):
     return {"agent": "ok", "shell": "SHELL ONLY", "gone": "NO AGENT"}[where]
 
 
+def not_in_herdr(st, names):
+    """{name: NO AGENT | SHELL ONLY | STALE PANE} for the agents among names that herdr has no agent for, so work
+    sent to them would wait without anyone working on it. detect:off agents are left out (herdr can't see them)."""
+    out = {}
+    for n in dict.fromkeys(x for x in names if x):
+        w = presence_word(st, n)
+        if w not in ("ok", "detect:off"):
+            out[n] = w
+    return out
+
+
 def word(state, *words):
     return state is not None and any(re.search(rf"\b{w}\b", state) for w in words)
 
@@ -6025,8 +6036,30 @@ def cmd_fix(args):
         save(st)
         print(f"FIX {new} \"{title}\" -> {who or 'the next free coder (nobody on the team built ' + tid + ')'}; "
               f"added to plan.md, the check" + (" and the review" if st["tasks"][new]["review"] else "") + " still run")
+        # like `orch start`: make sure herdr still runs the agents this fix goes to. After a finished run the
+        # developer may have closed and reopened their panes, which come back without their names; a fix sent to a
+        # name herdr doesn't know would wait with nobody working on it, while everyone thinks it runs.
+        coders = [who] if who else [n for n in eligible_workers(st, st["tasks"][new])]
+        needed = coders + ([st["reviewer"]] if st["tasks"][new]["review"] else [])
+        missing = not_in_herdr(st, needed)
+        if missing:
+            lead_pane = agent_pane(st["lead"]["name"]) if st.get("lead") and watched(st, st["lead"]["name"]) else None
+            rename_lost(st, keep_out=[lead_pane] if lead_pane else [])
+            missing = not_in_herdr(st, needed)
+        for n, w in missing.items():
+            if w == "SHELL ONLY":
+                print(f"LOST    {n}: its pane is there, but only a plain shell is left in it (the agent quit). "
+                      f"`orch team up` starts it again there")
     print(start_manager())
     print(f"It lands like any milestone: `orch status` shows {new}, and the summary is written again when it is in.")
+    stuck = [n for n in coders if n in missing]
+    if stuck and len(stuck) == len(coders) or (missing and st["tasks"][new]["review"] and st["reviewer"] in missing):
+        print(f"WAITS   {new}: " + ", ".join(f"{n} ({missing[n]})" for n in missing) + " not found in herdr, so "
+              f"{new} " + ("can't start" if stuck and len(stuck) == len(coders) else "can't be reviewed")
+              + ". Do what the LOST lines above say (`orch resume` names panes again by folder; `orch team up` "
+              f"opens the ones that are really gone); then {new} goes on by itself"
+              + (f", or send it to another coder: `orch dispatch {new} --to <worker>`" if len(st["workers"]) > 1 else ""))
+        sys.exit(3)
 
 
 EVENT_HELP = {
@@ -6046,10 +6079,12 @@ EVENT_HELP = {
     "reviewer-lost": "the reviewer can't be reached, so the milestone waits for review (its work is kept). Tell the "
                      "developer the fix in the event text (usually: rename the reviewer's new pane). Review resumes "
                      "by itself once herdr finds the reviewer again.",
-    "worker-lost": "a coder vanished while it worked (pane closed, agent quit, herdr restarted). Its milestone "
-                   "waits for the next free coder with the work so far. This is NOT routine: tell the developer at "
-                   "once, with the exact fix from the event text (`orch resume` or `orch team up`). If the developer "
-                   "does not want that coder any more: `orch bench <worker> off`.",
+    "worker-lost": "a coder vanished while it worked (pane closed, agent quit, herdr restarted), or a ready "
+                   "milestone can't start because herdr has no agent for the coder(s) it may go to (e.g. panes "
+                   "reopened after a finished run, without their names). The milestone waits with its work so far. "
+                   "This is NOT routine: tell the developer at once, with the exact fix from the event text "
+                   "(`herdr agent rename`, `orch resume` or `orch team up`); it goes on by itself once herdr finds "
+                   "the coder. If the developer does not want that coder any more: `orch bench <worker> off`.",
     "herdr-restart": "most agents vanished at once: herdr was probably restarted or closed. Tell the developer to "
                      "run `orch resume` (it names the panes again and re-sends the work); then `orch team up` for "
                      "any agent it reports LOST.",
@@ -6093,6 +6128,8 @@ def say_line(st, e):
     if k == "reviewer-lost":
         return f"The reviewer can't be reached, so {name} waits for its review: {text}"
     if k == "worker-lost":
+        if "can't start" in text:
+            return f"{name} can't start, because its coder is not in herdr: {text}"
         return f"A coder disappeared while working on {name}: {text}"
     if k == "herdr-restart":
         return f"Most agents disappeared at once (herdr was probably restarted): {text}"
@@ -7703,6 +7740,38 @@ def _autopilot(args):
         elif not gone and present == before:
             seen["told"] = False
 
+    seen["no_coder"] = {}
+
+    def no_coder(tid):
+        """A ready milestone no coder can take. When that is because herdr has no agent for any coder it may go to
+        (their panes were closed or came back without their names, e.g. reopened after a finished run), nobody will
+        ever take it: say so once and wake the lead, instead of waiting in silence while the lead thinks it runs."""
+        s_ = load()
+        t_ = s_["tasks"][tid]
+        who = [n for n in eligible_workers(s_, t_) if not s_["workers"][n].get("task")]
+        if not who or len(who) < len(eligible_workers(s_, t_)):
+            return                         # a coder of its own is busy: it starts when that one is free
+        missing = not_in_herdr(s_, who)
+        if len(missing) < len(who):
+            seen["no_coder"].pop(tid, None)
+            return
+        key = tuple(sorted(missing.items()))
+        if seen["no_coder"].get(tid) == key:
+            return
+        seen["no_coder"][tid] = key
+        shell = [n for n, w in missing.items() if w == "SHELL ONLY"]
+        names_ = ", ".join(f"{n} ({w})" for n, w in missing.items())
+        fix = ("; ".join(f"herdr agent rename <its pane id> {n}" for n in missing if n not in shell)
+               + " (or `orch resume`, which names panes again by folder)" if len(shell) < len(missing) else "")
+        fix += ("; " if fix and shell else "") + (f"`orch team up` starts {', '.join(shell)} again" if shell else "")
+        other = [n for n in s_["workers"] if n not in missing and not s_["workers"][n].get("off")]
+        if other and t_.get("assign"):
+            fix += f"; or move it: `orch dispatch {tid} --to {other[0]}`"
+        what = (f"{tid} is ready but can't start: herdr has no agent for {names_}, the only coder(s) it can go to "
+                f"(their panes were closed, or came back without their names)")
+        patch_state(lambda s2: lead_event(s2, "worker-lost", tid, f"{what}. Fix: {fix}."))
+        say(f"{run_tag(s_)} LOST {what}. Fix: {fix}", True)
+
     names = SidebarNames() if run_mode(load()) != "subagent" else None   # herdr's sidebar says what each agent does
     while True:
         _stop_point()
@@ -7749,12 +7818,15 @@ def _autopilot(args):
         jobs = [l for l in out.splitlines() if l.startswith("FIX ")] + \
                [l for l in out.splitlines() if l.startswith("READY ")]
         for line in jobs:
-            if slots <= 0:
-                break
             kind, tid = line.split()[0], line.split()[1]
+            if slots <= 0:            # (a coder herdr can't find takes no slot either: say so when that is why)
+                no_coder(tid)
+                continue
             code, worker = run("pick", tid, ok=(0, 3))
             if code == 3:
+                no_coder(tid)
                 continue          # nobody of its tier (or its assigned coder) is free; others may still start
+            seen["no_coder"].pop(tid, None)
             guarded(tid, lambda: dispatch(kind, tid, worker))
             slots -= 1
         lead_ready()
