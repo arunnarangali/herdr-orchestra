@@ -2805,7 +2805,7 @@ w(f"{H}/pi/sessions/--app--/2027_x.jsonl", [
     {"type": "session", "cwd": "/app"},
     {"type": "message", "timestamp": iso(0), "message": {"role": "user", "content": [{"type": "text", "text": P("M4", 1)}]}},
     pu(30, 3000, 700, 6000), {"type": "usage", "timestamp": iso(40), "kind": "cache_warm", "usage": {"input": 0, "output": 0, "cacheRead": 1000, "cacheWrite": 0}},
-    pu(50, 0, 0, 0)])
+    pu(50, 0, 0, 0), pu(100.6, 500, 50, 0)])     # written in the job's last second, after orch's whole-second end
 # agy: a new one with token counts per step, an old one with none
 st = lambda s, i, cr, o: {"step_index": s, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": iso(s), "input_tokens": i, "cache_read_tokens": cr, "output_tokens": o}
 w(f"{H}/agy/brain/c1/.system_generated/logs/transcript_full.jsonl", [
@@ -2836,7 +2836,8 @@ TJ(){ python3 -c "import json,sys; a=json.loads(sys.argv[1]); r={x['task']: x fo
 check "Claude Code: a reply written twice counts once; the sub-agent's log counts; only replies inside the job" 'TJ "c=r[\"M1\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (31000, 27900, 2000), c"'
 check "one coder, two milestones in the same chat: M2 gets only its own replies; the /compact between them is not M2s" 'TJ "c=r[\"M2\"][\"coder\"]; assert (c[\"in\"], c[\"out\"]) == (5000, 1000), c"'
 check "Codex: the job's share of its running total (end minus start), a token_count with no info skipped" 'TJ "c=r[\"M3\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (60000, 46000, 3000), c"'
-check "Pi: reply usage and usage entries (cache warm) count; an errored reply with zeros adds nothing" 'TJ "c=r[\"M4\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (10000, 7000, 700), c"'
+check "Pi: reply usage and usage entries (cache warm) count; an errored reply with zeros adds nothing" 'TJ "c=r[\"M4\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (10500, 7000, 750), c"'
+check "a reply written in the job's last second counts (orch's clock has whole seconds, the log has fractions)" 'TJ "assert r[\"M4\"][\"coder\"][\"out\"] == 750"'
 check "agy: token counts per step are added up" 'TJ "c=r[\"M5\"][\"coder\"]; assert (c[\"in\"], c[\"cached\"], c[\"out\"]) == (31000, 27000, 1000), c"'
 check "an old agy without token counts: not available, and why (never a guess)" 'TJ "c=r[\"M6\"][\"coder\"]; assert c[\"known\"] == 0 and \"saves no token counts\" in c[\"na\"][0] and r[\"M6\"][\"partial\"], c"'
 check "a job whose prompt is in no log: not available; a tool result quoting the prompt does not count" 'TJ "c=r[\"M7\"][\"coder\"]; assert c[\"known\"] == 0 and \"no claude log has this job\" in c[\"na\"][0], c"'
