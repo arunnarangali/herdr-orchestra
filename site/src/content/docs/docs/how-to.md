@@ -81,6 +81,23 @@ Discount on the whole order or on each item?
 
 Your answers are saved in `.orchestrate/questions.md` either way, and the lead goes straight on to the plan. Press Escape to stop: the lead pauses and asks again when you say so, and never guesses. With no picker (a headless run, or a lead started before this version) it asks in chat as above.
 
+### My project has no skills, or Codex can't see them. Can orch set that up?
+
+Yes, and you don't have to ask. The first time you run `/orch-plan` in a project, orch checks what the project has for its agents. If something is missing, the lead offers it in one list before it plans:
+
+```text
+[x] Add the test, lint and build commands to AGENTS.md
+[x] New skill supabase-changes: how this repo adds tables
+[x] Link .agents/skills -> .agent/skills so Codex sees your skills
+Where should it go?  (•) Only for me   ( ) Share with the repo
+```
+
+- **Only for me** keeps the files on your machine, hidden from git, with nothing committed. **Share with the repo** puts them on their own branch with a PR.
+- Your own skills are never changed, and orch never downloads skill packs.
+- Say skip and it won't ask again in that project. `/orch-onboard` runs it again by hand.
+
+See [Project setup](/docs/project-setup/).
+
 ### How do I give the coders and the reviewer my project's rules?
 
 Add any of these files to your repo (in `docs/`, or the folder a `Docs:` line in the plan names):

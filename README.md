@@ -61,8 +61,8 @@ It installs:
 | What | Where |
 |---|---|
 | `orch` CLI (scheduler + autopilot) | `~/.local/bin/orch` |
-| `orch-plan`, `orch-run`, `orch-explain` skills, one copy per agent (an agent never lists them twice) | `~/.agents/skills/` or the agent's own skills folder |
-| `/orch-plan`, `/orch-run`, `/orch-explain` OpenCode commands | `~/.config/opencode/commands/` |
+| `orch-plan`, `orch-run`, `orch-explain`, `orch-onboard` skills, one copy per agent (an agent never lists them twice) | `~/.agents/skills/` or the agent's own skills folder |
+| `/orch-plan`, `/orch-run`, `/orch-explain`, `/orch-onboard` OpenCode commands | `~/.config/opencode/commands/` |
 
 Updating replaces the skills, it never adds a second copy: the installer picks one folder per agent and removes orch's older copies from the rest (your own skills are left alone). `orch agents check` says `DUPLICATE` if an agent would still see a skill twice.
 | every installed version, side by side | `~/.local/share/herdr-orchestra/` |
@@ -226,6 +226,15 @@ The agent whose pane you start the plan playbook in becomes the lead. orch names
 | Codex | `$orch-explain how does orch fix work` |
 | Pi | `/skill:orch-explain <topic>` |
 | any other | "use the orch-explain skill: <topic>" (or just "explain X simply") |
+
+### Set a project up for its agents
+The first `/orch-plan` in a project checks what the project has for its agents: the stack, the commands, the rule files and the skills each agent can see. It's plain file reading, with no AI. If something is missing, the lead offers it in one list before it plans, and writes only what you tick:
+
+- **No skills yet:** an `AGENTS.md` with your commands, and up to 3 short skills about this repo (real folders and commands, never a downloaded pack).
+- **Skills already there:** only the real gaps. For example, Codex reads `.agents/skills` but your skills are in AGY's `.agent/skills`, so one folder link (`.agents/skills -> .agent/skills`) lets both see the same skills. Or no file names your test command, so it goes in one marked block in `AGENTS.md`. Your own skills are never changed.
+- **Where it goes:** **only for me** (hidden from git on your machine with `.git/info/exclude`, nothing committed) or **share with the repo** (its own branch, `orch/onboard`, and a PR). Coders get the files either way.
+
+Skip it once and orch won't ask again in that project. `/orch-onboard` runs it by hand. In a run, each milestone gets a `Skills:` line and the coder's task lists those skills. Skills that do orch's job (their own worktree, merging, helper agents) are named as "don't use in this task". Details: [Project setup](https://herdr-orchestra.vercel.app/docs/project-setup/).
 
 The orch-plan and orch-run skills and slash commands are thin wrappers: the playbooks themselves live in `orch` (`orch lead plan`, `orch lead run`), so every agent follows the same, versioned instructions. They are printed in parts so the lead reads only what it needs: `orch lead plan` prints research and the quick-or-full decision, then `orch lead plan quick` (a quick run's rules) or `orch lead plan full` (steps 3 to 10); on a wake-up, `orch events` prints the rules and steps for those events, so the run playbook is read once.
 

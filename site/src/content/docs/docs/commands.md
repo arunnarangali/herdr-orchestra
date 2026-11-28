@@ -15,6 +15,7 @@ Run `orch` with no arguments for the full help.
 | `orch view herdr-config` / `orch view plugin link\|unlink` | Lines for Herdr's config (sidebar rows, popup key) / the optional Herdr plugin that opens `orch board` as a popup |
 | `orch board [--once]` | The run as text, redrawn when it changes: for a Herdr pane or popup. `f` shows a milestone's changed files, `Enter` a file's diff |
 | `orch changes [Mn [file]] [--json]` | What each milestone changed: files with +/- counts by folder, or one file's diff. Live while a coder works (unsaved files included). Read-only |
+| `orch onboard [--json]` / `skills` / `check` / `status` | What the project has for its agents (stack, commands, rule files, the skills each agent sees) and what is missing; the project's skills; skills an agent sees twice; what setup did. See [Project setup](/docs/project-setup/) |
 | `orch ready` | Free coder slots, fix jobs, then ready milestones |
 | `orch resume` | After a restart (computer off, herdr closed): leaves the downtime out of every time budget, names the agents' panes again, saves unsaved work, sends the tasks in progress again and starts the event manager |
 | `orch autopilot` | The event manager: runs the plan as a script and wakes the lead; exits 0 when done, 3 when it needs you |

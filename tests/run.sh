@@ -2688,5 +2688,73 @@ out=$("$ORCH" lead plan 2>&1; "$ORCH" lead plan full 2>&1)
 check "the playbook points to the picker line, names ask_question, and Keep this team? uses the same picker" 'grep -q "The \`QUESTION PICKER\` line at the top of this playbook names yours" <<<"$out" && grep -q "\`ask_question\` in Antigravity (the tool \`/grill-me\` uses)" <<<"$out" && grep -q "Never write the choices as plain text when you have a picker" <<<"$out" && grep -q "Keep this team?.*" <<<"$out" && grep -q "the tool the \`QUESTION PICKER\` line at the top of \`orch lead plan\` named, e.g. \`ask_question\` in Antigravity" <<<"$out"'
 cd "$WORK" || exit
 
+echo "64. project setup (orch onboard): what each agent sees, only what is missing, only on this machine or as a PR"
+newrepo onb
+OBH="$WORK/onb-home"; mkdir -p "$OBH"
+OB(){ HOME="$OBH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" "$ORCH" "$@"; }
+printf '{"scripts":{"dev":"next dev","test":"vitest","lint":"eslint ."},"dependencies":{"next":"15","@supabase/supabase-js":"2"},"devDependencies":{"vitest":"1"}}\n' > package.json
+git add package.json && git commit -qm pkg
+out=$(OB onboard --json)
+check "a repo with no skills: the stack and commands from its files, and a full setup offered" 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); assert r[\"decide\"]==\"full\" and \"Next.js\" in r[\"stack\"] and \"Supabase\" in r[\"stack\"] and \"Vitest\" in r[\"stack\"] and r[\"commands\"]==[\"npm run dev\",\"npm test\",\"npm run lint\"], r" "$out"'
+out=$(OB lead plan 2>&1)
+check "orch lead plan starts the setup by itself: PROJECT SETUP points to orch lead onboard, after preflight" 'grep -q "^PROJECT SETUP: this project has no skills for its agents yet" <<<"$out" && grep -q "run \`orch lead onboard\` and follow it" <<<"$out" && grep -q "right after step 1 (preflight)" <<<"$out" && grep -q "You are the LEAD" <<<"$out"'
+check "…but never in the quick or full parts, and ORCH_ONBOARD=0 turns it off" '! OB lead plan full 2>&1 | qgrep -q "^PROJECT SETUP" && ! ORCH_ONBOARD=0 OB lead plan 2>&1 | qgrep -q "^PROJECT SETUP"'
+out=$(OB lead onboard 2>&1)
+check "orch lead onboard: what orch found, then the playbook: gaps only, one picker, only for me or share" 'grep -q "lead playbook: onboard" <<<"$out" && grep -q "^WHAT ORCH FOUND" <<<"$out" && grep -q "^  Stack: Next.js, Supabase, Vitest" <<<"$out" && grep -q "^QUESTION PICKER" <<<"$out" && grep -q "Nothing is written without the developer.s tick" <<<"$out" && grep -q "No outside skill packs" <<<"$out" && grep -q "\*\*Only for me\*\*" <<<"$out" && grep -q "\*\*Share with the repo\*\*" <<<"$out" && grep -q "Never edit, move or delete a skill or rule file the developer already has" <<<"$out"'
+mkdir -p .agent/skills/frontend-developer .agent/skills/using-git-worktrees
+printf -- '---\nname: frontend-developer\ndescription: Use when building screens\n---\nx\n' > .agent/skills/frontend-developer/SKILL.md
+printf -- '---\nname: using-git-worktrees\ndescription: "Use when starting feature work: creates isolated git worktrees"\n---\nx\n' > .agent/skills/using-git-worktrees/SKILL.md
+printf '# Agents\nUse the app router.\n' > AGENTS.md
+git add -A && git commit -qm skills
+out=$(OB onboard --json)
+check "skills already there: only the real gaps (Codex can't see them, no commands written down), clash listed" 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); ids=[g[\"id\"] for g in r[\"gaps\"]]; assert r[\"decide\"]==\"gaps\" and \"link:codex\" in ids and \"link:agy\" not in ids and \"commands\" in ids and \"skills\" not in ids and \"agents-md\" not in ids and list(r[\"clash\"])==[\"using-git-worktrees\"] and r[\"agents\"][\"agy\"][\"sees\"]==2 and r[\"agents\"][\"codex\"][\"sees\"]==0, r" "$out"'
+check "orch onboard skills lists them with what each is for, the clash marked" 'OB onboard skills | qgrep -q "^using-git-worktrees (.agent/skills/using-git-worktrees) \[clashes with orch in a run\]: Use when starting feature work: creates isolated git worktrees" && OB onboard skills | qgrep -q "^frontend-developer (.agent/skills/frontend-developer): Use when building screens"'
+out=$(OB onboard link .agents/skills .agent/skills 2>&1)
+check "orch onboard link: one relative folder link, so Codex sees the same skills (no copy)" 'grep -q "^LINKED .agents/skills -> .agent/skills" <<<"$out" && [ "$(readlink .agents/skills)" = "../.agent/skills" ] && OB onboard --json | python3 -c "import json,sys; r=json.load(sys.stdin); assert r[\"agents\"][\"codex\"][\"sees\"]==2 and len(r[\"skills\"])==2 and not any(g[\"id\"]==\"link:codex\" for g in r[\"gaps\"]), r"'
+check "…and never replaces a folder that is already there" '! OB onboard link .agents/skills .agent/skills >/dev/null 2>&1'
+mkdir -p "$OBH/.agents/skills/frontend-developer"; printf -- '---\nname: frontend-developer\ndescription: d\n---\n' > "$OBH/.agents/skills/frontend-developer/SKILL.md"
+out=$(OB onboard check 2>&1); code=$?
+check "orch onboard check: a skill Codex sees twice (repo and home folder) is reported, exit 1" '[ $code -eq 1 ] && grep -q "^TWICE codex sees frontend-developer twice" <<<"$out" && grep -q "^OK agy sees 2 project skill(s), each once" <<<"$out"'
+rm -rf "$OBH/.agents"
+mkdir -p .agent/skills/supabase-changes; printf -- '---\nname: supabase-changes\ndescription: Use when adding a table\n---\nmigrations live in supabase/migrations\n' > .agent/skills/supabase-changes/SKILL.md
+printf 'Tests: npm test\n' >> AGENTS.md
+out=$(OB onboard done --mode local AGENTS.md .agent/skills/supabase-changes 2>&1); code=$?
+check "only for me: a tracked file without the orch-onboard block is refused and nothing changes" '[ $code -ne 0 ] && grep -q "orch never changes a tracked file quietly" <<<"$out" && ! grep -q "supabase-changes" "$(git rev-parse --git-common-dir)/info/exclude" && grep -q "^Tests: npm test" AGENTS.md'
+git checkout -q AGENTS.md; printf '<!-- orch-onboard -->\nTests: npm test (Vitest)\n<!-- /orch-onboard -->\n' >> AGENTS.md
+out=$(OB onboard done --mode local AGENTS.md .agent/skills/supabase-changes 2>&1); code=$?
+EX="$(git rev-parse --git-common-dir)/info/exclude"
+check "only for me: new files hidden by .git/info/exclude (no .gitignore), the tracked AGENTS.md as git has it, its block kept for coders" '[ $code -eq 0 ] && grep -qx "/.agent/skills/supabase-changes" "$EX" && grep -qx "/.agents/skills" "$EX" && [ ! -e .gitignore ] && [ -z "$(git status --porcelain)" ] && ! grep -q "orch-onboard" AGENTS.md && grep -q "^Tests: npm test (Vitest)" .orchestrate/onboard-notes.md && grep -q "^DONE project setup (only on this machine)" <<<"$out"'
+check "set up once: orch lead plan says nothing more about setup, but still lists the skills" 'out=$(OB lead plan 2>&1); ! grep -q "^PROJECT SETUP" <<<"$out" && grep -q "^PROJECT SKILLS (3, .*frontend-developer, supabase-changes, using-git-worktrees" <<<"$out" && grep -q "Never give a milestone these (orch does their job in a run): using-git-worktrees" <<<"$out" && OB onboard status | qgrep -q "^done .*, mode local"'
+OPL='# Plan: t\nBranch: feature/onb\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: Screen\nDepends on: none\nSkills: SKILLS\nLikely files: dd.txt\nGoal: a screen\nAcceptance criteria:\n- it shows\nOpen questions:\n- none\n'
+printf "$OPL" | sed 's/SKILLS/frontend-developer, using-git-worktrees, nope-skill/' > .orchestrate/plan.md
+out=$(OB sync 2>&1)
+check "orch sync warns about a Skills: name the repo doesn't have, and one that does orch's job" 'grep -q "M1 Skills: using-git-worktrees does orch.s job in a run" <<<"$out" && grep -q "M1 Skills: nope-skill is not a skill in this repo" <<<"$out" && ! grep -q "frontend-developer is not" <<<"$out"'
+printf "$OPL" | sed 's/SKILLS/frontend-developer, supabase-changes/' > .orchestrate/plan.md
+HOME="$OBH" timeout 120 "$ORCH" autopilot > "$WORK/onb.log" 2>&1; code=$?
+WT="$APP/../app-wt/claude-1"; T="$WT/.orch-task/M1/task.md"
+check "the run lands" '[ $code -eq 0 ] && [ "$(status_of M1)" = merged ]'
+check "the coder's folder gets what stayed on this machine (links), and git there stays clean of it" '[ -L "$WT/.agent/skills/supabase-changes" ] && [ -f "$WT/.agent/skills/supabase-changes/SKILL.md" ] && [ "$(readlink "$WT/.agents/skills")" = "../.agent/skills" ] && [ -z "$(git -C "$WT" status --porcelain -- .agent .agents)" ] && ! git log --all --name-only --format= | qgrep -q "supabase-changes"'
+check "task file: the milestone's skills with what each is for, the clash note, the onboard notes; Skills line not repeated" 'grep -q "^## Skills for this step" "$T" && grep -q "^- frontend-developer (.agent/skills/frontend-developer): Use when building screens" "$T" && grep -q "^- supabase-changes (.agent/skills/supabase-changes): Use when adding a table" "$T" && grep -q "^## Skills orch does for you" "$T" && grep -q "^- using-git-worktrees: it makes its own git worktree" "$T" && grep -q "^## Project notes (orch onboard)" "$T" && grep -q "^Tests: npm test (Vitest)" "$T" && ! grep -q "^Skills:" "$T" && python3 -c "import json,sys; assert json.load(open(sys.argv[1]))[\"skills\"]==[\"frontend-developer\",\"supabase-changes\"]" "$WT/.orch-task/M1/task.json"'
+newrepo onb2
+printf '{"devDependencies":{"vitest":"1"},"scripts":{"test":"vitest"}}\n' > package.json; git add -A; git commit -qm pkg
+OB onboard skip >/dev/null
+check "skip: remembered, orch lead plan stops offering the setup" '! OB lead plan 2>&1 | qgrep -q "^PROJECT SETUP" && OB onboard status | qgrep -q "^skipped"'
+newrepo onb3
+git init -q --bare "$WORK/onb3/origin.git"; git remote add origin "$WORK/onb3/origin.git"; git push -q origin main 2>/dev/null
+printf '# Agents\nUse pnpm.\n<!-- orch-onboard -->\nTests: pnpm test\n<!-- /orch-onboard -->\n' > AGENTS.md
+mkdir -p .agents/skills/db-changes; printf -- '---\nname: db-changes\ndescription: Use when changing tables\n---\nx\n' > .agents/skills/db-changes/SKILL.md
+out=$(OB onboard done --mode shared AGENTS.md .agents/skills/db-changes 2>&1); code=$?
+check "share with the repo: its own branch orch/onboard, pushed, with the files; your branch and folder unchanged" '[ $code -eq 0 ] && grep -q "^COMMITTED 2 path(s) on branch orch/onboard" <<<"$out" && grep -q "^PUSHED orch/onboard to origin" <<<"$out" && git --git-dir="$WORK/onb3/origin.git" show orch/onboard:AGENTS.md | qgrep -q "^Tests: pnpm test" && git --git-dir="$WORK/onb3/origin.git" show orch/onboard:.agents/skills/db-changes/SKILL.md | qgrep -q "db-changes" && [ "$(git rev-parse --abbrev-ref HEAD)" = main ] && [ "$(git rev-list --count main)" = 1 ] && [ -z "$(git status --porcelain)" ] && [ -f .agents/skills/db-changes/SKILL.md ] && git check-ignore -q AGENTS.md'
+check "orch-onboard skill: strict YAML front matter, runs orch lead onboard, the main rule; same in both command flavours" 'python3 -c "
+import sys,yaml
+f=yaml.safe_load(open(sys.argv[1]).read().split(\"---\")[1])
+assert f[\"name\"]==\"orch-onboard\" and f[\"description\"].startswith(\"Set a project up for its AI agents\")
+" "$ROOT/skills/orch-onboard/SKILL.md" && for f in skills/orch-onboard/SKILL.md claude-commands/orch-onboard.md opencode-commands/orch-onboard.md; do grep -q "^Run \`orch lead onboard\`" "$ROOT/$f" && grep -q "never push to main" "$ROOT/$f" || exit 1; done && grep -q "Never push to main" "$ROOT/playbooks/onboard.md"'
+check "orch-onboard: the Pi package lists it, install and uninstall name it" 'python3 -c "import json,sys;sys.exit(\"./skills/orch-onboard\" not in json.load(open(sys.argv[1]))[\"pi\"][\"skills\"])" "$ROOT/package.json" && [ "$(grep -c orch-onboard "$ROOT/install.sh")" -ge 4 ]'
+OXH="$WORK/onboard-home"; mkdir -p "$OXH"
+HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" bash "$ROOT/install.sh" --no-herdr-skill >/dev/null 2>&1
+check "orch-onboard: a fresh install puts it next to the others once per agent; --uninstall removes it" '[ -f "$OXH/.agents/skills/orch-onboard/SKILL.md" ] && [ -f "$OXH/.config/opencode/commands/orch-onboard.md" ] && HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" "$OXH/.local/bin/orch" agents check >/dev/null 2>&1 && HOME="$OXH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" bash "$ROOT/install.sh" --uninstall >/dev/null 2>&1 && [ -z "$(find "$OXH" -name "orch-onboard*" -print -quit)" ]'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
