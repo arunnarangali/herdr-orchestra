@@ -2901,6 +2901,35 @@ printf '[discover.opencode]\ncmd = "opencode models"\nhigh = { family = ["sonnet
 check "any other tool with a plain list works the same way from your models.toml (OpenCode provider/model ids)" 'AGM "$WORK/share-ag6" models | qgrep -qE "^(opencode/sonnet-5|anthropic/claude-sonnet-5) +high +opencode"'
 rm -f "$ORCH_MODELS_FILE" "$AG/opencode"
 unset AGY_FAKE_FAIL AGY_LIST
+echo "67. orch fix after a finished run whose panes lost their names: orch fix says so, and the lead is woken"
+newrepo flp; echo "$APP" > "$FH/lead.dir"; echo "$APP" > "$FH/claude-1.dir"
+printf '# Plan: t\nBranch: feature/flp\nCheck command: true\nIsolation: shared\nMax parallel: 1\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: reviewer (agy)\n\n## [x] M1: e\nDepends on: none\nReview: yes\nOpen questions:\n- none\n' > .orchestrate/plan.md
+"$ORCH" sync >/dev/null && "$ORCH" dispatch M1 >/dev/null
+timeout 120 "$ORCH" autopilot > "$WORK/flp.log" 2>&1; code=$?
+check "the first run finishes (ALL_DONE)" '[ $code -eq 0 ] && [ "$(status_of M1)" = merged ]'
+"$ORCH" events >/dev/null 2>&1
+# the developer closes and reopens the coder's and the reviewer's panes: they come back without their names, both in
+# the main folder, and herdr does not say which agent runs in which
+touch "$FH/claude-1.missing" "$FH/reviewer.missing"
+echo "$APP" > "$FH/pane-w1:p7.cwd"; echo "$APP" > "$FH/pane-w1:p8.cwd"
+out=$("$ORCH" fix M1 "say hello too" 2>&1); code=$?
+echo "$out" | sed 's/^/    | /'
+check "orch fix says the coder it sends to is not found, with the rename command" 'grep -q "^LOST    claude-1: can.t tell which pane is claude-1" <<<"$out" && grep -q "herdr agent rename <pane> claude-1" <<<"$out"'
+check "...and the reviewer the fix needs, too" 'grep -q "^LOST    reviewer:" <<<"$out"'
+check "...and says the fix waits for them, exit 3, while the milestone is still added" '[ $code -eq 3 ] && grep -q "^WAITS   M2" <<<"$out" && [ "$(status_of M2)" = pending ]'
+: > "$FH/lead-wakes.log"
+timeout 30 "$ORCH" autopilot > "$WORK/fl2.log" 2>&1; code=$?
+sed 's/^/    | /' "$WORK/fl2.log" | tail -20
+check "the event manager wakes the lead at once: M2's coder is not in herdr, with the rename command" 'grep -q "LOST M2 is ready but can.t start: herdr has no agent for claude-1 (NO AGENT)" "$WORK/fl2.log" && grep -q "WORKER-LOST M2" "$FH/lead-events.log" && grep -q "herdr agent rename <its pane id> claude-1" "$FH/lead-events.log" && grep -q "woke the lead" "$WORK/fl2.log"'
+check "...said once, not on every loop" '[ "$(grep -c "LOST M2 is ready" "$WORK/fl2.log")" -eq 1 ]'
+check "the diary says it in plain words" '"$ORCH" story | qgrep -q "M2 (Fix for M1: say hello too) can.t start, because its coder is not in herdr"'
+# the developer names the panes again: the fix goes on by itself
+echo claude > "$FH/pane-w1:p7.cmd"; echo agy > "$FH/pane-w1:p8.cmd"
+"$HERDR" agent rename w1:p7 claude-1 >/dev/null; "$HERDR" agent rename w1:p8 reviewer >/dev/null
+timeout 120 "$ORCH" autopilot > "$WORK/fl3.log" 2>&1; code=$?
+check "once herdr finds them again the fix is built, reviewed and lands (exit 0)" '[ $code -eq 0 ] && [ "$(status_of M2)" = merged ] && grep -q "^claude-1 <- .*M2/task.md" "$FH/prompts.log"'
+out=$("$ORCH" fix M1 "and goodbye" 2>&1); code=$?
+check "orch fix with every agent found prints no LOST or WAITS line (exit 0)" '[ $code -eq 0 ] && ! grep -qE "^(LOST|WAITS)" <<<"$out"'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

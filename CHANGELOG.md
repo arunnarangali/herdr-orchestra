@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.43.0] - 2026-11-28
+
+A fix after a finished run no longer waits in silence when herdr has lost the agents' names.
+
+Example: the run is done, you close and reopen the coder's and the reviewer's panes, and the lead runs `orch fix M2 "make the button blue"`. Before, it printed `FIX M3 ... -> agy-1`, the event manager started, and nothing happened: herdr had no agent called `agy-1` any more, so M3 sat at pending, no coder worked on it, and the lead was never told. Now `orch fix` says at once `LOST agy-1: can't tell which pane is agy-1 ... herdr agent rename <pane> agy-1` and `WAITS M3: ...` (exit 3), and if the event manager meets the same thing it wakes the lead with `WORKER-LOST M3` and the exact fix.
+
+### Fixed
+- **`orch fix` checks the agents it needs, like `orch start`.** It looks up the coder the fix goes to (and the reviewer, when the fix is reviewed). When herdr can't find one, it first tries to give the pane its name back by folder (as `orch resume` does), then prints a `LOST` line with the rename command for each agent it still can't find and a `WAITS` line, and exits 3. The milestone is still added and the event manager still starts, so the fix goes on by itself once herdr finds them.
+- **The event manager wakes the lead when a ready milestone has no coder in herdr.** When every coder a ready milestone may go to (for a fix: the coder who built it) is missing from herdr (`NO AGENT`, `SHELL ONLY`), it logs `LOST Mn is ready but can't start: ...` and sends the lead a `WORKER-LOST Mn` event with the fix: `herdr agent rename <its pane id> <name>` or `orch resume`, `orch team up` for a pane with only a shell left, and `orch dispatch Mn --to <other>` when another coder is on the team. It says it once, not on every loop, and again only if what is missing changes. Before, it only waited, and `orch events` showed nothing.
+- The run playbook's `WORKER-LOST` row and the `orch fix` step say what to tell the developer in this case. `orch story` says "Mn can't start, because its coder is not in herdr".
+
+### After updating
+Nothing to do.
+
 ## [6.41.0] - 2026-11-28
 
 The board (`prefix+a`, `orch board`) no longer drops keys you typed while it was busy.
@@ -84,6 +98,7 @@ Example: at the end of a run the summary has
 
 ### After updating
 Nothing to do. Runs started before 6.34.0 show `-` for jobs that ended before the update.
+
 ## [6.33.0] - 2026-11-28
 
 Project setup before the first plan (`orch-onboard`). orch checks what a project has for its agents: the stack, the commands, the rule files and the skills each agent can see. If something is missing, the lead offers it in one list and writes only what you tick.
