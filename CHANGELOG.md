@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.44.0] - 2026-11-29
+
+Enter on an agent in the board popup jumps to that agent and closes the popup.
+
+Example: you press `prefix+a`, pick `agy-3` with the arrow keys and press Enter. Before, herdr moved to agy-3 but the board popup stayed on top of it, and you had to press `q`. Now the popup closes and you are in agy-3's pane.
+
+### Changed
+- **Board popup: Enter on an agent closes the popup after the jump.** Only in the popup (herdr's plugin pane, `HERDR_PLUGIN_ID` is the board plugin). An `orch board` in a pane of its own stays open, as before, so you can keep watching. If herdr cannot focus the agent, the board stays open and says so.
+
 ## [6.43.0] - 2026-11-28
 
 A fix after a finished run no longer waits in silence when herdr has lost the agents' names.

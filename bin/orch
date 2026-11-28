@@ -10186,7 +10186,8 @@ def cmd_changes(args):
 
 def cmd_board(args):
     """orch board [--once] [--no-color] -> the run as text, redrawn when it changes (for a herdr pane or popup).
-    [f] or [enter] on a milestone opens its changed files, [enter] on a file its diff; q goes back one screen."""
+    [f] or [enter] on a milestone opens its changed files, [enter] on a file its diff; q goes back one screen.
+    [enter] on an agent jumps to it; in the board popup (prefix+a) it also closes the popup."""
     # live needs a keyboard and a screen: with stdin or stdout not a terminal, draw once (termios would fail)
     once = "--once" in args or not (sys.stdout.isatty() and sys.stdin.isatty())
     color = "--no-color" not in args and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
@@ -10296,6 +10297,9 @@ def cmd_board(args):
             elif key in ("\r", "\n") and sel is not None and n:
                 a = vm["agents"][rows[sel][1]]
                 r2 = subprocess.run([HERDR, "agent", "focus", a["name"]], text=True, capture_output=True)
+                if r2.returncode == 0 and os.environ.get("HERDR_PLUGIN_ID") == VIEW_PLUGIN_ID:
+                    closed_by = f"enter (jumped to {a['name']})"   # in the popup: get out of the way of the agent
+                    break
                 note = f"jumped to {a['name']}" if r2.returncode == 0 else f"herdr could not focus {a['name']}"
             elif key in ("w", "W"):
                 r2 = subprocess.run([sys.executable, os.path.abspath(__file__), "view", "--bg"], text=True,

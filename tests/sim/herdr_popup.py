@@ -19,8 +19,11 @@ if pid == 0:
     os.execvpe(argv[0], argv, env)
 out, t0, sent, res = b"", time.time(), not keys, None
 while time.time() - t0 < wait:
-    if not sent and time.time() - t0 >= after:
-        os.write(fd, keys); sent = True
+    if not sent and time.time() - t0 >= after:   # keys "a|b": typed one by one, 0.3s apart
+        for i, k in enumerate(keys.split(b"|")):
+            time.sleep(0.3 if i else 0)
+            os.write(fd, k)
+        sent = True
     if select.select([fd], [], [], 0.1)[0]:
         try:
             out += os.read(fd, 65536)
