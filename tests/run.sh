@@ -2243,8 +2243,14 @@ check "…escape codes inside a file never reach the terminal" '! grep -q $'"'"'
 INPTY="python3 -I $ROOT/tests/sim/inpty.py"
 out=$(PATH="$ROOT/bin:$PATH" $INPTY 'f|\r|q|q|q' 1 8 sh "$ROOT/view/herdr-plugin/board.sh")
 check "the board popup: f shows the changed files of the milestone being built, Enter a file's diff, q goes back" '[[ "$out" == *"orch board · changed files"* && "$out" == *"M4 Totals"* && "$out" == *"use-totals.ts"* && "$out" == *"orch board · diff"* && "$out" == *"EXIT 0" ]]'
+out=$(PATH="$ROOT/bin:$PATH" $INPTY 'f\rqqq' 1 10 sh "$ROOT/view/herdr-plugin/board.sh")
+check "…f and Enter arriving together (typed while the board was busy) still open the files, then the diff" '[[ "$out" == *"orch board · changed files"* && "$out" == *"orch board · diff"* && "$out" == *"EXIT 0" ]]'
+out=$(PATH="$ROOT/bin:$PATH" $INPTY 'f\rqqq' 0 10 sh "$ROOT/view/herdr-plugin/board.sh")
+check "…keys typed before the board has started (a slow start on a busy machine) are kept, not thrown away" '[[ "$out" == *"orch board · changed files"* && "$out" == *"orch board · diff"* && "$out" == *"EXIT 0" ]]'
 out=$(PATH="$ROOT/bin:$PATH" $INPTY '\x1b[B|\r|\x1b[C|q|q' 1 6 sh "$ROOT/view/herdr-plugin/board.sh")
 check "…↓ picks a milestone and Enter opens its files; → moves to the next milestone" '[[ "$out" == *"M1 Model"*"a.txt"* && "$out" == *"M2 Endpoint"* && "$out" == *"EXIT 0" ]]'
+out=$(PATH="$ROOT/bin:$PATH" $INPTY '\x1b[B\r\x1b[Cqq' 1 10 sh "$ROOT/view/herdr-plugin/board.sh")
+check "…the same keys arriving all at once (typed while the board was busy) still count one by one" '[[ "$out" == *"M1 Model"*"a.txt"* && "$out" == *"M2 Endpoint"* && "$out" == *"EXIT 0" ]]'
 after=$(GIT_OPTIONAL_LOCKS=0 git -C "$WT" status --porcelain; md5sum < "$(git -C "$WT" rev-parse --git-dir)/index"; find .git/objects -type f | wc -l; ls -l --time-style=full-iso "$(git -C "$WT" rev-parse --git-dir)/index")
 check "…looking never changes the coder's folder: same files, same git index, no new git objects" '[ "$before" = "$after" ]'
 # saved work between steps (waiting for review): the hidden ref, then the coder's folder is not read any more
