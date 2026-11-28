@@ -20,7 +20,8 @@ Run `orch` with no arguments for the full help.
 | `orch resume` | After a restart (computer off, herdr closed): leaves the downtime out of every time budget, names the agents' panes again, saves unsaved work, sends the tasks in progress again and starts the event manager |
 | `orch autopilot` | The event manager: runs the plan as a script and wakes the lead; exits 0 when done, 3 when it needs you |
 | `orch approve <Mn>` | Let a milestone held for risky changes land |
-| `orch report [--json]` | Estimated vs actual time per milestone and for the feature (and, when it took longer, where the time went and who it waited on), rounds, first-pass rate and wasted work, and how each model did |
+| `orch report [--json] [--no-tokens]` | Estimated vs actual time per milestone and for the feature (and, when it took longer, where the time went and who it waited on), tokens per milestone, rounds, first-pass rate and wasted work, and how each model did |
+| `orch tokens [--json]` | Tokens per milestone (coder, review, fix rounds), the lead and the total, read from each agent's own log. "not available" with the reason when a log has none. See [Tokens per milestone](/docs/planning/#tokens-per-milestone) |
 | `orch finish [--no-push] [--recheck]` | Final check, clean up, push the feature branch, open a PR. The check is reused when it already passed on exactly these files; `--recheck` runs it anyway. Ends with the manual tests as a numbered list, and tells the lead, which posts them in its chat |
 | `orch set <Mn> <status> [reason]` | Manual override; accepts `pending`, `paused`, `failed` and `skipped`. A coder still working on a paused or failed milestone gets its interrupt key (Esc) and a STOP note, and shows as `stopping` until herdr sees it idle |
 | `orch free <worker>` | You looked at its pane and the coder that was told to stop has stopped: it takes work again at once |

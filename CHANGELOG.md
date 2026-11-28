@@ -2,6 +2,34 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.34.0] - 2026-11-28
+
+The summary now shows how many tokens each milestone used, next to the estimate vs actual time. The board and `orch view` show the same numbers, and `orch tokens` prints the table at any time.
+
+Example: at the end of a run the summary has
+
+```
+| M1 Goals screen   | agy-1   | 182k (in 150k, of which 120k cached; out 32k) | 41k (codex-r) | 223k |
+| M2 Emergency card | codex-2 | 64k (in 58k, of which 40k cached; out 6k)     | 22k (codex-r) | 86k  |
+| Lead (whole run)  |         | 120k                                           |               | 120k |
+| Total             |         |                                                |               | 431k |
+```
+
+"In" is what the agent read (its task, files and own chat), "cached" is the part that was its own chat read again (much cheaper), "out" is what it wrote.
+
+### Added
+- **Tokens per milestone** in `summary.md` ("Tokens: per milestone"), `orch report` (`--no-tokens` skips it, `--json` adds `tokens`) and the new `orch tokens [--json]`: coder jobs (fix rounds shown too), review rounds, the lead for the whole run, "Between jobs" (an agent's `/compact` or you typing in its pane) and the total.
+- **Read from each agent's own session log, read only.** Claude Code (`~/.claude/projects`, sub-agent logs included, a reply written twice counted once), Codex (`~/.codex/sessions` rollouts: the job's share of the running total), Pi (`~/.pi/agent/sessions`) and Antigravity (`~/.gemini/antigravity-cli/brain/.../transcript_full.jsonl`). Each tool's own setting is followed (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_SESSION_DIR`); compressed Codex logs (`.jsonl.zst`) are read with `zstd` when it is installed. The formats were checked on a real machine (codex-cli 0.167, Claude Code 2.1.332, pi 1.6.1, agy 1.5.19).
+- **Exact split, also for one coder doing several milestones in one chat.** orch finds a job's chat by the exact prompt it typed (unique per job, so coders sharing one folder are told apart) and counts only the replies between that job's start and the agent's next job.
+- **Saved when each job ends.** The event manager reads the tokens about 20 seconds after a job ends and saves them in `state.json`, so they stay after the tool deletes its old logs. A log not found within 10 minutes is marked "not available".
+- **Board and browser view.** Each milestone line shows its tokens (`42k tok`), the board's header the run's total and the lead; in `orch view` each milestone card and its details show them, and the "Time and tokens" card lists the lead and the total.
+
+### Changed
+- **Never a guess.** A job whose log has no token counts (for example agy versions before about October 2026) shows "not available" with the reason, and the total gets a `+`.
+- The coder's result file no longer has a `usage` field: coders can't see their own token counts, and orch now reads them itself. The old money cost line is gone (Codex at work is company-paid, and prices change).
+
+### After updating
+Nothing to do. Runs started before 6.34.0 show `-` for jobs that ended before the update.
 ## [6.33.0] - 2026-11-28
 
 Project setup before the first plan (`orch-onboard`). orch checks what a project has for its agents: the stack, the commands, the rule files and the skills each agent can see. If something is missing, the lead offers it in one list and writes only what you tick.

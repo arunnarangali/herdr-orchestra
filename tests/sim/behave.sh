@@ -35,6 +35,22 @@ result=$(grep -oE '\.orch-task/M[0-9]+/result-[0-9]+\.json' <<<"$prompt" | head 
 done_=$(grep -oE '\.orch-task/M[0-9]+/done-[0-9]+' <<<"$prompt" | head -1)
 tid=$(grep -oE 'M[0-9]+' <<<"$file" | head -1); base=$(basename "$file")
 sleep 1
+# its own session log, the way Claude Code writes one: orch's prompt, then a reply with token counts (written twice,
+# as Claude Code does) -- orch reads the tokens from here (ORCH_TOKEN_HOME keeps the developer's real logs out)
+if [ -n "${ORCH_TOKEN_HOME:-}" ] && [ -n "$file" ]; then
+  python3 - "$ORCH_TOKEN_HOME/claude/projects/sim" "$agent" "$prompt" <<'PY'
+import datetime, json, os, sys, time
+d, agent, prompt = sys.argv[1:4]
+os.makedirs(d, exist_ok=True)
+ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+m = {"id": f"msg_{time.time_ns()}", "role": "assistant",
+     "usage": {"input_tokens": 100, "cache_read_input_tokens": 2000, "cache_creation_input_tokens": 0, "output_tokens": 300}}
+with open(os.path.join(d, agent + ".jsonl"), "a") as f:
+    f.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": prompt}}) + "\n")
+    for _ in range(2):
+        f.write(json.dumps({"type": "assistant", "requestId": "req1", "timestamp": ts, "message": m}) + "\n")
+PY
+fi
 # finish "<report text>" [result json]: the report, the result file (derived from the report unless given), the done file
 finish(){
   [ -n "$report" ] && printf '%s\n' "$1" > "$report"
@@ -46,8 +62,7 @@ text, out = sys.argv[1], sys.argv[2]
 q = [l.split(":", 1)[1].strip() for l in text.splitlines() if l.upper().startswith("QUESTION:")]
 c = [l.split(":", 1)[1].strip() for l in text.splitlines() if l.upper().startswith("COMMIT:")]
 json.dump({"status": "question" if q else "done", "commit": c[-1] if c else "", "files_changed": [],
-           "check": {"ran": True, "passed": True}, "criteria": [], "questions": q,
-           "usage": {"input_tokens": 1000, "output_tokens": 200}}, open(out, "w"))
+           "check": {"ran": True, "passed": True}, "criteria": [], "questions": q}, open(out, "w"))
 PY
     fi
   fi

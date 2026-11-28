@@ -95,6 +95,24 @@ Why M1 took 1h00m longer than its 40m estimate:
 
 Every reason comes from something orch measured: a coder's fix rounds (failed checks, unmet acceptance criteria, reviewer blockers, merge conflicts), a second review, waiting for the reviewer or a free coder, a question or a held change waiting for you, a permission prompt in an agent's pane, a usage limit, an agent that disappeared, an escalation to a stronger model, and time when no milestone was running. Nothing is guessed: time orch can't place shows as orch's own steps (setup, prompts, merge). When the planned work alone took longer than the estimate, it says so: the estimate was too low for that work.
 
+## Tokens per milestone
+
+Next to the time, the summary shows how many tokens each milestone used: the coder's jobs (fix rounds included), the reviewer's rounds, the lead for the whole run, and the total. The board (`prefix+a`) and `orch view` show the same numbers on every milestone, and `orch tokens` prints the table at any time.
+
+```
+| Milestone          | Built by | Coder tokens                                  | Review tokens        | Total |
+| M1 Goals screen    | agy-1    | 182k (in 150k, of which 120k cached; out 32k) | 41k (...) (codex-r)  | 223k  |
+| M2 Emergency card  | codex-2  | 64k (in 58k, of which 40k cached; out 6k)     | 22k (...) (codex-r)  | 86k   |
+| M3 Settings page   | agy-2    | not available (this agy version saves no token counts (update agy)) | 18k | 18k+ |
+| Lead (whole run)   |          | 120k (...)                                    |                      | 120k  |
+| Total              |          |                                               |                      | 456k+ |
+```
+
+- **In** is everything the agent read: the task, the files it opened and its own chat so far. **Cached** is the part of "in" that was its own chat read again on the next turn. It is much cheaper, so it is shown on its own. **Out** is everything it wrote: code, messages, commands and its thinking.
+- The numbers come from each agent's own session log, read only: Claude Code (`~/.claude/projects`), Codex (`~/.codex/sessions`), Pi (`~/.pi/agent/sessions`) and Antigravity (`~/.gemini/antigravity-cli/brain`, agy versions that save token counts). orch finds a job's chat by the exact prompt it typed, so coders sharing one folder are told apart, and it counts only the replies between the job's start and end. When one coder builds two milestones in the same chat, each gets only its own replies.
+- orch reads the tokens when each job ends and saves them in `state.json`, so they stay even after the tool deletes its old logs.
+- Nothing is guessed. A job whose log has no token counts shows "not available" with the reason, and the total gets a `+` (the real number is higher). Tokens an agent used between jobs (its `/compact`, or you typing in its pane) show as "Between jobs", so the total adds up.
+
 ## What `orch sync` checks
 
 It warns about a milestone without `Why separate` (in a plan with more than one) or without `Estimate`, dependencies without a reason, hotspot files in parallel milestones, "how" written into a milestone, independent milestones left in shared mode, plans that would leave coders idle, a tier no coder reaches, a reviewer weaker than the work, a model that is not in the catalog, a word your glossary says to avoid, a new glossary word or decision record that no milestone writes down, and a `Door: one-way` milestone without a reason. It rejects a lead that is also a worker or the reviewer, and any model the policy does not allow.
