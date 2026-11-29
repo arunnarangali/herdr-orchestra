@@ -151,7 +151,7 @@ Only you can agree to leave something out. Writing it in the plan as a note is n
 
 ### A milestone says `held`. What do I do?
 
-orch holds a milestone when the plan says it is hard to undo (`Door: one-way`), or when its change looks risky: it deletes files, touches a migration, CI or secrets, changes packages, or is very large. You get a desktop notification. Look at the reasons in `orch status`: they include how much it could break and, for a hard-to-undo milestone, the coder's proof. Then:
+orch holds a milestone when the plan says it is hard to undo (`Door: one-way`), or when its change looks risky: it deletes files, touches a migration, CI or secrets, changes packages, or is very large. You get a desktop notification. Look at the reasons in `orch status`: they include how much it could break and, for a hard-to-undo milestone, the coder's proof. For a migration file, CI config, a package change or a very large diff, the lead reads the change and approves it itself when it is safe (`orch approve M3 --lead "<why>"`); you see its reason in the summary and the PR. A hard-to-undo milestone, deleted files and secrets files always wait for you. Reply "approve M3" in the lead's chat, or:
 
 ```bash
 orch approve M3          # let it land

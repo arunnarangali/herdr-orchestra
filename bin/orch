@@ -10,7 +10,7 @@ Plan:    <main-repo>/.orchestrate/plan.md   (human-editable, see orch-plan skill
 
 Task status flow (every change goes through move(), which checks TRANSITIONS)
   pending -> coding -> verifying -> [awaiting-review -> reviewing -> reviewed] -> committed -> merged
-  side states: needs-answer, paused, failed, conflict, needs-fix, held (waiting for `orch approve`), skipped
+  side states: needs-answer, paused, failed, conflict, needs-fix, held (waiting for `orch approve`, from the developer or, for some reasons, the lead), skipped
 Also: .orchestrate/events.jsonl (one line per transition), driver.lock (held by autopilot while it drives).
 """
 import atexit, contextlib, fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, time
@@ -72,6 +72,17 @@ RISK_RULES = [
     (re.compile(r"(^|/)\.env(\.(?!example$|sample$|template$)[^/]+)?$|(^|/)[^/]*\.(pem|key|p12)$", re.I),
      "secrets or environment file"),
 ]
+# who may let a held milestone land. These reasons need the developer: the change can't simply be reverted, or it
+# removes files or touches secrets. Any other reason (a migration file, CI config, a dependency change, a large diff)
+# the lead may approve itself after it read the change, with its reason: `orch approve Mn --lead "<why it is safe>"`
+DEVELOPER_ONLY = ("hard to undo", "deletes ", "secrets or environment file")
+
+
+def hold_by(risks):
+    """'developer' when any reason to hold needs the developer's OK, else 'lead'."""
+    return "developer" if any(r.startswith(DEVELOPER_ONLY) for r in risks) else "lead"
+
+
 # quick runs (`Mode: quick`): small, clear changes only. Files that always need the full process...
 QUICK_NEVER = RISK_RULES + [(LOCKFILE_RE, "dependency file")]
 # ...and names that usually mean auth or payment code: the lead should be sure before calling it quick
@@ -2911,6 +2922,25 @@ def risk_section(st):
             "|---|---|---|---|\n" + "\n".join("| " + " | ".join(esc(c) for c in r) + " |" for r in rows) + "\n\n")
 
 
+def lead_approvals(st):
+    """[(Mn and title, the reasons it was held, the lead's reason)] for each milestone the lead let land itself."""
+    return [(f"{tid} {st['tasks'][tid]['title']}", "; ".join((st["tasks"][tid].get("risks") or [])[:5]) or "-",
+             st["tasks"][tid]["approved_by"].get("reason") or "-")
+            for tid in st["order"] if (st["tasks"][tid].get("approved_by") or {}).get("who") == "lead"]
+
+
+def lead_approval_section(st):
+    """The summary's (and so the PR's) list of risky changes the lead approved without asking the developer."""
+    rows = lead_approvals(st)
+    if not rows:
+        return ""
+    esc = lambda x: str(x).replace("|", "\\|").replace("\n", " ")
+    return ("## Risky changes the lead approved\nThese were held for a risky change that does not need you (a migration "
+            "file, CI config, a dependency change, a large diff). The lead read each one and let it land, with its "
+            "reason. Look at them before you merge.\n\n| Milestone | Held for | Lead's reason |\n|---|---|---|\n"
+            + "\n".join("| " + " | ".join(esc(c) for c in r) + " |" for r in rows) + "\n\n")
+
+
 def review_findings(tid, k):
     """(blockers, suggestions, known) for review round k: review-k.json, else the BLOCKER:/SUGGESTION: lines of
     review-k.md. known=False when neither is usable."""
@@ -4198,13 +4228,16 @@ def _hold(st, tid, risks):
     """Stop a milestone before it lands until the developer runs `orch approve Mn` (exit 7)."""
     t = st["tasks"][tid]
     t["risks"] = risks
+    t["hold_by"] = by = hold_by(risks)
     if st["isolation"] == "worktree" and holds(st, tid):      # its work is saved in the hidden ref: free the coder
         st["workers"][t["worker"]]["task"] = None
         t["last_worker"], t["worker"] = t["worker"], None
     b = t.get("blast") or {}
     proof = ((t.get("proof") or ("the coder's PROOF: line, in the lead's chat" if run_mode(st) == "subagent"
                                  else "none given by the coder")) if t.get("door") == "one-way" else None)
-    move(st, tid, "held", "waiting for `orch approve " + tid + "`: " + "; ".join(risks[:3])
+    who = (f"only the developer may approve (`orch approve {tid}`)" if by == "developer" else
+           f"the lead may approve after reading the change (`orch approve {tid} --lead \"<why it is safe>\"`)")
+    move(st, tid, "held", f"waiting for an OK, {who}: " + "; ".join(risks[:3])
          + (f" (+{len(risks) - 3} more)" if len(risks) > 3 else "")
          + (f" · could break: {b['level']}" if b else "") + (f" · proof: {proof[:200]}" if proof else ""))
     save(st)
@@ -4213,6 +4246,10 @@ def _hold(st, tid, risks):
         print(f"Could break: {b['level']} ({'; '.join(b['why'])})")
     if proof:
         print(f"Proof from the coder: {proof}")
+    print("Who approves: " + (f"only the developer: they run `orch approve {tid}`, or tell the lead \"approve {tid}\" "
+                              f"in its chat" if by == "developer" else
+                              f"the lead may, after reading the change: `orch approve {tid} --lead \"<why it is safe>\"`"
+                              f" (or the developer: `orch approve {tid}`)"))
     print(f"Look at it, then run `orch approve {tid}` (or `orch set {tid} paused` to stop it)")
     sys.exit(7)
 
@@ -4270,17 +4307,36 @@ def recover_merge(st):
 
 
 def cmd_approve(args):
-    """orch approve Mn -> let a held milestone land (risky changes were looked at by the developer)."""
-    need(args, 1, "approve <Mn>")
+    """orch approve Mn -> let a held milestone land (the developer looked at its risky changes).
+    orch approve Mn --lead "<why it is safe>" -> the lead approves it, only when nothing in it needs the developer."""
+    lead_why = None
+    if "--lead" in args:
+        i = args.index("--lead")
+        lead_why = " ".join(args[i + 1:]).strip()
+        args = args[:i]
+        if not lead_why:
+            die('approve <Mn> --lead "<why it is safe>": say what you read in the change and why it is safe')
+    need(args, 1, "approve <Mn> [--lead \"<why it is safe>\"]")
     tid = args[0]
     st = load()
     t = task(st, tid)
     if t["status"] != "held":
         die(f"{tid} is {t['status']}, not held")
+    by = t.get("hold_by") or hold_by(t.get("risks") or [])
+    if lead_why is not None and by == "developer":
+        need_dev = [r for r in t.get("risks") or [] if r.startswith(DEVELOPER_ONLY)]
+        die(f"{tid} needs the developer's OK, not the lead's: " + "; ".join(need_dev[:5])
+            + f". Ask them; when they tell you \"approve {tid}\", run `orch approve {tid}` for them.")
     t["approved"] = True
-    move(st, tid, "committed", "approved by the developer")
+    t["approved_by"] = ({"who": "lead", "reason": lead_why[:300], "ts": now()} if lead_why is not None
+                        else {"who": "developer", "ts": now()})
+    move(st, tid, "committed", f"approved by the lead: {lead_why[:200]}" if lead_why is not None
+         else "approved by the developer")
+    if lead_why is not None:
+        story_note(st, f"{tid} ({t['title']}): the lead approved its risky change: {lead_why[:200]}")
     save(st)
-    print(f"APPROVED {tid}: it lands on the next autopilot step (or `orch merge {tid}`)")
+    print(f"APPROVED {tid}" + (" by the lead" if lead_why is not None else "")
+          + f": it lands on the next autopilot step (or `orch merge {tid}`)")
 
 
 def _park(st, tid, status, reason, force=False):
@@ -6069,7 +6125,11 @@ EVENT_HELP = {
     "failed": "still failing after its rounds. Read the last report and check or review output, add the missing "
               "FACT or constraint to the plan (never a how-to), then `orch dispatch {t}` (add `--tier high` or "
               "`--to <worker>` to give it a stronger model). If a criterion can't be met (a missing outside API) and the developer approves leaving it out: `orch defer {t} AC<n> \"<their reason>\"`, then `orch dispatch {t}`.",
-    "held": "risky changes wait for the developer: show them the reasons; they run `orch approve {t}`. Never approve it yourself.",
+    "held": "a risky change waits for an OK. The event says who may give it. `the lead may approve`: read the change "
+            "(`orch changes {t}`, and the reasons in `orch status`); if it is safe, `orch approve {t} --lead \"<what you "
+            "read and why it is safe>\"`; if you are not sure, ask the developer instead. `only the developer may "
+            "approve` (hard to undo, deletes files, secrets): show them the reasons and ask; run `orch approve {t}` "
+            "only after they tell you to in your chat (\"approve {t}\"), never on your own.",
     "needs-answer": "open questions in plan.md: ask the developer, write the answers under \"Notes from user\", set "
                     "\"Open questions:\" to `- none`, `orch sync`, then `orch dispatch {t}`.",
     "merged": "landed on the feature branch. Nothing to do unless it unlocked work listed under READY.",
@@ -6120,6 +6180,8 @@ def say_line(st, e):
     if k == "failed":
         return f"{name} failed: {text}."
     if k == "held":
+        if t.get("hold_by") == "lead":
+            return f"{name} is finished but has a risky change, so the lead reads it before it lands: {text}."
         return f"{name} is finished but waits for your OK, because it has a risky change: {text}."
     if k == "needs-answer":
         return f"{name} can't start yet: the plan has open questions only you can answer."
@@ -7021,9 +7083,16 @@ def _autopilot(args):
 
     def held(tid, out):
         extra = [l.strip() for l in out.splitlines() if l.startswith(("Could break:", "Proof from the coder:"))]
+        s_ = load()
+        if s_["tasks"][tid].get("hold_by") == "developer":
+            who = f"Only you can approve it: look at it, then run `orch approve {tid}` (or tell the lead \"approve {tid}\")"
+        elif lead_on(s_):
+            who = (f"The lead may approve it after reading the change (`orch approve {tid} --lead \"<why>\"`), "
+                   f"or you can: `orch approve {tid}`")
+        else:
+            who = f"Look at it, then run `orch approve {tid}`"
         say(f"{tid} is HELD for your approval: {out.splitlines()[0].split('—', 1)[-1].strip()}. "
-            + "".join(f"{l}. " for l in extra) +
-            f"Look at it, then run `orch approve {tid}`; autopilot keeps going with the rest", True)
+            + "".join(f"{l}. " for l in extra) + who + "; autopilot keeps going with the rest", True)
 
     # ---- background jobs: a check or a merge runs beside the event loop, and its end is one more event (like a
     # browser's fetch: the work happens elsewhere, the callback is queued). Nothing waits for a check to finish.
@@ -7882,7 +7951,7 @@ def _autopilot(args):
                 f"\n\n## Commits\n```\n{log_}```\n\n## Files changed\n```\n{stat}```\n\n"
                 "## Changed outside Likely files\n" + ("\n".join(scope) or "none") + "\n\n"
                 "## Reviewer suggestions not applied\n" + ("\n".join(sugg) or "none") + "\n\n"
-                + review_axes_section(st) + risk_section(st)
+                + review_axes_section(st) + risk_section(st) + lead_approval_section(st)
                 + ("## Deferred: not done, follow-ups\nThe developer approved leaving these out of this run. They were "
                    "NOT built.\n" + "\n".join(deferred_lines(st)) + "\n\n" if deferred_lines(st) else "")
                 + ("## Models: planned and actual\n| Milestone | Planned tier | Ran on | Escalated | Why this tier |\n"
@@ -8117,6 +8186,8 @@ def _wait_part(st, status, why, agent):
     if status == "needs-answer":
         return "open questions waiting for the developer's answer", "developer"
     if status == "held":
+        if "the lead may approve" in (why or ""):
+            return "risky change waiting for the lead's look (`orch approve --lead`)", "lead / developer"
         return "risky change waiting for the developer's `orch approve`", "developer"
     if status == "failed":
         return "failed, waiting for the lead to dispatch it again", "lead / developer"
@@ -8366,6 +8437,8 @@ def cmd_report(args):
         for r in rows:
             print(f"  {r[0]} — undo: {r[1].replace('**', '')} — could break: {r[2]}"
                   + (f" — proof: {r[3]}" if r[3] != "-" else ""))
+    for r in lead_approvals(st):
+        print(f"approved by the lead: {r[0]} — held for: {r[1]} — reason: {r[2]}")
     if by_axis["spec"] or by_axis["rules"]:
         print(f"review findings: {len(by_axis['spec'])} spec (built what was asked?), {len(by_axis['rules'])} rules "
               f"(followed the repo's rules?)")
@@ -10443,6 +10516,8 @@ USAGE = """usage: orch <command> [args]
                            a coder still working on a paused/failed Mn gets the interrupt key (Esc) and a STOP note,
                            and stays busy ("stopping") until herdr shows it idle
   approve <Mn>             let a milestone held for risky changes land (works while autopilot runs)
+  approve <Mn> --lead "<why>"  the lead lets it land itself, with its reason (only when the hold does not need the
+                           developer: not for hard to undo, deleted files or secrets files)
   cleanup                  remove clean worker worktrees
   finish [--no-push] [--recheck]  final check (reused if it passed on these exact files), remove the <repo>-wt
                            coder folders, push, open a PR

@@ -13,7 +13,7 @@ Most things never reach you: the event manager retries, and the lead decides. A 
 | A criterion can't be met (for example, the outside API it needs does not exist yet) | The lead asks: build the rest and leave it for later, or wait. If you agree, it runs `orch answer Mn --defer AC2 "<your words>"`. The coder is not sent back to fix AC2 again, and the summary lists AC2 as not done, with a follow-up |
 | An open question in the plan | Answer it in the plan and set `Open questions:` to `- none` (or tell the lead) |
 | A permission prompt in an agent's pane | Answer it in that pane |
-| A milestone is `held` for a risky change | Look at the reasons in `orch status`, then `orch approve Mn` (or `orch set Mn paused`) |
+| A milestone is `held` for a risky change | Look at the reasons in `orch status`, then tell the lead "approve Mn" or run `orch approve Mn` (or `orch set Mn paused`). A hold the lead may approve itself (migration file, CI, dependency change, large diff) usually does not reach you |
 | A round limit was hit, even on a stronger model | The lead reads the report and tells you what keeps failing. Add a fact or constraint to the plan, or take it over |
 | The computer was restarted, herdr was closed, or the event manager died | `orch status` starts with `!! EVENT MANAGER NOT RUNNING`. Open herdr and run `orch resume` (see below) |
 | An agent is missing or a pane id is stale | `orch team up` opens every missing agent in its folder on its model; or start it yourself (`orch agents launch <kind> --model <id>`), or fix the pane id from `herdr pane list` |

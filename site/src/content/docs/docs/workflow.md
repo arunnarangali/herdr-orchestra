@@ -46,7 +46,7 @@ When every milestone has landed, the summary in `.orchestrate/summary.md` lists 
 | `needs-answer` | Has open questions; it and its dependents wait |
 | `coding` | A coder is working on it |
 | `awaiting-review`, `reviewing` | Checks passed; queued for or with the reviewer |
-| `held` | A risky change waits for your `orch approve` |
+| `held` | A risky change waits for an OK: the lead's for a migration file, CI, dependencies or a large diff; yours for hard to undo, deleted files or secrets |
 | `merged` | Landed as a commit on the feature branch |
 | `paused` | Waiting for an answer (a coder's question, an agent that stopped); the lead is woken |
 | `failed` | Gave up after its round limits and one round on a stronger model; the work is kept and the lead is woken |

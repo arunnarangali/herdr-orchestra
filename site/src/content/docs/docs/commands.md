@@ -20,6 +20,7 @@ Run `orch` with no arguments for the full help.
 | `orch resume` | After a restart (computer off, herdr closed): leaves the downtime out of every time budget, names the agents' panes again, saves unsaved work, sends the tasks in progress again and starts the event manager |
 | `orch autopilot` | The event manager: runs the plan as a script and wakes the lead; exits 0 when done, 3 when it needs you |
 | `orch approve <Mn>` | Let a milestone held for risky changes land |
+| `orch approve <Mn> --lead "<why>"` | The lead lets it land itself, with its reason (not for hard to undo, deleted files or secrets files) |
 | `orch report [--json] [--no-tokens]` | Estimated vs actual time per milestone and for the feature (and, when it took longer, where the time went and who it waited on), tokens per milestone, rounds, first-pass rate and wasted work, and how each model did |
 | `orch tokens [--json]` | Tokens per milestone (coder, review, fix rounds), the lead and the total, read from each agent's own log. "not available" with the reason when a log has none. See [Tokens per milestone](/docs/planning/#tokens-per-milestone) |
 | `orch finish [--no-push] [--recheck]` | Final check, clean up, push the feature branch, open a PR. The check is reused when it already passed on exactly these files; `--recheck` runs it anyway. Ends with the manual tests as a numbered list, and tells the lead, which posts them in its chat |
