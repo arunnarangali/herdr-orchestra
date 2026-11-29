@@ -14,6 +14,10 @@ if [[ $prompt == orch:* ]]; then                        # the lead being woken b
     # shellcheck disable=SC2046  # no --defer at all when there is no lead-defer file
     [ -f "$FH/lead-answer" ] && ORCH_NO_AUTOSTART=1 "$ORCH_BIN" answer "$tid" $([ -f "$FH/lead-defer" ] && echo --defer "$(cat "$FH/lead-defer")") "$(cat "$FH/lead-answer")" >> "$FH/lead-events.log" 2>&1
   done
+  # a held milestone the lead may approve: it read the change and approves it with its reason (lead-approve file)
+  for tid in $(grep -E '^#[0-9]+ HELD M[0-9]+ .*the lead may approve' <<<"$out" | grep -oE 'HELD M[0-9]+' | grep -oE 'M[0-9]+'); do
+    [ -f "$FH/lead-approve" ] && ORCH_NO_AUTOSTART=1 "$ORCH_BIN" approve "$tid" --lead "$(cat "$FH/lead-approve")" >> "$FH/lead-events.log" 2>&1
+  done
   ready=$(grep -oE 'orch dispatch M[0-9]+$' <<<"$out" | grep -oE 'M[0-9]+' | sort -u | tr '\n' ' ')
   # shellcheck disable=SC2086
   [ -n "$ready" ] && ORCH_NO_AUTOSTART=1 "$ORCH_BIN" dispatch $ready >> "$FH/lead-events.log" 2>&1
@@ -122,6 +126,8 @@ COMMIT: build: add a dependency";;
   # leaves its Likely files (scope check), then undoes it on the scope fix
   M15:task.md) echo o > o.txt; echo stray > stray.txt; finish "built o";;
   M15:scope-fix-*) rm -f stray.txt; finish "removed the stray file";;
+  # adds a migration file: held, and the lead may approve it
+  M26:task.md) mkdir -p migrations; echo "ALTER TABLE users ADD COLUMN deleted_at timestamp NULL;" > migrations/0001_add_col.sql; finish "added the migration";;
   # deletes a tracked file: held for approval
   M16:task.md) git rm -q -f shared.txt; finish "removed shared.txt";;
   # says one acceptance criterion is not met, then meets it

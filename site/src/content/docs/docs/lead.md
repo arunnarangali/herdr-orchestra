@@ -26,7 +26,7 @@ The lead never watches or polls the agents. It works like a function on a call s
 | Milestones are **ready** | `orch dispatch <Mn>...` |
 | A coder asked a **question** | Answers it when the request, the plan or the code already settles it. Otherwise asks you, and passes your answer on |
 | A milestone **failed** after its rounds | Reads the report, adds the missing fact to the plan, dispatches it again (with a stronger model if the work was harder than planned) |
-| A milestone is **held** for a risky change | Shows you the reasons. Only you can run `orch approve Mn` |
+| A milestone is **held** for a risky change | For a migration file, CI config, a dependency change or a large diff: reads the change and, if it is safe, approves it itself with its reason (`orch approve Mn --lead "<why>"`). For a hard-to-undo milestone, deleted files or secrets files: shows you the reasons and waits; reply "approve Mn" and it runs `orch approve Mn` for you |
 | An agent **stopped**, timed out or is blocked | Tells you what to look at, then dispatches the milestone again |
 | **All done** | Finishes the summary: design notes, what it checked itself (by running commands and reading the code, with the evidence), and a manual checklist of only what a person must see or do. In a [quick run](/docs/quick-runs/): only what changed and the checklist |
 

@@ -57,7 +57,16 @@ Each milestone is squashed onto the feature branch, the check runs on that resul
 
 ## Held for approval
 
-A milestone that deletes files, touches migrations, CI configuration or secrets files, changes dependency files it did not list, or is very large is held before it lands. The lead shows you why. Look at it, then run `orch approve Mn`. The lead cannot approve it. `Risk hold: off` in the plan header turns this off.
+A milestone that deletes files, touches migrations, CI configuration or secrets files, changes dependency files it did not list, or is very large is held before it lands. There are two kinds of hold:
+
+| Held for | Who may approve |
+|---|---|
+| a migration file, CI configuration, a dependency change it did not list, a very large diff | the lead, after it read the change: `orch approve Mn --lead "<why it is safe>"`. Its reason is listed in the summary and the PR under "Risky changes the lead approved". If the lead is not sure, it asks you |
+| `Door: one-way` (hard to undo), deleted files, secrets files | only you. The lead shows you why; reply "approve Mn" in its chat and it runs `orch approve Mn` for you, or run it yourself. `orch approve Mn --lead` is refused |
+
+Example: M1 adds `migrations/0007_add_deleted_at.sql` with one new column. The lead reads it, runs `orch approve M1 --lead "only adds a nullable deleted_at column, no data changed"`, and M2 starts. M3 deletes `uploads/old/`: the lead asks you, you reply "approve M3", and it lands.
+
+Without a lead (`Lead mode: off`), every hold waits for your `orch approve Mn`. `Risk hold: off` in the plan header turns holds off.
 
 ## Running without a lead
 

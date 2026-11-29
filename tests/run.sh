@@ -2936,5 +2936,32 @@ out=$("$ORCH" fix M1 "and goodbye" 2>&1); code=$?
 check "orch fix with every agent found prints no LOST or WAITS line (exit 0)" '[ $code -eq 0 ] && ! grep -qE "^(LOST|WAITS)" <<<"$out"'
 cd "$WORK" || exit
 
+echo "68. two kinds of hold: the lead may approve a migration file with its reason; deleted files need the developer"
+newrepo ha
+{ printf '%b' "$P1"; printf '## [x] M26: Add column\nDepends on: none\nOpen questions:\n- none\n'; } > .orchestrate/plan.md
+timeout 60 "$ORCH" autopilot > "$WORK/ha.log" 2>&1; code=$?
+check "a new migration file is held, and orch says the lead may approve it" '[ $code -eq 3 ] && [ "$(status_of M26)" = held ] && grep -q "M26 is HELD for your approval: database migration: migrations/0001_add_col.sql" "$WORK/ha.log" && "$ORCH" status | qgrep -q "M26.*held.*the lead may approve after reading the change"'
+out=$("$ORCH" approve M26 --lead 2>&1); code=$?
+check "the lead must give its reason" '[ $code -ne 0 ] && grep -q "say what you read in the change and why it is safe" <<<"$out" && [ "$(status_of M26)" = held ]'
+out=$("$ORCH" approve M26 --lead "only adds a nullable deleted_at column, no data changed" 2>&1); code=$?
+check "orch approve --lead lets it land, and the reason is kept" '[ $code -eq 0 ] && grep -q "^APPROVED M26 by the lead" <<<"$out" && python3 -c "import json;a=json.load(open(\".orchestrate/state.json\"))[\"tasks\"][\"M26\"][\"approved_by\"];assert a[\"who\"]==\"lead\" and a[\"reason\"].startswith(\"only adds\"),a" && "$ORCH" story | qgrep -q "the lead approved its risky change: only adds a nullable"'
+timeout 60 "$ORCH" autopilot > "$WORK/ha2.log" 2>&1; code=$?
+check "it lands; the summary (and so the PR) lists what the lead approved" '[ $code -eq 0 ] && [ "$(status_of M26)" = merged ] && grep -q "^## Risky changes the lead approved" .orchestrate/summary.md && grep -q "^| M26 Add column | database migration: migrations/0001_add_col.sql | only adds a nullable deleted_at column, no data changed |$" .orchestrate/summary.md'
+check "orch report lists it too" '"$ORCH" report | qgrep -q "^approved by the lead: M26 Add column — held for: database migration: migrations/0001_add_col.sql — reason: only adds"'
+newrepo hd
+{ printf '%b' "$P1"; printf '## [x] M16: Remove a file\nDepends on: none\nOpen questions:\n- none\n'; } > .orchestrate/plan.md
+timeout 60 "$ORCH" autopilot > "$WORK/hd.log" 2>&1; code=$?
+check "a deleted file is held for the developer only" '[ $code -eq 3 ] && [ "$(status_of M16)" = held ] && grep -q "Only you can approve it: look at it, then run .orch approve M16. (or tell the lead \"approve M16\")" "$WORK/hd.log" && "$ORCH" status | qgrep -q "M16.*held.*only the developer may approve"'
+out=$("$ORCH" approve M16 --lead "looks fine" 2>&1); code=$?
+check "the lead's approve is refused for it, with what to do instead" '[ $code -ne 0 ] && grep -q "M16 needs the developer.s OK, not the lead.s: deletes shared.txt" <<<"$out" && grep -q "when they tell you \"approve M16\", run .orch approve M16. for them" <<<"$out" && [ "$(status_of M16)" = held ]'
+out=$("$ORCH" approve M16 2>&1); timeout 60 "$ORCH" autopilot > "$WORK/hd2.log" 2>&1; code=$?
+check "the developer's approve lets it land, recorded as the developer's, and the summary has no lead section" 'grep -q "^APPROVED M16:" <<<"$out" && [ $code -eq 0 ] && [ "$(status_of M16)" = merged ] && python3 -c "import json;assert json.load(open(\".orchestrate/state.json\"))[\"tasks\"][\"M16\"][\"approved_by\"][\"who\"]==\"developer\"" && ! grep -q "Risky changes the lead approved" .orchestrate/summary.md'
+newrepo hl; echo "$APP" > "$FH/lead.dir"; echo "only adds a nullable column" > "$FH/lead-approve"
+printf '# Plan: t\nBranch: feature/hl\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nLead: lead (claude: opus)\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M26: Add column\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+"$ORCH" sync >/dev/null && "$ORCH" dispatch M26 >/dev/null
+timeout 120 "$ORCH" autopilot > "$WORK/hl.log" 2>&1; code=$?
+check "with a lead, the run does not stop for you: the lead is told it may approve, approves, and it lands (ALL_DONE)" '[ $code -eq 0 ] && [ "$(status_of M26)" = merged ] && grep -q "HELD M26 .*the lead may approve" "$FH/lead-events.log" && grep -q "orch approve M26 --lead" "$FH/lead-events.log" && grep -q "the lead reads it before it lands" "$FH/lead-events.log" && grep -q "^APPROVED M26 by the lead" "$FH/lead-events.log"'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

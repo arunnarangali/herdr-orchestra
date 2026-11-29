@@ -2,6 +2,18 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.44.1] - 2026-11-29
+
+A held milestone no longer always stops the run for you. orch now has two kinds of hold. The lead may approve the everyday ones itself, after reading the change and giving a reason. The dangerous ones still wait for you, and you can say "approve Mn" in the lead's chat instead of going to a shell.
+
+Example: M1 adds `migrations/0007_add_deleted_at.sql` with one new column. Before, the run stopped and the lead told you to run `orch approve M1` in a terminal. Now the lead reads the change, runs `orch approve M1 --lead "only adds a nullable deleted_at column, no data changed"`, and M2 starts. M3 deletes `uploads/old/`: the lead shows you why, you reply "approve M3", and it runs `orch approve M3` for you.
+
+### Changed
+- **Two kinds of hold.** A migration file, CI configuration, a dependency change the plan did not list or a very large diff: `the lead may approve after reading the change`. A milestone the plan marks `Door: one-way` (hard to undo), deleted files or secrets files: `only the developer may approve`. `orch status`, the HELD event, `orch sub done` (`Who approves:`) and the event manager's message say which.
+- **`orch approve Mn --lead "<why it is safe>"`.** The lead's approval, with its reason. It is refused for a hold that needs the developer, and it is kept in the run diary (`orch story`), `orch report`, and a new summary (and PR) section "Risky changes the lead approved".
+- **The developer can approve in chat.** For a hold only the developer may approve, the lead asks; when you reply "approve Mn", it runs `orch approve Mn` for you. It never does that without your message. `orch approve Mn` from your own terminal works as before.
+- Without a lead (`Lead mode: off`) every hold waits for your `orch approve`, as before. `Risk hold: off` still turns holds off.
+
 ## [6.44.0] - 2026-11-29
 
 Enter on an agent in the board popup jumps to that agent and closes the popup.

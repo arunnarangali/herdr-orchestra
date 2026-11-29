@@ -50,7 +50,7 @@ With `quick:` the lead still checks the four points. If one fails, it tells you 
 ## What stays the same
 
 - **Checks.** Nothing lands on the branch unless the check command passes.
-- **Risk hold.** If the coder's change turns out to delete files, touch a migration, CI or secrets, change dependencies or grow very large, it waits for your `orch approve`, as in any run.
+- **Risk hold.** If the coder's change turns out to delete files, touch a migration, CI or secrets, change dependencies or grow very large, it is held, as in any run: the lead may approve a migration file, CI, a dependency change or a large diff itself; deleted files and secrets wait for you.
 - **Scope.** Files changed outside the plan's `Likely files` are listed in the summary.
 - **Questions.** A coder's question still pauses the work and reaches you through the lead.
 - **Git.** One `feature/` or `fix/` branch, and `orch finish` opens the PR.
