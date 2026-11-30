@@ -36,7 +36,9 @@ Run `orch` with no arguments for the full help.
 | `orch version` | The installed version |
 | `orch update [--check] [--version vX.Y.Z]` | Install the latest release (or that one) and show what is new; `--check` only looks |
 | `orch config [auto-update on\|off]` | This machine's settings: update by itself when a new plan starts, or only be told |
-| `orch config compact on\|off` | Coders and the reviewer get `/compact` between milestones (on by default for Claude Code, Codex and AGY 1.2.15+; never the lead). See [Compact between milestones](/docs/agents/#compact-between-milestones) |
+| `orch config compact on\|off` | Coders and the reviewer get `/compact` between milestones (on by default for Claude Code, Codex and AGY 1.2.15+). See [Compact between milestones](/docs/agents/#compact-between-milestones) |
+| `orch config lead-compact on\|off` | The lead gets `/compact` once per run, when it is idle after go, so the planning does not ride along on every later call (on by default) |
+| `orch config news-wake on\|off` | `MERGED`, `AUTO-DISPATCHED` and `ESCALATED` wake the lead at once (off by default: they come with its next wake-up) |
 
 ## The lead, during a run
 
@@ -68,7 +70,7 @@ Run `orch` with no arguments for the full help.
 | `orch lead plan` | Print the start of the plan playbook: research and the quick-or-full decision (any agent can lead: ``Run `orch lead plan` and follow it``) |
 | `orch lead plan quick` | The rules a quick plan uses (tiers, estimate, check command, criteria, Likely files) |
 | `orch lead plan full` | Steps 3 to 10 of the full planning process |
-| `orch lead run` | Print the run playbook |
+| `orch lead run` | Print the run playbook: at go, the start and the hard rules; during a run, the rules, what to do when the developer writes, and the steps for the events open now |
 | `orch lead run --section <EVENT\|ALL_DONE\|rules>` | One part of the run playbook; `orch events` prints these for the lead |
 | `orch lead check` | Preflight: is this agent in a Herdr pane, can it reach Herdr? |
 | `orch lead whoami` | The lead's own pane; names it `lead` (or prints the rename command when it can't tell which pane is yours) |

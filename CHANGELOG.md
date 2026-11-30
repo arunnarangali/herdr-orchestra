@@ -2,6 +2,22 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.47.0] - 2026-11-30
+
+The lead reads far less. Most of the playbook text a lead read was text it did not need at that moment: on "go" it got the whole run playbook (22,774 characters), including the event table and the summary steps that `orch events` prints again exactly when they are needed, and it got all of it again on every message the developer sent during a run. Every wake-up repeated the full hard rules. "M1 landed" woke the lead just to write one line. And the whole planning (the plan playbook, every file read while researching) stayed in the lead's chat for the rest of the run, sent again on every call.
+
+Example: a 2-milestone run with a question. Before: go = 22,774 characters, each developer message = 22,774 more, 4 wake-ups with ~2,900 characters of rules each, one of them only to say "M5 landed, M4 started". Now: go = 8,654 characters, a developer message mid-run = the rules, the developer's part and the steps for the open events only, later wake-ups print the short rules, the news comes with the next real wake-up, and the lead's chat is compacted once after go. Sizes measured on the playbooks; the token saving of a whole run is still to be measured on a real run (the summary's token rows, 6.34.0).
+
+### Changed
+- **`orch lead run` prints what this moment needs.** At go: the intro, how a run works, the hard rules, the context budget, step 1 and a pointer to the rest (8,654 characters instead of 22,774). During a run (something was dispatched): `RUN IN PROGRESS`, the hard rules, the context budget, the new section 2b (what to do when the developer writes during a run: bench a coder, swap a coder, pick a model, move a milestone, red baseline), the event table rows for the events open now, and ALL_DONE when every milestone has landed. Subagent mode is unchanged. `orch lead run --section short|developer` print the new parts.
+- **Later wake-ups print the hard rules in short.** The first wake-up after the lead was given the rules (by `orch lead run`, or after its compact) prints them in full; later ones print "Rules in short" (2,224 characters instead of 2,915). Rule 4 (permission prompts and approvals) and rule 8 (never push to main) are word for word in both.
+- **News does not wake the lead on its own.** `MERGED`, `AUTO-DISPATCHED` and `ESCALATED` leave the lead nothing to decide: they wait in its queue and come with the next wake-up that needs it (a question, a failure, a held or ready milestone, at the latest ALL_DONE), and the lead gives their SAY lines then. The board, `orch view` and `orch story` show them at once. `orch config news-wake on` (or `ORCH_NEWS_WAKE=1`) wakes the lead for them again.
+- **The lead's chat is compacted once, after go.** When the lead has dispatched and has been idle for 15 seconds (`ORCH_LEAD_COMPACT_IDLE_S`), the event manager types its tool's compact command (`/compact` for Claude Code, Codex, AGY 1.2.15+) into the lead's pane. Wake-ups wait until herdr shows it idle again, and the next one prints the full hard rules. A tool with no compact command is skipped, and `orch story` says why. `orch config lead-compact off` (or `ORCH_LEAD_COMPACT=0`) turns it off. Coders and the reviewer are compacted between milestones as before.
+- **A full plan no longer reads the quick run's own steps.** The quick run's step-by-step and its plan format moved from `orch lead plan` to the start of `orch lead plan quick`, which only a quick run reads (`orch lead plan`: 15,878 characters instead of 19,384).
+- **Shorter skill descriptions.** The orch-plan, orch-run and orch-onboard descriptions, which every agent's tool keeps in its system prompt on every call, are about half as long (1,800 to 900 characters for all four), with every trigger phrase kept ("orch-run", "go", "start the run", "continue the plan", answers during a run, `orch events`, "orch-plan", `quick:`/`full:`, "orch-onboard").
+
+### Fixed
+- `orch lead run --section AUTO-DISPATCHED` (and a wake-up with only that event) found no row, because the row starts with `ESCALATED`. A row that names several events is found for each of them.
 ## [6.46.0] - 2026-11-30
 
 The team's panes are readable. `orch team up` used to put every new pane in the lead's tab: the first one to the right of the lead, each next one split down from the one before. With two coders and a reviewer the lead got half the screen and the agents got thin strips, so text was cut off.

@@ -45,6 +45,7 @@ HALT_REPEAT_S = float(os.environ.get("ORCH_HALT_REPEAT_S", "90"))  # still worki
 # growing from milestone to milestone. It counts as busy until herdr shows it idle for COMPACT_SETTLE_S
 COMPACT_SETTLE_S = float(os.environ.get("ORCH_COMPACT_SETTLE_S", "10"))
 COMPACT_MAX_S = float(os.environ.get("ORCH_COMPACT_MAX_S", "300"))   # still working after this: stop waiting for it
+LEAD_COMPACT_IDLE_S = float(os.environ.get("ORCH_LEAD_COMPACT_IDLE_S", "15"))   # the lead idle this long after go: /compact it
 TEAM_CONFIRM_S = float(os.environ.get("ORCH_TEAM_CONFIRM_S", "5"))   # `team up` looks again after this: still running?
 LOG_MAX_B = int(float(os.environ.get("ORCH_LOG_MAX_MB", "2")) * 1024 * 1024)   # autopilot.log; one old copy is kept
 CRASH_KEEP = int(os.environ.get("ORCH_CRASH_KEEP", "20"))         # saved agent screens in .orchestrate/crash/
@@ -1868,6 +1869,8 @@ def cmd_sync(args):
         "lead_wake": old.get("lead_wake"),
         "lead_ready_told": old.get("lead_ready_told"),
         "compact_told": old.get("compact_told") or [],
+        "lead_compact": old.get("lead_compact") if old.get("branch") == branch else None,
+        "lead_rules": old.get("lead_rules") if old.get("branch") == branch else None,
         "tree_task": old.get("tree_task"),
         "workers": {},
         "order": ids,
@@ -2182,7 +2185,7 @@ def stopping_line(st, name, w):
 # so the chat itself only holds what the agent did on its LAST milestone. Before the agent starts a different
 # milestone (and as soon as the milestone it worked on has landed) orch types its tool's compact command
 # (`/compact` in Claude Code, Codex and AGY): the tool replaces the long chat with a short summary. Only when herdr
-# shows the agent idle, never while it works, and never the lead. A fix or review round of the SAME milestone keeps
+# shows the agent idle, never while it works (the lead only once, after go: see below). A fix or review round of the SAME milestone keeps
 # the chat. `orch config compact off` (or ORCH_COMPACT=0) turns it off; `compact = ""` in agents.toml turns it off
 # for one tool.
 
@@ -2241,7 +2244,8 @@ def compact_unsupported(st, name, kind):
 
 
 def compact_agents(st):
-    """(name, info dict, holds a job) for every coder and the reviewer. The lead is never compacted."""
+    """(name, info dict, holds a job) for every coder and the reviewer. The lead is compacted only once, after go
+    (tend_lead_compact)."""
     out = [(n, w, bool(w.get("task"))) for n, w in st.get("workers", {}).items()]
     if st.get("reviewer") and st.get("reviewer_info") is not None:
         out.append((st["reviewer"], st["reviewer_info"], bool(st.get("reviewer_busy"))))
@@ -2309,6 +2313,45 @@ def end_compact(st, name, w, note=True):
         story_note(st, f"{name}'s chat after {h.get('after') or 'its last milestone'} is now a short summary "
                        f"({h.get('cmd') or '/compact'})", who="event manager")
     return h
+
+
+# ---------------------------------------------------------------- compacting the lead's chat once, after go
+# Planning fills the lead's chat: the plan playbook, the files it read, the questions. None of it is needed to run:
+# the plan is in plan.md and every wake-up (`orch events`) prints what the lead needs. So once per run, when the lead
+# is idle after go (it dispatched and stopped), the event manager types the lead's compact command into its pane.
+# Wake-ups wait until it is done. `orch config lead-compact off` (or ORCH_LEAD_COMPACT=0) turns it off.
+
+def lead_compact_on():
+    env = os.environ.get("ORCH_LEAD_COMPACT")
+    if env in ("0", "1"):
+        return env == "1"
+    return settings_load().get("lead_compact", True) is not False
+
+
+def lead_compacting(st):
+    """True while the lead's one compact after go is sent and not over: wake-ups wait for it."""
+    lc = st.get("lead_compact") or {}
+    return bool(lc.get("sent")) and not lc.get("done")
+
+
+# ---------------------------------------------------------------- news-only lead events
+# MERGED, AUTO-DISPATCHED and ESCALATED leave the lead nothing to decide: they do not wake it on their own. They wait
+# in the queue and come with the next wake-up that needs the lead (at the latest ALL_DONE). The board, `orch view`
+# and `orch story` show them at once. `orch config news-wake on` (or ORCH_NEWS_WAKE=1) wakes the lead for them again.
+NEWS_KINDS = {"merged", "auto-dispatched", "escalated"}
+
+
+def news_wake_on():
+    env = os.environ.get("ORCH_NEWS_WAKE")
+    if env in ("0", "1"):
+        return env == "1"
+    return settings_load().get("news_wake") is True
+
+
+def wake_events(st):
+    """The unread events that are worth a wake-up of their own."""
+    un = unread_events(st)
+    return un if news_wake_on() else [e for e in un if e["kind"] not in NEWS_KINDS]
 
 
 def compacting_line(st, name, w):
@@ -6655,11 +6698,16 @@ def cmd_events(args):
         if not new and not old and not hold:
             print("Nothing needs you.")
         kinds = list(dict.fromkeys([e["kind"] for e in new + old] + (["ready"] if hold else [])))
+        rules_given = False
         pb = asset("playbooks/run.md") if kinds else None
         if pb:                                   # the playbook's own words for these events: a wake-up never needs
             text = pb.read_text()                # `orch lead run` again, even after the lead's context was compacted
             print("\nWHAT TO DO (from `orch lead run`; you need no other part of the playbook for these events):")
-            print(run_playbook_part(text, "rules"), end="")
+            full = not st.get("lead_rules")
+            print(run_playbook_part(text, "rules" if full else "short"), end="")
+            if full and not peek:
+                st["lead_rules"] = now()
+                rules_given = True
             rows = "".join(run_playbook_part(text, k) for k in kinds if k != "all_done")
             if rows:
                 print("| Event | What you do |\n|---|---|\n" + rows, end="")
@@ -6677,6 +6725,8 @@ def cmd_events(args):
                 st["lead_wake"]["read_ts"] = now()        # for the event manager's timing line
             save(st)
             write_story(st)
+        elif rules_given:
+            save(st)
 
 
 def cmd_escalate(args):
@@ -6895,7 +6945,7 @@ def lead_unwoken(st):
     woken because herdr can't find it, or it did not read the wake-ups), with what to do. "" when all is read."""
     if not lead_on(st):
         return ""
-    un = unread_events(st)
+    un = wake_events(st)
     if not un:
         return ""
     name, lw = st["lead"]["name"], st.get("lead_wake") or {}
@@ -7001,10 +7051,11 @@ def _autopilot(args):
         s_ = load()
         if not lead_on(s_):
             return
-        un = unread_events(s_)
+        un_all = unread_events(s_)
+        un = wake_events(s_)
         lw = s_.get("lead_wake") or {}
         lead = s_["lead"]["name"]
-        if not un:
+        if not un_all:
             if lw.get("n") and not lw.get("ack"):
                 patch_state(lambda s2: s2.update(lead_wake={**(s2.get("lead_wake") or {}), "ack": True}))
                 rt, first = lw.get("read_ts"), lw.get("first_ts") or lw.get("ts")
@@ -7012,6 +7063,10 @@ def _autopilot(args):
                     f" (read {max(0, rt - first)}s after the first wake-up, {max(0, rt - lw['oldest'])}s after the "
                     f"oldest event; seen here {max(0, now() - rt)}s later)" if rt and first and lw.get("oldest") else ""))
             return
+        if not un:
+            return                                    # news only: it comes with the next wake-up that needs the lead
+        if lead_compacting(s_) and not force:
+            return                                    # the lead is compacting its chat after go: wake it after that
         newest = max(e["id"] for e in un)
         # a wake the lead has not acted on yet covers newer events too: it reads the whole queue when it comes
         same = any(e["id"] <= lw.get("upto", 0) for e in un)
@@ -7036,7 +7091,7 @@ def _autopilot(args):
                     f"(if the wake-up text sits in its input box, press Enter), or tell it: run `orch events`. "
                     f"{len(un)} event(s) wait for it (`orch events --peek` shows them)", True)
             return
-        text = (f"orch: {len(un)} new event(s) in the run on {s_['branch']} need the lead. Run `orch events` and "
+        text = (f"orch: {len(un_all)} new event(s) in the run on {s_['branch']} need the lead. Run `orch events` and "
                 f"handle what it prints, then stop.")
         try:
             deliver(s_, lead, text)
@@ -7051,14 +7106,90 @@ def _autopilot(args):
         first_ts = lw.get("first_ts", lw.get("ts")) if n else now()
         patch_state(lambda s2: s2.update(lead_wake={"upto": newest, "ts": now(), "n": n + 1, "wait": wait,
                                                     "first_ts": first_ts, "oldest": oldest}))
-        what = ", ".join(f"{e['kind']}{' ' + e['task'] if e.get('task') else ''}" for e in un[:6])
+        what = ", ".join(f"{e['kind']}{' ' + e['task'] if e.get('task') else ''}" for e in un_all[:6])
         if n:
             say(f"the lead ({lead}) did not pick up its wake-up (" + ("idle again, " if watch else "")
                 + f"events still unread after {now() - lw.get('ts', now())}s) -> sent it again "
-                f"({n + 1} of {LEAD_MAX_WAKES}): {len(un)} event(s) — {what}")
+                f"({n + 1} of {LEAD_MAX_WAKES}): {len(un_all)} event(s) — {what}")
         else:
-            say(f"woke the lead ({lead}): {len(un)} event(s) — {what} (sent; it counts once the lead reads them; "
+            say(f"woke the lead ({lead}): {len(un_all)} event(s) — {what} (sent; it counts once the lead reads them; "
                 f"oldest event {max(0, now() - oldest)}s old)")
+
+    def tend_lead_compact():
+        """Once per run, when the lead is idle after go, type its tool's compact command into its pane, so the
+        planning does not ride along on every later call. Wake-ups wait until herdr shows it idle again."""
+        s_ = load()
+        if not lead_on(s_):
+            return
+        lead = s_["lead"]
+        name = lead["name"]
+        lc = s_.get("lead_compact") or {}
+        if lc.get("done"):
+            return
+        if lc.get("sent"):
+            hs = herdr_state(name)
+            busy = hs is not None and busy_word(hs)
+            late = now() - lc["sent"] > COMPACT_MAX_S
+            if not late and (busy or hs is None):
+                if lc.get("idle_since"):
+                    patch_state(lambda s2: s2["lead_compact"].update(idle_since=None))
+                return
+            if not late and not lc.get("idle_since"):
+                patch_state(lambda s2: s2["lead_compact"].update(idle_since=now()))
+                return
+            if not late and now() - lc["idle_since"] < COMPACT_SETTLE_S:
+                return
+
+            def done(s2):
+                s2["lead_compact"].update(done=now())
+                s2["lead_rules"] = None              # its next wake-up prints the full hard rules again
+                story_note(s2, f"the lead's chat is now a short summary ({lc.get('cmd')}): the plan is in plan.md"
+                           if not late else f"the lead was still busy {_fmt_secs(COMPACT_MAX_S)} after "
+                           f"{lc.get('cmd')}: orch stopped waiting for its compact", who="event manager")
+            patch_state(done)
+            say(f"COMPACTED the lead ({name}): its chat after planning is now a short summary" if not late else
+                f"the lead ({name}) is still busy {_fmt_secs(COMPACT_MAX_S)} after {lc.get('cmd')}: wake-ups go on")
+            return
+        tasks = s_["tasks"].values()
+        if not any(t.get("go") for t in tasks) or all(t["status"] in ("merged", "skipped") for t in tasks):
+            return                                        # not started yet, or already over: nothing to gain
+        if any(e["kind"] == "all_done" for e in s_.get("lead_events", [])):
+            return
+        if not lead_compact_on() or not watched(s_, name):
+            return
+        cmd, why = compact_command(s_, lead.get("kind"))
+        if not cmd:
+            if not lc.get("told"):
+                def told(s2, why=why):
+                    s2["lead_compact"] = {"told": True, "done": now(), "skipped": why}
+                    story_note(s2, f"the lead's chat is not compacted after go: {why}", who="event manager")
+                patch_state(told)
+                say(f"the lead's chat is not compacted after go: {why}")
+            return
+        if wake_events(s_):
+            return                                        # it has news to read first; try again when it is idle
+        hs = herdr_state(name)
+        if hs is None or busy_word(hs):
+            if lc.get("idle_seen"):
+                patch_state(lambda s2: s2.update(lead_compact={**(s2.get("lead_compact") or {}), "idle_seen": None}))
+            return
+        if not lc.get("idle_seen"):
+            patch_state(lambda s2: s2.update(lead_compact={**(s2.get("lead_compact") or {}), "idle_seen": now()}))
+            return
+        if now() - lc["idle_seen"] < LEAD_COMPACT_IDLE_S:
+            return
+        try:
+            deliver(s_, name, cmd)
+        except DeliveryError as e:
+            say(f"could not send {cmd} to the lead ({name}): {e} — will retry")
+            return
+
+        def sent(s2):
+            s2["lead_compact"] = {"sent": now(), "cmd": cmd}
+            story_note(s2, f"the lead dispatched and stopped: orch sent it {cmd} so the planning does not ride along "
+                           f"on every later call", who="event manager")
+        patch_state(sent)
+        say(f"the lead ({name}) is idle after go: sent {cmd} so its chat after planning becomes a short summary")
 
     def lead_ready():
         """Ready milestones the lead has not dispatched: tell it once per set; start them ourselves after LEAD_WAIT_S."""
@@ -7949,6 +8080,7 @@ def _autopilot(args):
             guarded(tid, lambda: dispatch(kind, tid, worker))
             slots -= 1
         lead_ready()
+        tend_lead_compact()
         wake_lead()
 
         # 3. finished or stuck?
@@ -10831,10 +10963,15 @@ USAGE = """usage: orch <command> [args]
   update [--check] [--version vX.Y.Z]  install the latest release (or that one) and show what is new
   config [auto-update on|off]  this machine's settings: keep orch up to date by itself, or only be told
   config compact on|off    a coder or the reviewer gets /compact when its milestone is done (on by default for
-                           Claude Code, Codex and AGY 1.2.15+; never the lead). ORCH_COMPACT=0|1 overrides it
-  lead plan|run            print the lead playbook (any agent can lead: "Run `orch lead plan` and follow it")
-  lead plan quick|full     the rest of the plan playbook: a quick run's rules, or steps 3-10 of the full process
-  lead run --section <EVENT|ALL_DONE|rules>   one part of the run playbook (orch events prints these for you)
+                           Claude Code, Codex and AGY 1.2.15+). ORCH_COMPACT=0|1 overrides it
+  config lead-compact on|off   the lead gets /compact once per run, when it is idle after go (on by default).
+                           ORCH_LEAD_COMPACT=0|1 overrides it
+  config news-wake on|off  MERGED, AUTO-DISPATCHED and ESCALATED wake the lead at once (off by default: they come
+                           with its next wake-up). ORCH_NEWS_WAKE=0|1 overrides it
+  lead plan|run            print the lead playbook (any agent can lead: "Run `orch lead plan` and follow it");
+                           during a run, `lead run` prints only the rules, the developer's part and open events
+  lead plan quick|full     the rest of the plan playbook: a quick run's steps and rules, or steps 3-10 of the full process
+  lead run --section <EVENT|ALL_DONE|rules|short|developer>   one part of the run playbook (orch events prints these)
   lead onboard             the setup playbook: set this project up for its agents (rules, skills) with the
                            developer's tick; `orch lead plan` points the lead to it when a project needs it
   onboard [--json] [--all] what the project has for its agents: stack, commands, rule files, the skills each
@@ -11097,10 +11234,17 @@ def plan_playbook_part(text, part):
     """The plan playbook in parts, so a quick run doesn't read the whole full process:
     "" = the start (role, preflight, research, quick-or-full, plus the `<!-- start -->` blocks of the full part);
     "quick" = the `<!-- quick: title -->` blocks (rules a quick plan uses, word for word from the full process);
-    "full" = steps 3 to 10. start + full is every line of the playbook exactly once."""
+    "full" = steps 3 to 10. start + full + the quick run's own steps (first in "quick") is every line of the
+    playbook exactly once."""
     lines = text.splitlines(keepends=True)
     cut = next((i for i, l in enumerate(lines) if l.strip() == "<!-- full -->"), len(lines))
     head, rest = lines[:cut], lines[cut + 1:]
+    # the quick run's own steps (in the start part, between <!-- quick-run --> marks) go only to a quick run
+    q0 = next((i for i, l in enumerate(head) if l.strip() == "<!-- quick-run -->"), None)
+    q1 = next((i for i, l in enumerate(head) if l.strip() == "<!-- /quick-run -->"), None)
+    quick_steps = []
+    if q0 is not None and q1 is not None and q1 > q0:
+        quick_steps, head = head[q0 + 1:q1], head[:q0] + head[q1 + 1:]
     blocks, out, cur, title = {"start": [], "quick": []}, [], None, ""
     for l in rest:
         m = PB_MARK_RE.match(l.strip())
@@ -11121,7 +11265,8 @@ def plan_playbook_part(text, part):
     if part == "full":
         return "".join(out)
     if part == "quick":
-        return "".join(f"## {t}\n{''.join(b)}\n" for t, b in blocks["quick"])
+        return ((f"## A quick run, step by step (the rest of step 2b)\n{''.join(quick_steps)}\n" if quick_steps else "")
+                + "".join(f"## {t}\n{''.join(b)}\n" for t, b in blocks["quick"]))
     return "".join(head) + "".join(f"\n## {t} (from the full process)\n{''.join(b)}" for t, b in blocks["start"])
 
 
@@ -11139,15 +11284,86 @@ def run_playbook_part(text, name):
     secs = re.split(r"(?m)^(?=## )", text)
     if key in ("rules", "hard rules"):
         return next((x for x in secs if x.startswith("## Hard rules")), "")
+    if key in ("short", "rules short"):
+        return next((x for x in secs if x.startswith("## Rules in short")), "")
+    if key in ("developer", "2b"):
+        return next((x for x in secs if x.startswith("## 2b.")), "")
     if key in ("all_done", "all-done", "3"):
         return next((x for x in secs if x.startswith("## 3. ALL_DONE")), "")
     kind = EVENT_ROWS.get(key, key.upper())
-    rows = [l for l in text.splitlines() if re.match(rf"^\| `{re.escape(kind)}\b", l)
+    rows = [l for l in text.splitlines() if re.match(rf"^\| (`[A-Z_-]+[^`]*`, )*`{re.escape(kind)}\b", l)
             or (kind == "STOPPED" and l.startswith("| `STOPPED`"))]
     if kind == "STOPPED":
         rows += [l for l in text.splitlines() if l.startswith(("| `orch status` starts with", "**Red baseline.**",
                                                                "**Why did the event manager stop?**"))]
     return "\n".join(rows) + ("\n" if rows else "")
+
+
+RUN_GO_SKIP = ("## Rules in short", "## 2. ", "## 2b.", "## 3. ")
+
+
+def run_playbook_go(text):
+    """What `orch lead run` prints when the developer says go: the playbook without the parts that `orch events`
+    prints exactly when they are needed (the event table, ALL_DONE) and without the part for the developer's
+    messages during a run (`orch lead run` prints that once a run is going)."""
+    secs = re.split(r"(?m)^(?=## )", text)
+    return ("".join(x for x in secs if not x.startswith(RUN_GO_SKIP))
+            + "\n## Later in the run\nOn a wake-up, `orch events` prints the steps for its events (section 2 of this "
+              "playbook) and, when every milestone has landed, section 3 (ALL_DONE). When the developer writes to you "
+              "during the run, run `orch lead run` again: it prints the part for that. `orch lead run --section "
+              "<EVENT | ALL_DONE | rules>` prints one part again.\n")
+
+
+def run_going(st):
+    """A run of this plan has started (something was dispatched) and the lead runs it through events."""
+    return bool(st) and lead_on(st) and bool(st.get("tasks")) and (
+        not plan_not_started(st) or any(t.get("go") for t in st["tasks"].values()))
+
+
+def run_playbook_mid(text, st):
+    """What `orch lead run` prints while a run is going (the developer wrote to the lead): the hard rules, the part
+    for the developer's messages, the steps for every event open now, and ALL_DONE once every milestone landed."""
+    secs = re.split(r"(?m)^(?=## )", text)
+    intro = secs[0] if not secs[0].startswith("## ") else ""
+    evs = [e for e in st.get("lead_events", []) if event_open(st, e)]
+    kinds = list(dict.fromkeys([e["kind"] for e in evs] + (["ready"] if undispatched(st) else [])))
+    done = all(st["tasks"][k]["status"] in ("merged", "skipped") for k in st["order"])
+    out = [f"RUN IN PROGRESS on {st.get('branch')}: the developer's message is input to this run (an answer, an "
+           f"approval, a change of team or model). Section 1 (go) is over: never run `orch start` or dispatch again "
+           f"unless a step below says so.\n\n", intro,
+           run_playbook_part(text, "rules"), next((x for x in secs if x.startswith("## Context budget")), ""),
+           run_playbook_part(text, "developer")]
+    rows = "".join(run_playbook_part(text, k) for k in kinds if k != "all_done")
+    if rows:
+        out.append("## Events open now (from section 2)\n| Event | What you do |\n|---|---|\n" + rows + "\n")
+    if done or "all_done" in kinds:
+        out.append(run_playbook_part(text, "ALL_DONE"))
+    out.append("Any other event: `orch lead run --section <EVENT>` prints its steps; `orch events` lists what is "
+               "open.\n")
+    return "".join(out)
+
+
+def lead_run_state():
+    """`orch lead run` runs outside the repo commands: the state of this repo's run (binding ROOT, ORCH and STATE to
+    it), or None when there is no run here."""
+    global ROOT, ORCH, STATE
+    with contextlib.suppress(Exception):
+        p = _repo_state_path()
+        if p:
+            ROOT, ORCH, STATE = p.parent.parent, p.parent, p
+            return load()
+    return None
+
+
+def lead_rules_seen():
+    """The lead was just given the full hard rules (`orch lead run`): its next wake-ups print the short form."""
+    with contextlib.suppress(Exception):
+        if STATE and STATE.exists():
+            with state_lock():
+                s_ = load()
+                if lead_on(s_):
+                    s_["lead_rules"] = now()
+                    save(s_)
 
 
 def lead_name_here():
@@ -11223,7 +11439,14 @@ def cmd_lead(args):
             print(onboard_plan_note(), end="")      # a project never set up for its agents: set it up first
         if subagent and sub == "plan":
             print(SUBAGENT_PLAN_NOTE, end="")
-        print(plan_playbook_part(pb.read_text(), part) if sub == "plan" else pb.read_text(), end="")
+        if sub == "plan":
+            print(plan_playbook_part(pb.read_text(), part), end="")
+        elif subagent:
+            print(pb.read_text(), end="")
+        else:
+            st = lead_run_state()
+            print(run_playbook_mid(pb.read_text(), st) if run_going(st) else run_playbook_go(pb.read_text()), end="")
+            lead_rules_seen()
         return
     if sub == "onboard":
         pb = asset("playbooks/onboard.md") or die("playbooks/onboard.md not found next to orch or in the install")
@@ -13069,7 +13292,7 @@ def cmd_sub(args):
 
 
 def cmd_config(args):
-    """orch config -> this machine's settings; orch config auto-update on|off; orch config compact on|off."""
+    """orch config -> this machine's settings; orch config auto-update|compact|lead-compact|news-wake on|off."""
     if args[:1] == ["auto-update"] and args[1:2] and args[1].lower() in ("on", "off"):
         s = settings_load()
         s["auto_update"] = args[1].lower() == "on"
@@ -13086,8 +13309,25 @@ def cmd_config(args):
               "(/compact) when its milestone is done, before it starts another one" if s["compact"] else
               " — orch never compacts an agent's chat; the tools still compact by themselves when the chat is full"))
         return
+    if args[:1] == ["lead-compact"] and args[1:2] and args[1].lower() in ("on", "off"):
+        s = settings_load()
+        s["lead_compact"] = args[1].lower() == "on"
+        settings_save(s)
+        print(f"lead-compact: {args[1].lower()}" + (" — once per run, when the lead is idle after go, it gets its "
+              "tool's compact command (/compact), so the planning does not ride along on every later call"
+              if s["lead_compact"] else " — orch never compacts the lead's chat"))
+        return
+    if args[:1] == ["news-wake"] and args[1:2] and args[1].lower() in ("on", "off"):
+        s = settings_load()
+        s["news_wake"] = args[1].lower() == "on"
+        settings_save(s)
+        print(f"news-wake: {args[1].lower()}" + (" — MERGED, AUTO-DISPATCHED and ESCALATED wake the lead at once"
+              if s["news_wake"] else " — MERGED, AUTO-DISPATCHED and ESCALATED wait for the lead's next wake-up "
+              "(the board, orch view and orch story show them at once)"))
+        return
     if args:
-        die("usage: orch config | orch config auto-update on|off | orch config compact on|off")
+        die("usage: orch config | orch config auto-update on|off | orch config compact on|off | "
+            "orch config lead-compact on|off | orch config news-wake on|off")
     s = settings_load()
     env = os.environ.get("ORCH_AUTO_UPDATE")
     print(f"auto-update: {'on' if auto_update_on() else 'off'}"
@@ -13100,6 +13340,14 @@ def cmd_config(args):
           + (f" (ORCH_COMPACT={cenv} overrides the saved setting)" if cenv in ("0", "1") else "")
           + (f" — coders and the reviewer on {', '.join(kinds)} get /compact between milestones; "
              "`orch config compact off` turns it off" if compact_on() and kinds else ""))
+    lenv, nenv = os.environ.get("ORCH_LEAD_COMPACT"), os.environ.get("ORCH_NEWS_WAKE")
+    print(f"lead-compact: {'on' if lead_compact_on() else 'off'}"
+          + (f" (ORCH_LEAD_COMPACT={lenv} overrides the saved setting)" if lenv in ("0", "1") else "")
+          + (" — the lead's chat is compacted once, after go" if lead_compact_on() else ""))
+    print(f"news-wake: {'on' if news_wake_on() else 'off'}"
+          + (f" (ORCH_NEWS_WAKE={nenv} overrides the saved setting)" if nenv in ("0", "1") else "")
+          + (" — MERGED, AUTO-DISPATCHED and ESCALATED wake the lead at once" if news_wake_on() else
+             " — MERGED, AUTO-DISPATCHED and ESCALATED come with the lead's next wake-up"))
     print(f"installed: {installed_version()}" + ("" if release_install() else " (not a release install: no update checks)"))
     lc = int(s.get("last_check") or 0)
     print("last check: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(lc)) if lc else "never")
