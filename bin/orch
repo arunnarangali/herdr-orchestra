@@ -195,9 +195,9 @@ def driver_info():
         return {}
 
 
-def driver_alive():
+def driver_alive(orch_dir=None):
     """True while an `orch autopilot` holds the run's driver lease (the kernel drops it if autopilot dies)."""
-    p = ORCH / "driver.lock"
+    p = (orch_dir or ORCH) / "driver.lock"
     if not p.exists():
         return False
     with open(p, "a") as f:
@@ -1400,6 +1400,13 @@ def cmd_sync(args):
     cfg, tasks = parse_plan(plan_text)
     errors, warns = [], []
     newer = other_plan_files(plan.stat().st_mtime)
+    if newer and finished_plan(ORCH):
+        die(f"plan.md is still the plan of the finished run ({plan_branch(plan_text)}), and "
+            f"{', '.join('.orchestrate/' + n for n in newer[:3])} {'is' if len(newer) == 1 else 'are'} newer. "
+            f"orch reads only .orchestrate/plan.md, so a new plan under another name is never run or shown on the "
+            f"board. If {'that is' if len(newer) == 1 else 'one of those is'} your new plan: keep the old one with "
+            f"`mkdir -p .orchestrate/archive && mv .orchestrate/plan.md .orchestrate/archive/`, copy the new plan to "
+            f".orchestrate/plan.md, and run `orch sync` again")
     if newer:
         warns.append(f"{', '.join(newer[:3])} {'is' if len(newer) == 1 else 'are'} newer than plan.md, but orch only "
                      f"reads plan.md. If that is the plan you mean, copy it to plan.md and run `orch sync` again")
@@ -9067,6 +9074,65 @@ def _ago(secs):
             f"{secs // 3600} h" if secs < 86400 else f"{secs // 86400} d")
 
 
+def run_finished(st, orch_dir=None):
+    """True when the run in `st` is over: every milestone landed or skipped (or the lead finished it), nothing is being
+    worked on, and no event manager is running."""
+    tasks = st.get("tasks", {})
+    if any((tasks.get(t) or {}).get("status") in ACTIVE for t in st.get("order", [])) or driver_alive(orch_dir):
+        return False
+    return bool(st.get("order")) and (
+        all((tasks.get(t) or {}).get("status") in ("merged", "skipped") for t in st["order"])
+        or any(e.get("kind") == "finished" for e in st.get("lead_events", [])))
+
+
+def plan_branch(text):
+    m = re.search(r"(?mi)^Branch:\s*(\S+)", text or "")
+    return m.group(1) if m else None
+
+
+def finished_plan(orch_dir):
+    """(plan.md, state) when .orchestrate/plan.md is still the plan of a run that is over (same Branch, not changed
+    since the run), else None. Never fails."""
+    plan, state = orch_dir / "plan.md", orch_dir / "state.json"
+    try:
+        if not plan.is_file() or not state.is_file() or plan.stat().st_mtime > state.stat().st_mtime:
+            return None
+        st = migrate(json.loads(state.read_text()))
+        if not run_finished(st, orch_dir) or plan_branch(plan.read_text()) != st.get("branch"):
+            return None
+        return plan, st
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def archive_finished_plan():
+    """`orch lead plan`: when plan.md is still the finished run's plan, move it to .orchestrate/archive/ so the lead
+    writes the new plan in plan.md. Without this a lead kept the old plan and wrote the new one under another name,
+    which orch never read (the run was never tracked, and the board kept showing the old run). Returns the note."""
+    root = onboard_root()
+    if root is None:
+        return ""
+    orch_dir = root / ".orchestrate"
+    found = finished_plan(orch_dir)
+    if not found:
+        return ""
+    plan, st = found
+    day = time.strftime("%Y-%m-%d", time.localtime((orch_dir / "state.json").stat().st_mtime))
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", (st.get("branch") or "run").split("/")[-1]).strip("-") or "run"
+    arch = orch_dir / "archive"
+    try:
+        arch.mkdir(exist_ok=True)
+        dest, n = arch / f"{day}-{slug}-plan.md", 2
+        while dest.exists():
+            dest, n = arch / f"{day}-{slug}-plan-{n}.md", n + 1
+        plan.rename(dest)
+    except OSError as e:
+        return f"WARN could not move the finished run's plan.md to .orchestrate/archive/ ({e})\n\n"
+    return (f"ARCHIVED the finished run's plan ({st.get('title') or st.get('branch')}): .orchestrate/plan.md -> "
+            f".orchestrate/archive/{dest.name}\n"
+            f"Write the new plan in .orchestrate/plan.md. Never use another file name: orch reads only plan.md.\n\n")
+
+
 def run_notices(st):
     """Plain-words notes for the views and `orch status` when what they show is not a run that is going now:
     the last run finished long ago, or a plan was written that orch will not read. Never fails."""
@@ -9077,12 +9143,7 @@ def run_notices(st):
             state_t = 0
         out = []
         if st is not None:
-            tasks = st.get("tasks", {})
-            active = any((tasks.get(t) or {}).get("status") in ACTIVE for t in st.get("order", []))
-            done = bool(st.get("order")) and (
-                all((tasks.get(t) or {}).get("status") in ("merged", "skipped") for t in st["order"])
-                or any(e.get("kind") == "finished" for e in st.get("lead_events", [])))
-            if active or driver_alive() or not done:
+            if not run_finished(st):
                 return out                      # a run is going (or stopped half way): nothing to add
             out.append({"kind": "old_run", "text": (
                 f"This is the last run ({st.get('title') or st.get('branch')}): all its milestones landed "
@@ -9394,6 +9455,50 @@ description = "orch run board"
 """
 
 
+BOARD_KEY_BLOCK = ('[[keys.command]]\nkey = "{key}"\ntype = "plugin_action"\n'
+                   'command = "herdr-orchestra.board.open"\ndescription = "orch run board"\n')
+
+
+HERDR_DEFAULT_KEYS = {f"prefix+{c}" for c in "bcefghjklnopqrsvwxyz"}   # herdr 0.9.5's own prefix keys
+
+
+def herdr_config_path():
+    """herdr's config.toml, found the way herdr finds it on Linux and macOS ($XDG_CONFIG_HOME, else ~/.config)."""
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "herdr" / "config.toml"
+
+
+def board_key_add(key="prefix+a"):
+    """`orch view plugin key [<key>]`: put the board key in herdr's config.toml (once) and make herdr reload it.
+    `orch view plugin link` alone gives no key: herdr reads keys only from its config, so prefix+a did nothing."""
+    if not re.fullmatch(r"[A-Za-z0-9+_-]+", key):
+        die(f"not a herdr key: {key!r} (for example prefix+a or prefix+o)")
+    cfg = herdr_config_path()
+    text = cfg.read_text() if cfg.is_file() else ""
+    m = re.search(r'(?ms)^\[\[keys\.command\]\][^\[]*?command\s*=\s*"herdr-orchestra\.board\.open"', text)
+    if m:
+        km = re.search(r'(?m)^key\s*=\s*"([^"]*)"', m.group(0))
+        print(f"the board key is already in {cfg} ({km.group(1) if km else 'no key line'}); nothing added")
+    else:
+        if re.search(rf'(?m)^\s*\w+\s*=\s*"{re.escape(key)}"', text):
+            die(f"{key} is already used in {cfg}, and herdr would keep that one. Pick a free key, for example "
+                f"`orch view plugin key prefix+i` (`prefix+?` in herdr shows every key in use)")
+        if key.lower() in HERDR_DEFAULT_KEYS:
+            print(f"WARN herdr uses {key} by default; unless your config moved that action, herdr keeps its own and "
+                  f"ignores this one. Free in herdr's defaults: prefix+a, prefix+d, prefix+i, prefix+m, prefix+u")
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        with open(cfg, "a") as f:
+            f.write(("\n" if text and not text.endswith("\n") else "") + ("\n" if text else "")
+                    + BOARD_KEY_BLOCK.format(key=key))
+        print(f"added the board key {key} to {cfg}")
+    r = subprocess.run([HERDR, "server", "reload-config"], text=True, capture_output=True)
+    if r.returncode == 0:
+        print("herdr reloaded its config: press your herdr prefix (default ctrl+b), let go, then the key's letter")
+    else:
+        print(f"herdr did not reload its config ({(r.stdout + r.stderr).strip() or 'no answer'}): restart herdr, "
+              f"or run `herdr server reload-config` inside herdr")
+
+
 def board_plugin_dir():
     """The board plugin folder to give herdr: `current/view/herdr-plugin` for an install, the checkout's folder for a
     checkout. Herdr stores the real folder behind a link (it resolves `current` to the version folder), so a link
@@ -9439,7 +9544,7 @@ def board_plugin_link(d):
 
 def cmd_view(args):
     """orch view [--lan] [--port N] [--no-open] [--bg] -> the run as a live picture in your browser (view only).
-    orch view stop | status | herdr-config | plugin link|unlink|refresh"""
+    orch view stop | status | herdr-config | plugin link|key|unlink|refresh"""
     sub = args[0] if args and not args[0].startswith("-") else None
     if sub == "status":
         v = view_info()
@@ -9479,13 +9584,17 @@ def cmd_view(args):
             r = board_plugin_link(d)
             print((r.stdout + r.stderr).strip() or f"linked {d}")
             if r.returncode == 0:
-                print("To open the board with a key, add this to herdr's config.toml and restart herdr "
-                      "(`orch view herdr-config` prints it too). prefix+a is free in herdr's defaults; "
-                      "`prefix+?` shows every key in use. If the key is taken, herdr keeps its own and ignores this one.\n\n"
-                      "[[keys.command]]\nkey = \"prefix+a\"\ntype = \"plugin_action\"\n"
-                      "command = \"herdr-orchestra.board.open\"\ndescription = \"orch run board\"\n\n"
+                print("Linking adds the popup, not a key. Next, run `orch view plugin key`: it adds prefix+a to "
+                      f"herdr's config ({herdr_config_path()}) and makes herdr reload it "
+                      "(another key: `orch view plugin key prefix+i`). Or add these lines yourself, then run `herdr server reload-config` "
+                      "(or restart herdr). prefix+a is free in herdr's defaults; `prefix+?` shows every key in use. "
+                      "If the key is taken, herdr keeps its own and ignores this one.\n\n"
+                      + BOARD_KEY_BLOCK.format(key="prefix+a") + "\n"
                       "Undo with `orch view plugin unlink`.")
             sys.exit(r.returncode)
+        if act == "key":
+            board_key_add(args[2] if len(args) > 2 else "prefix+a")
+            return
         if act == "unlink":
             r = subprocess.run([HERDR, "plugin", "unlink", VIEW_PLUGIN_ID], text=True, capture_output=True)
             print((r.stdout + r.stderr).strip() or f"unlinked {VIEW_PLUGIN_ID}")
@@ -9493,10 +9602,10 @@ def cmd_view(args):
             if st.pop("board_plugin_linked", None) is not None:
                 settings_save(st)
             sys.exit(r.returncode)
-        die("usage: orch view plugin link|unlink|refresh   (herdr 0.7.4 or newer)")
+        die("usage: orch view plugin link|key [<key>]|unlink|refresh   (herdr 0.7.4 or newer)")
     if sub:
         die(f"unknown `orch view {sub}` — use: orch view [--lan] [--port N] [--no-open] [--bg] | stop | status | "
-            f"herdr-config | plugin link|unlink|refresh")
+            f"herdr-config | plugin link|key|unlink|refresh")
     lan = "--lan" in args
     port = 0
     if "--port" in args:
@@ -10528,7 +10637,7 @@ USAGE = """usage: orch <command> [args]
   view [--lan] [--port N] [--no-open] [--bg]
                            the run as a live picture in your browser (view only): milestone graph, agents, details,
                            "needs you" alert, time and cost, replay. --lan: also from your phone, with a secret link
-  view stop|status|herdr-config|plugin link|unlink|refresh
+  view stop|status|herdr-config|plugin link|key|unlink|refresh
                            stop it / show its link / sidebar lines for herdr's config / the optional herdr plugin
   board [--once]           the run as text, redrawn when it changes: for a herdr pane or popup (any terminal);
                            [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff
@@ -10840,6 +10949,8 @@ def cmd_lead(args):
         if not part and not subagent:
             lead_self_name()
         guard_ensure(say_changes=False)     # no agent pushes to main: the repo refuses it from the start
+        if sub == "plan":
+            print(archive_finished_plan(), end="")   # the new plan goes in plan.md, never under another name
         if sub == "plan" and not part:
             print(picker_note(lead_kind()), end="")
             print(onboard_plan_note(), end="")      # a project never set up for its agents: set it up first

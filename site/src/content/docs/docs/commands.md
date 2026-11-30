@@ -12,7 +12,7 @@ Run `orch` with no arguments for the full help.
 | `orch status` | Workers with their models, milestones with their tiers, events waiting for the lead; prints `ALL_DONE` or `STUCK` when relevant |
 | `orch status --json` | The run summary as JSON (`"view": 1`): milestones with their descriptions, agents, counts, time and cost. See [Watch a run](/docs/watching/) |
 | `orch view [--lan] [--bg] [--port N] [--no-open]` | The run as a live picture in your browser (view only): milestone graph, agents, details, "needs you" alerts, time and cost, replay. `--lan`: also from your phone with a secret link. `orch view stop`, `orch view status` |
-| `orch view herdr-config` / `orch view plugin link\|unlink` | Lines for Herdr's config (sidebar rows, popup key) / the optional Herdr plugin that opens `orch board` as a popup |
+| `orch view herdr-config` / `orch view plugin link\|key\|unlink` | Lines for Herdr's config (sidebar rows, popup key) / the optional Herdr plugin that opens `orch board` as a popup / `key [prefix+a]` adds the popup key to Herdr's config and reloads it |
 | `orch board [--once]` | The run as text, redrawn when it changes: for a Herdr pane or popup. `f` shows a milestone's changed files, `Enter` a file's diff |
 | `orch changes [Mn [file]] [--json]` | What each milestone changed: files with +/- counts by folder, or one file's diff. Live while a coder works (unsaved files included). Read-only |
 | `orch onboard [--json]` / `skills` / `check` / `status` | What the project has for its agents (stack, commands, rule files, the skills each agent sees) and what is missing; the project's skills; skills an agent sees twice; what setup did. See [Project setup](/docs/project-setup/) |

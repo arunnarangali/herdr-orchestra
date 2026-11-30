@@ -2,6 +2,21 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.45.0] - 2026-11-30
+
+The board stopped showing the wrong run, and the board popup key is set up by one command. A lead planned new work as `.orchestrate/sap-business-one-hana-plan.md` because `plan.md` still held the last, finished run. orch reads only `plan.md`, so the new plan was never loaded: the work got done, but orch never tracked it, and the board kept showing the old run. Separately, `orch view plugin link` linked the popup, but `prefix+a` did nothing: Herdr takes keys only from its own config, and nothing put the key there.
+
+Example: M9 landed 6 days ago and its plan is still in `plan.md`. Before, the lead wrote the SAP plan under another name, and `orch sync` loaded the old M9 plan with only a warning. Now `orch lead plan` first moves the old plan to `.orchestrate/archive/2026-11-24-dashboard-dynamic-cards-plan.md` and tells the lead to write the new one in `plan.md`. If a new plan still lands under another name, `orch sync` stops and says which file to copy to `plan.md`. For the key, `orch view plugin key` adds `prefix+a` to Herdr's `config.toml` and makes Herdr reload it.
+
+### Fixed
+- **A finished run's plan is archived when a new plan starts.** `orch lead plan` moves `.orchestrate/plan.md` to `.orchestrate/archive/<date>-<branch>-plan.md` (a second one the same day gets `-2`) when it is still the plan of a run that is over: every milestone landed, nothing running, the same `Branch:` as the run, not changed since. It prints `ARCHIVED ...`. A plan whose run is still going, or a new plan written after the run, is never moved.
+- **The lead is told: one plan file.** The plan playbook says every plan, quick or full, goes in `.orchestrate/plan.md`, never under another name, and why.
+- **`orch sync` stops instead of loading the old plan.** When `plan.md` is still the finished run's plan and a newer `.orchestrate/*.md` sits next to it, `orch sync` stops, names the file, and says how to keep the old plan and load the new one. While a run is going, a newer file is still only a warning.
+
+### Added
+- **`orch view plugin key [<key>]`** puts the board popup key (default `prefix+a`) in Herdr's `config.toml` (`$XDG_CONFIG_HOME/herdr` or `~/.config/herdr`) once, and runs `herdr server reload-config`, so no restart is needed. A key the config already uses is refused, with a free one to pick. A key Herdr uses by default gets a warning. When Herdr can't reload, it says to restart Herdr. `orch view plugin link` now says that linking gives no key, and names this command.
+- **Docs: the board popup, set up and fixed.** The "Watch a run" page has the two setup commands, how to undo, how to pick another key, and a table for when the popup doesn't open: nothing happens on the key, testing without the key, a command run outside the Herdr window, a popup that flashes and closes, an old popup after an update, an old run on the board, and the Herdr desktop app (no plugins there: run `orch board` in one of its terminals).
+
 ## [6.44.2] - 2026-11-30
 
 Project setup no longer asks about agents you are not using. A Codex lead ran `/orch-plan`, and the setup question offered "add a local link from .agent/skills to .agents/skills so Antigravity sees the repo's skills". Antigravity was installed on the machine, but nobody used it in that project. orch checked every agent installed on the machine, not the agents in this team.

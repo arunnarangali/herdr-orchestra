@@ -2976,5 +2976,59 @@ timeout 120 "$ORCH" autopilot > "$WORK/hl.log" 2>&1; code=$?
 check "with a lead, the run does not stop for you: the lead is told it may approve, approves, and it lands (ALL_DONE)" '[ $code -eq 0 ] && [ "$(status_of M26)" = merged ] && grep -q "HELD M26 .*the lead may approve" "$FH/lead-events.log" && grep -q "orch approve M26 --lead" "$FH/lead-events.log" && grep -q "the lead reads it before it lands" "$FH/lead-events.log" && grep -q "^APPROVED M26 by the lead" "$FH/lead-events.log"'
 cd "$WORK" || exit
 
+echo "69. a finished run's plan.md is archived when a new plan starts; orch sync stops on a new plan under another name; the board key"
+ONEP='# Plan: one
+Branch: feature/one
+Check command: true
+Isolation: shared
+Workers: claude-1 (claude)
+Reviewer: none
+
+## [x] M1: Model
+Depends on: none
+Open questions:
+- none
+'
+newrepo arch; printf '%s' "$ONEP" > .orchestrate/plan.md; "$ORCH" sync >/dev/null 2>&1
+sleep 1; stpy 'st["tasks"]["M1"]["status"] = "merged"'
+check "the run is finished and plan.md is its plan (the board says it is the last run)" '"$ORCH" status --json | qgrep -q "\"old_run\""'
+sleep 1; printf '# Plan: sap\nBranch: feature/sap\n' > .orchestrate/sap-plan.md
+out=$("$ORCH" sync 2>&1); code=$?
+check "orch sync stops when plan.md is the finished run's plan and a newer plan sits under another name, and says what to do" '[ $code -ne 0 ] && grep -q "plan.md is still the plan of the finished run (feature/one), and .orchestrate/sap-plan.md is newer" <<<"$out" && grep -q "copy the new plan to .orchestrate/plan.md" <<<"$out" && grep -q "mkdir -p .orchestrate/archive" <<<"$out"'
+check "…and changes nothing: the old run stays as it was" '[ "$(status_of M1)" = merged ] && [ -f .orchestrate/plan.md ]'
+rm -f .orchestrate/sap-plan.md
+out=$("$ORCH" lead plan 2>&1)
+af=$(ls .orchestrate/archive/ 2>/dev/null)
+check "orch lead plan moves the finished run's plan.md to .orchestrate/archive/<date>-<branch>-plan.md and says so" '[ ! -e .orchestrate/plan.md ] && grep -qx "[0-9-]*-one-plan.md" <<<"$af" && grep -q "Branch: feature/one" ".orchestrate/archive/$af" && grep -q "^ARCHIVED the finished run.s plan (.*): .orchestrate/plan.md -> .orchestrate/archive/$af" <<<"$out" && grep -q "Write the new plan in .orchestrate/plan.md. Never use another file name" <<<"$out"'
+check "…and the plan playbook tells the lead: one plan file, never another name" 'grep -q "One plan file: .*.orchestrate/plan.md" <<<"$out" && grep -q "Never write a plan under another name" <<<"$out"'
+printf '%s' "$ONEP" > .orchestrate/plan.md; sleep 1; stpy 'pass'
+out=$("$ORCH" lead plan 2>&1)
+check "a second archive of a plan with the same date and branch gets its own name, nothing is overwritten" '[ "$(ls .orchestrate/archive | wc -l)" -eq 2 ] && ls .orchestrate/archive | qgrep -q "one-plan-2.md"'
+printf '%s' "$ONEP" > .orchestrate/plan.md; sleep 1; stpy 'st["tasks"]["M1"]["status"] = "coding"'
+out=$("$ORCH" lead plan 2>&1)
+check "a plan.md whose run is still going is never moved" '[ -f .orchestrate/plan.md ] && ! grep -q "^ARCHIVED" <<<"$out"'
+stpy 'st["tasks"]["M1"]["status"] = "merged"'; sleep 1; printf '%s' "${ONEP/feature\/one/feature/two}" > .orchestrate/plan.md
+out=$("$ORCH" lead plan 2>&1)
+check "a new plan.md written after the run (not loaded yet) is never moved" '[ -f .orchestrate/plan.md ] && grep -q "feature/two" .orchestrate/plan.md && ! grep -q "^ARCHIVED" <<<"$out"'
+sleep 1; printf '# Plan: other\n' > .orchestrate/other-plan.md
+out=$("$ORCH" sync 2>&1)
+check "orch sync with a new plan in plan.md only warns about another newer file, as before" '! grep -q "is still the plan of the finished run" <<<"$out"'
+export XDG_CONFIG_HOME="$WORK/xdg"; : > "$FH/team.log"
+out=$("$ORCH" view plugin link 2>&1)
+check "orch view plugin link says linking gives no key and names orch view plugin key" 'grep -q "Linking adds the popup, not a key. Next, run .orch view plugin key." <<<"$out" && grep -q "herdr server reload-config" <<<"$out"'
+out=$("$ORCH" view plugin key 2>&1)
+check "orch view plugin key adds the prefix+a lines to herdr's config.toml and reloads herdr" 'grep -q "added the board key prefix+a" <<<"$out" && grep -q "^key = \"prefix+a\"$" "$XDG_CONFIG_HOME/herdr/config.toml" && grep -q "^command = \"herdr-orchestra.board.open\"$" "$XDG_CONFIG_HOME/herdr/config.toml" && grep -q "^reload-config$" "$FH/team.log" && grep -q "herdr reloaded its config" <<<"$out"'
+out=$("$ORCH" view plugin key 2>&1)
+check "…run again it adds nothing (the lines are there once)" 'grep -q "already in" <<<"$out" && [ "$(grep -c "herdr-orchestra.board.open" "$XDG_CONFIG_HOME/herdr/config.toml")" = 1 ]'
+printf '[keys]\nnew_tab = "prefix+a"\n' > "$XDG_CONFIG_HOME/herdr/config.toml"
+out=$("$ORCH" view plugin key 2>&1); code=$?
+check "a key the config already uses is refused, with a free one to pick" '[ $code -ne 0 ] && grep -q "prefix+a is already used" <<<"$out" && grep -q "orch view plugin key prefix+i" <<<"$out" && ! grep -q "board.open" "$XDG_CONFIG_HOME/herdr/config.toml"'
+touch "$FH/noserver"; out=$("$ORCH" view plugin key prefix+i 2>&1); rm -f "$FH/noserver"
+check "another key is added; when herdr can't reload, it says to restart herdr" 'grep -q "^key = \"prefix+i\"$" "$XDG_CONFIG_HOME/herdr/config.toml" && grep -q "new_tab" "$XDG_CONFIG_HOME/herdr/config.toml" && grep -q "restart herdr" <<<"$out"'
+rm -f "$XDG_CONFIG_HOME/herdr/config.toml"; out=$("$ORCH" view plugin key prefix+o 2>&1)
+check "a key herdr uses by default gets a warning" 'grep -q "WARN herdr uses prefix+o by default" <<<"$out"'
+"$ORCH" view plugin unlink >/dev/null 2>&1; unset XDG_CONFIG_HOME
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
