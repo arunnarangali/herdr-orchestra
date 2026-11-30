@@ -2,6 +2,22 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.46.0] - 2026-11-30
+
+The team's panes are readable. `orch team up` used to put every new pane in the lead's tab: the first one to the right of the lead, each next one split down from the one before. With two coders and a reviewer the lead got half the screen and the agents got thin strips, so text was cut off.
+
+Example: a Codex lead with codex-1, codex-2 and a reviewer. Before, the lead's tab held all four panes. Now the lead keeps its whole tab, and a new herdr tab `team` holds codex-1 and codex-2 side by side on top and the reviewer full width below.
+
+### Changed
+- **`orch team up` opens the team in a herdr tab of its own, as a grid of equal panes.** The tab is called `team` (`backend team` in a workspace of several repos). Layout: 1 agent full size, 2 side by side, 3 as two on top and the reviewer below, 4 as 2×2. At most 4 go in a tab; more go to `team 2`. orch reads the screen size from `herdr pane layout` and keeps each pane at least 80 columns × 20 rows, so a small screen gets fewer panes per tab. The reviewer always comes last. Sizes are set with `--ratio`, so the panes are equal. The lead's tab is never split.
+- `orch team up --here` splits next to the lead as before. A herdr that can't make tabs gets a `NOTE`, and the panes then open next to the lead.
+- Settings: `ORCH_TEAM_MAX_PER_TAB` (default 4), `ORCH_PANE_MIN_COLS` (80), `ORCH_PANE_MIN_ROWS` (20).
+
+### Added
+- **`orch team tidy [--dry-run]`** moves the coder and reviewer panes that are already open (opened by hand, or next to the lead by an older orch) into the same `team` tab grid with `herdr pane move`. The agents keep running and keep their names, so wake-ups and prompts still reach them. It never moves the lead's pane or the pane it runs in.
+
+Not yet tried on a real herdr: tested with the simulated herdr only. The herdr commands it uses (`tab create`, `pane split --ratio`, `pane layout`, `pane move`) were checked against herdr 0.9.5's source and docs.
+
 ## [6.45.0] - 2026-11-30
 
 The board stopped showing the wrong run, the board popup key is set up by one command, and the board comes to the Herdr desktop app. A lead planned new work as `.orchestrate/sap-business-one-hana-plan.md` because `plan.md` still held the last, finished run. orch reads only `plan.md`, so the new plan was never loaded: the work got done, but orch never tracked it, and the board kept showing the old run. Separately, `orch view plugin link` linked the popup, but `prefix+a` did nothing: Herdr takes keys only from its own config, and nothing put the key there.
