@@ -60,14 +60,20 @@ On a phone the graph becomes a list ("after M1" says what each milestone waits f
 
 It only reads git (it never touches the coder's files, its git index or a branch), so looking can't disturb a run. `orch changes` prints the same in any terminal: `orch changes` (one line per milestone), `orch changes M2` (its files), `orch changes M2 lib/goals.ts` (one file's diff), `--json` for tools.
 
-Open it in a Herdr split or tab. To open it as a popup with one key, link the small Herdr plugin that comes with orch (Herdr 0.7.4 or newer):
+Open it in a Herdr split or tab, or as a popup with one key (next section).
+
+## The board as a popup in Herdr (prefix+a)
+
+Herdr 0.7.4 or newer. Two steps, once per machine:
 
 ```
-orch view plugin link          # undo: orch view plugin unlink
-orch view herdr-config         # prints the key binding (and the sidebar rows below) for herdr's config
+orch view plugin link      # 1. gives Herdr the board popup
+orch view plugin key       # 2. adds prefix+a to Herdr's config and makes Herdr reload it
 ```
 
-To press one key for the popup, add this to Herdr's `config.toml` and restart Herdr:
+Then press your Herdr prefix (default `ctrl+b`), let go, and press `a`. The board opens over your panes in the repo of the pane you were in. `q` or `Esc` closes it, and `prefix+a` opens it again.
+
+**Why two steps.** `link` only hands Herdr the popup. Herdr takes keys from its own config file only, so without step 2 pressing `prefix+a` does nothing. `orch view plugin key` adds these lines to `~/.config/herdr/config.toml` (once; running it again changes nothing) and runs `herdr server reload-config`, so no restart is needed:
 
 ```toml
 [[keys.command]]
@@ -77,13 +83,38 @@ command = "herdr-orchestra.board.open"
 description = "orch run board"
 ```
 
-`prefix+a` means press your Herdr prefix (default `ctrl+b`), let go, then press `a`. It is not used by Herdr's default keys. If you already use it, Herdr keeps your existing key and ignores this one, so pick another letter; `prefix+?` lists every key in use. The `orch board` command in a pane keeps working either way.
+You can add them by hand instead, then run `herdr server reload-config` (or restart Herdr). `orch view herdr-config` prints them too, with the optional sidebar rows.
+
+**Another key.** `prefix+a` is free in Herdr's defaults. If you already use it, `orch view plugin key prefix+i` picks another letter (also free by default: `d`, `i`, `m`, `u`). Herdr keeps its own key when two clash, and `orch view plugin key` refuses a key your config already uses. `prefix+?` lists every key in use.
+
+**Undo.** `orch view plugin unlink` removes the popup. Delete the `[[keys.command]]` lines above from `config.toml` to free the key.
+
+### When the popup doesn't open
+
+Go down this list. Each step shows where the problem is.
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `prefix+a` does nothing at all | Herdr has no key for the board | `orch view plugin key`, then press it again. `grep -n -A3 'prefix+a' ~/.config/herdr/config.toml` should show the 4 lines. In Herdr, `prefix+?` should list "orch run board". If it doesn't, another key setting uses `prefix+a`: pick another letter. |
+| Still nothing | Check the popup without the key | `herdr plugin action invoke open --plugin herdr-orchestra.board`. If the board opens, only the key is wrong (row above). If it says the plugin is not found, run `orch view plugin link`. |
+| You ran a herdr command in a terminal outside Herdr and saw nothing | The popup opens in the Herdr window, not in that terminal | Look at the Herdr window, or run the command in a Herdr pane. |
+| Still nothing | Open the popup directly, skipping orch's open step | `herdr plugin pane open --plugin herdr-orchestra.board --entrypoint board --placement popup --cwd <your repo>`. Then `herdr plugin log list --plugin herdr-orchestra.board --limit 3` shows whether orch's open step failed, and why. |
+| The popup flashes and closes | The board stopped with an error | Read `~/.local/share/herdr-orchestra/board-error.log` and `board-last-close.log`, or run `orch board` in that repo in a normal pane to see the error. |
+| The popup still acts like an older orch after `orch update` | Herdr keeps the plugin folder it was given | `orch view plugin refresh` (the installer runs it for you), or `orch view plugin unlink` then `orch view plugin link`. The `v6.x.y` folder in `link`'s output is normal: Herdr stores the real folder. |
+| The board opens but shows an old run, or none | It shows what `.orchestrate/state.json` holds | See the next section. |
+| You use the Herdr **desktop app** (herdr-app), not Herdr in a terminal | The desktop app has no plugins or prefix key: its add-ons are JavaScript "mods", and it runs terminals on herdr-core (`hc`) | The popup and `prefix+a` work only in Herdr in a terminal. In a desktop-app terminal, run `orch board` itself. orch runs need Herdr in a terminal. |
 
 ## When the view shows an old run
 
-The views read `.orchestrate/state.json`, which `orch sync` writes from `.orchestrate/plan.md`. orch reads that one file name only. A plan saved as `.orchestrate/csv-import.md` is never loaded, so `state.json` still holds the last run.
+The views read `.orchestrate/state.json`, which `orch sync` writes from `.orchestrate/plan.md`. orch reads that one file name only. A plan saved as `.orchestrate/csv-import.md` is never loaded, so `state.json` still holds the last run. The work in it may even get done by hand, but orch never tracks it: no milestones, no events, nothing on the board.
 
-When no run is going, `orch view` (top bar), `orch board` and `orch status` say so in plain words: "This is the last run ... No run is going now", and, if there is a `.orchestrate/*.md` file orch does not read, "`.orchestrate/csv-import.md` is not used: orch only reads `.orchestrate/plan.md`". Rename or copy the file to `plan.md` and run `orch sync`. `orch sync` itself also names such a file.
+When no run is going, `orch view` (top bar), `orch board` and `orch status` say so in plain words: "This is the last run ... No run is going now", and, if there is a `.orchestrate/*.md` file orch does not read, "`.orchestrate/csv-import.md` is not used: orch only reads `.orchestrate/plan.md`".
+
+So that a new plan never lands under another name:
+
+- **`orch lead plan` clears the desk.** When `plan.md` is still the plan of a finished run (every milestone landed, nothing running, same `Branch:` as the run, not changed since), it moves the plan to `.orchestrate/archive/<date>-<branch>-plan.md` and prints `ARCHIVED ...`. The lead writes the new plan in `plan.md`. The old plan is kept, not deleted.
+- **The lead is told plainly.** Every plan, quick or full, goes in `.orchestrate/plan.md`, never under another name.
+- **`orch sync` stops instead of loading the old plan.** If `plan.md` is still the finished run's plan and a newer `.orchestrate/*.md` sits next to it, `orch sync` stops and says so. Keep the old plan (`mkdir -p .orchestrate/archive && mv .orchestrate/plan.md .orchestrate/archive/`), copy the new plan to `.orchestrate/plan.md`, and run `orch sync` again. While a run is still going, a newer file is only a warning, as before.
 
 ## Agent names in Herdr's sidebar
 
