@@ -255,11 +255,11 @@ st=$("$ORCH" lead plan); qu=$("$ORCH" lead plan quick); fu=$("$ORCH" lead plan f
 check "lead plan prints only the start: the quick-or-full decision and the split test, not steps 3-10" 'grep -q "## 2b. Quick or full" <<<"$st" && grep -q "Step 4b, the split test" <<<"$st" && grep -q "Start from ONE milestone" <<<"$st" && ! grep -q "## 3. Discover the team" <<<"$st" && grep -q "orch lead plan quick" <<<"$st" && grep -q "orch lead plan full" <<<"$st"'
 check "lead plan quick prints the rules a quick plan uses" 'grep -q "lead playbook: plan (quick)" <<<"$qu" && grep -q "Acceptance criteria are observable" <<<"$qu" && grep -q "Likely files is the scope" <<<"$qu" && grep -q "\*\*small\*\*: mechanical" <<<"$qu" && grep -q "Check command\*\*: one command" <<<"$qu" && grep -q "Estimate the time" <<<"$qu" && ! grep -q "## 3. Discover" <<<"$qu"'
 check "lead plan full prints steps 3-10 with no markers" 'grep -q "## 3. Discover the team" <<<"$fu" && grep -q "## 10. Validate and show the plan" <<<"$fu" && ! grep -q "<!--" <<<"$fu$st$qu" && ! grep -q "Start from ONE milestone" <<<"$fu"'
-check "start + full hold every line of the plan playbook (a full feature reads all of it, nothing lost)" 'python3 -c "
+check "start + full + the quick run's own steps hold every line of the plan playbook (nothing lost)" 'python3 -c "
 import collections,re,sys
 src=[l for l in open(\"$ROOT/playbooks/plan.md\").read().splitlines() if not re.match(r\"^<!-- \",l)]
-got=collections.Counter(sys.argv[1].splitlines()+sys.argv[2].splitlines())
-sys.exit(any(got[l]<n for l,n in collections.Counter(src).items() if l.strip()))" "$st" "$fu"'
+got=collections.Counter(sys.argv[1].splitlines()+sys.argv[2].splitlines()+sys.argv[3].splitlines())
+sys.exit(any(got[l]<n for l,n in collections.Counter(src).items() if l.strip()))" "$st" "$fu" "$qu"'
 check "lead plan refuses an unknown part" '! "$ORCH" lead plan fast >/dev/null 2>&1'
 check "lead run --section prints one part of the run playbook" '"$ORCH" lead run --section FAILED | qgrep -q "^| \`FAILED Mn\`: checks" && "$ORCH" lead run --section ALL_DONE | qgrep -q "^## 3. ALL_DONE" && "$ORCH" lead run --section rules | qgrep -q "^## Hard rules"'
 check "a wake-up runs only orch events, not the whole run playbook again" 'for f in "$ROOT/skills/orch-run/SKILL.md" "$ROOT/claude-commands/orch-run.md" "$ROOT/opencode-commands/orch-run.md"; do grep -q "run only \`orch events\`" "$f" && grep -q "do not run \`orch lead run\` again" "$f" || exit 1; done'
@@ -1132,7 +1132,7 @@ check "Mode: full is the same as no Mode line" '[ $code -eq 0 ] && grep -q "^OK:
 printf "$FULL" | sed 's/^Branch: feature\/disc/Mode: fast\nBranch: feature\/disc/' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1); code=$?
 check "an unknown Mode is refused, never guessed" '[ $code -eq 2 ] && grep -q "Mode must be quick or full" <<<"$out"'
-check "the playbook keeps the full feature steps and sends anything not clearly small to them" 'for h in "## 3. Discover the team" "## 4. Milestones: as many as the feature needs" "## 5. Decide dependencies" "## 6. Give every milestone a tier" "## 7. Choose the isolation mode" "## 8. Check and setup commands" "## 9. Write" "## 10. Validate and show the plan"; do grep -qF "$h" "$ROOT/playbooks/plan.md" || exit 1; done; grep -q "If any is false, use the full process" "$ROOT/playbooks/plan.md" && grep -q "Why separate:" "$ROOT/playbooks/plan.md" && grep -q "^Role:" "$ROOT/playbooks/plan.md" && grep -q "as many milestones as the feature needs" "$ROOT/skills/orch-plan/SKILL.md"'
+check "the playbook keeps the full feature steps and sends anything not clearly small to them" 'for h in "## 3. Discover the team" "## 4. Milestones: as many as the feature needs" "## 5. Decide dependencies" "## 6. Give every milestone a tier" "## 7. Choose the isolation mode" "## 8. Check and setup commands" "## 9. Write" "## 10. Validate and show the plan"; do grep -qF "$h" "$ROOT/playbooks/plan.md" || exit 1; done; grep -q "If any is false, use the full process" "$ROOT/playbooks/plan.md" && grep -q "Why separate:" "$ROOT/playbooks/plan.md" && grep -q "^Role:" "$ROOT/playbooks/plan.md" && grep -q "## 4. Milestones: as many as the feature needs" "$ROOT/playbooks/plan.md" && grep -q "plan or orchestrate a feature" "$ROOT/skills/orch-plan/SKILL.md"'
 newrepo qk3; echo "$APP" > "$FH/claude-1.dir"
 printf "$QK" | sed 's/feature\/qk/feature\/qk3/' > .orchestrate/plan.md
 timeout 90 "$ORCH" autopilot > "$WORK/qk3.log" 2>&1
@@ -1959,7 +1959,7 @@ timeout 60 "$ORCH" autopilot > "$WORK/door2.log" 2>&1; code=$?
 check "shared mode: held with its proof, lands after approve" '[ $code -eq 3 ] && grep -q "M24 is HELD for your approval: hard to undo: adds a column\. Could break: small" "$WORK/door2.log" && [ $code2 -eq 0 ] && [ "$(status_of M24)" = merged ]'
 
 echo "53. Pi gets the 6.6.0 changes too: same plan playbook, project rules and proof in task files, refreshed subagents"
-check "Pi's orch-plan skill runs the same command as the main skill (Pi only quotes its description)" '[ "$(sed "1,/^---$/d" "$ROOT/skills/orch-plan/SKILL.md" | sed "1,/^---$/d")" = "$(sed "1,/^---$/d" "$ROOT/pi/skills/orch-plan/SKILL.md" | sed "1,/^---$/d")" ] && [ "$(grep "^description:" "$ROOT/skills/orch-plan/SKILL.md" | cut -d" " -f2-)" = "$(grep "^description:" "$ROOT/pi/skills/orch-plan/SKILL.md" | cut -d" " -f2- | sed "s/^\"//; s/\"$//; s/\\\\\"/\"/g")" ]'
+check "Pi's orch-plan skill runs the same command as the main skill (Pi only quotes its description)" '[ "$(sed "1,/^---$/d" "$ROOT/skills/orch-plan/SKILL.md" | sed "1,/^---$/d")" = "$(sed "1,/^---$/d" "$ROOT/pi/skills/orch-plan/SKILL.md" | sed "1,/^---$/d")" ] && [ "$(grep "^description:" "$ROOT/skills/orch-plan/SKILL.md" | cut -d" " -f2- | sed "s/^\"//; s/\"$//; s/\\\\\"/\"/g")" = "$(grep "^description:" "$ROOT/pi/skills/orch-plan/SKILL.md" | cut -d" " -f2- | sed "s/^\"//; s/\"$//; s/\\\\\"/\"/g")" ]'
 newrepo pi66; mkdir -p docs/adr
 printf -- '- **Discount**: money off an order total, in paise. Avoid: coupon\n' > docs/glossary.md
 printf '# Money is whole paise\n' > docs/adr/0001-money.md; git add docs && git commit -qm docs
@@ -3097,7 +3097,77 @@ out=$(HERDR_PANE_ID=w1:p1 "$ORCH" team tidy 2>&1); code=$?
 check "orch team tidy moves the coders and the reviewer into a \"team\" tab grid, never the lead" '[ $code -eq 0 ] && grep -q "^move w1:p2 --new-tab --workspace w1 --label team --no-focus" "$FH/team.log" && grep -q "^move w1:p4 --tab w1:t9 --split down --target-pane w1:p2 --ratio 0.500 --no-focus" "$FH/team.log" && grep -q "^move w1:p3 --tab w1:t9 --split right --target-pane w1:p2 --ratio 0.500 --no-focus" "$FH/team.log" && ! grep -q "^move w1:p1" "$FH/team.log" && grep -q "^TEAM TIDY: done; the team is in the herdr tab \"team\"" <<<"$out"'
 touch "$FH/codex-2.missing"; out=$(HERDR_PANE_ID=w1:p2 "$ORCH" team tidy 2>&1)
 check "tidy skips an agent herdr can't find and the pane it runs in" 'grep -q "^skip    codex-2: herdr can.t find it" <<<"$out" && grep -q "^skip    codex-1: pane w1:p2 is the lead.s (or this) pane" <<<"$out"'
-check "orch team --help shows team up --here and team tidy" '"$ORCH" help 2>&1 | grep -q "team tidy \[--dry-run\]" && "$ORCH" help 2>&1 | grep -q "team up \[--dry-run\] \[--here\]"'
+check "orch team --help shows team up --here and team tidy" '"$ORCH" help 2>&1 | qgrep -q "team tidy \[--dry-run\]" && "$ORCH" help 2>&1 | qgrep -q "team up \[--dry-run\] \[--here\]"'
+cd "$WORK" || exit
+
+echo "71. fewer tokens for the lead: orch lead run in parts, short rules on later wake-ups, news waits for a real wake-up, one compact after go"
+newrepo tk; echo "$APP" > "$FH/lead.dir"; PB="$ROOT/playbooks/run.md"
+go=$("$ORCH" lead run 2>&1)
+check "at go, orch lead run prints the start and the hard rules, not the event table, the developer's part or ALL_DONE" 'grep -q "^## 1. Start the run" <<<"$go" && grep -q "^## Hard rules" <<<"$go" && grep -q "^## Later in the run" <<<"$go" && ! grep -q "^## 2. When you are woken" <<<"$go" && ! grep -q "^## 2b\." <<<"$go" && ! grep -q "^## 3. ALL_DONE" <<<"$go" && ! grep -q "^## Rules in short" <<<"$go"'
+check "size budget: orch lead run at go stays under 10,000 characters (the whole playbook is over 22,000)" '[ ${#go} -lt 10000 ] && [ "$(wc -c < "$PB")" -gt 22000 ]'
+check "nothing lost: every line of run.md reaches the lead (go, a wake-up part, the developer part or ALL_DONE)" 'GO="$go" python3 - "$PB" "$ORCH" <<'"'"'PY'"'"'
+import os, re, subprocess, sys
+pb, orch = sys.argv[1], sys.argv[2]
+seen = os.environ["GO"]
+for part in ["rules", "short", "developer", "ALL_DONE", "STOPPED", "READY", "MERGED", "PAUSED", "FAILED", "HELD", "WORKER-LOST",
+             "HERDR-RESTART", "NEEDS-ANSWER", "ESCALATED", "AUTO-DISPATCHED", "FINISHED"]:
+    seen += subprocess.run([orch, "lead", "run", "--section", part], capture_output=True, text=True).stdout
+text = open(pb).read()
+sec2 = re.search(r"(?ms)^## 2\. When you are woken.*?\n\n", text).group(0)   # it describes orch events, which prints itself
+skip = set(sec2.splitlines()) | {"| Event | What you do |", "|---|---|", "| `ALL_DONE` | Section 3. |"}   # section 3 is printed whole
+missing = [l for l in text.splitlines() if l.strip() and l not in skip and l not in seen.splitlines()]
+print("\n".join(missing[:5]), file=sys.stderr)
+sys.exit(1 if missing else 0)
+PY'
+printf "${MPLAN/LEADLINE/Lead: lead (claude: opus)}" > .orchestrate/plan.md; "$ORCH" sync >/dev/null
+"$ORCH" dispatch M1 >/dev/null 2>&1; "$ORCH" set M4 paused "which currency should totals use?" >/dev/null
+mid=$("$ORCH" lead run 2>&1)
+check "during a run, orch lead run prints the rules, the developer's part and the steps for the open events only" 'grep -q "^RUN IN PROGRESS on feature/md" <<<"$mid" && grep -q "^## Hard rules" <<<"$mid" && grep -q "^## 2b. When the developer writes" <<<"$mid" && grep -q "orch bench <worker> off" <<<"$mid" && grep -qF "$(grep "^| \`PAUSED Mn\` with a coder" "$PB")" <<<"$mid" && ! grep -q "^| \`HELD" <<<"$mid" && ! grep -q "^## 1. Start the run" <<<"$mid" && ! grep -q "^## 3. ALL_DONE" <<<"$mid"'
+check "size budget: orch lead run during a run stays under 14,000 characters" '[ ${#mid} -lt 14000 ]'
+ev=$("$ORCH" events --peek 2>&1)
+check "after orch lead run gave the full rules, a wake-up prints the short form" 'grep -q "^## Rules in short" <<<"$ev" && ! grep -q "^## Hard rules" <<<"$ev"'
+check "…in which rule 4 (approvals) and rule 8 (never push to main) are word for word" 'for r in "4. Never answer a worker" "8. \*\*Never push to main"; do [ "$(grep -c "^$r" "$PB")" = 2 ] && [ "$(grep "^$r" "$PB" | sort -u | wc -l)" = 1 ] && grep -q "^$r" <<<"$ev" || exit 1; done'
+check "size budget: the short rules are under 2,300 characters (the full ones are over 2,800)" '[ "$("$ORCH" lead run --section short | wc -c)" -lt 2300 ] && [ "$("$ORCH" lead run --section rules | wc -c)" -gt 2800 ]'
+stpy 'st["lead_rules"] = None'
+ev=$("$ORCH" events 2>&1); ev2=$("$ORCH" events --peek 2>&1)
+check "a lead that was not given the rules (or was compacted) gets the full rules once, then the short form" 'grep -q "^## Hard rules" <<<"$ev" && grep -q "^## Rules in short" <<<"$ev2" && ! grep -q "^## Hard rules" <<<"$ev2"'
+out=$("$ORCH" lead run --section auto-dispatched)
+check "orch lead run --section finds a row that names several events (AUTO-DISPATCHED shares ESCALATED's row)" 'grep -q "^| \`ESCALATED Mn\`, \`AUTO-DISPATCHED Mn\`" <<<"$out"'
+check "orch config lead-compact and news-wake are saved and shown" '"$ORCH" config lead-compact off | qgrep -q "never compacts the lead" && "$ORCH" config | qgrep -q "^lead-compact: off" && "$ORCH" config lead-compact on >/dev/null && "$ORCH" config news-wake on | qgrep -q "wake the lead at once" && "$ORCH" config | qgrep -q "^news-wake: on" && "$ORCH" config news-wake off >/dev/null && "$ORCH" config | qgrep -q "^news-wake: off"'
+# a real run with a lead: news waits, and the lead gets /compact once after go, before its next wake-up
+TKP='# Plan: t\nBranch: feature/tkr\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: reviewer (agy)\n\n## [x] M5: e\nDepends on: none\nReview: yes\nOpen questions:\n- none\n\n## [x] M4: Totals\nDepends on: M5 (needs e)\nOpen questions:\n- none\n'
+newrepo tkr; echo "$APP" > "$FH/lead.dir"; echo "INR only" > "$FH/lead-answer"; touch "$FH/slow-review"; printf "$TKP" > .orchestrate/plan.md
+ORCH_LEAD_COMPACT_IDLE_S=1 timeout 180 "$ORCH" autopilot > "$WORK/tkr.log" 2>&1; code=$?
+check "the run lands everything" '[ $code -eq 0 ] && [ "$(status_of M5)$(status_of M4)" = mergedmerged ]'
+check "news never woke the lead on its own: every wake-up had something for it to do" 'python3 - "$FH/lead-events.log" <<'"'"'PY'"'"'
+import re, sys
+blocks = re.split(r"(?m)^(?=EVENTS for the lead)", open(sys.argv[1]).read())
+bad = [b.splitlines()[0] for b in blocks if b.startswith("EVENTS") and re.findall(r"(?m)^#\d+ (\S+)", b)
+       and all(k.rstrip(":") in ("MERGED", "AUTO-DISPATCHED", "ESCALATED") for k in re.findall(r"(?m)^#\d+ (\S+)", b))]
+sys.exit(1 if bad else 0)
+PY'
+check "…the news came with a later wake-up, SAY line and all, and every event was read" 'grep -q "^#[0-9]* MERGED M5" "$FH/lead-events.log" && grep -q "SAY: M5 (e) is done" "$FH/lead-events.log" && python3 -c "import json,sys;s=json.load(open(\".orchestrate/state.json\"));sys.exit(any(not e[\"read\"] for e in s[\"lead_events\"]))"'
+check "the lead got /compact once, after go, and orch story says so" '[ "$(grep -c "^lead /compact" "$FH/compacts.log")" = 1 ] && grep -q "the lead (lead) is idle after go: sent /compact" "$WORK/tkr.log" && grep -q "COMPACTED the lead (lead)" "$WORK/tkr.log" && "$ORCH" story | qgrep -q "the lead dispatched and stopped: orch sent it /compact"'
+check "…no wake-up was sent while it compacted, and the next wake-up gave it the full hard rules again" 'python3 - "$WORK/tkr.log" "$FH/lead-events.log" <<'"'"'PY'"'"'
+import re, sys
+log = open(sys.argv[1]).read().splitlines()
+s = next(i for i, l in enumerate(log) if "is idle after go: sent /compact" in l)
+e = next(i for i, l in enumerate(log) if "COMPACTED the lead" in l)
+if any("woke the lead" in l for l in log[s:e]):
+    sys.exit(1)
+blocks = re.split(r"(?m)^(?=EVENTS for the lead)", open(sys.argv[2]).read())[1:]
+sys.exit(0 if len(blocks) >= 2 and "## Hard rules" in blocks[1] else 1)
+PY'
+newrepo tkr2; echo "$APP" > "$FH/lead.dir"; echo "INR only" > "$FH/lead-answer"; touch "$FH/slow-review"; printf "${TKP/feature\/tkr/feature/tkr2}" > .orchestrate/plan.md
+ORCH_LEAD_COMPACT=0 ORCH_NEWS_WAKE=1 ORCH_LEAD_COMPACT_IDLE_S=1 timeout 180 "$ORCH" autopilot > "$WORK/tkr2.log" 2>&1; code=$?
+check "with lead-compact and news-wake set back: no /compact for the lead, and news wakes it on its own again" '[ $code -eq 0 ] && ! grep -q "^lead /compact" "$FH/compacts.log" 2>/dev/null && python3 - "$FH/lead-events.log" <<'"'"'PY'"'"'
+import re, sys
+blocks = re.split(r"(?m)^(?=EVENTS for the lead)", open(sys.argv[1]).read())
+sys.exit(0 if any(b.startswith("EVENTS") and re.findall(r"(?m)^#\d+ (\S+)", b) and all(k.rstrip(":") in ("MERGED", "AUTO-DISPATCHED", "ESCALATED") for k in re.findall(r"(?m)^#\d+ (\S+)", b)) for b in blocks) else 1)
+PY'
+check "skill descriptions are short and keep every trigger phrase" 'd=$(grep -h "^description:" "$ROOT"/skills/*/SKILL.md); [ ${#d} -lt 1100 ] && r=$(grep "^description:" "$ROOT/skills/orch-run/SKILL.md") && for w in orch-run "go," "start the run" "continue the plan" "orch events" "answers a question during a run"; do grep -qF "$w" <<<"$r" || exit 1; done && p=$(grep "^description:" "$ROOT/skills/orch-plan/SKILL.md") && for w in orch-plan "plan or orchestrate a feature" "quick: or full:" "says go"; do grep -qF "$w" <<<"$p" || exit 1; done && grep "^description:" "$ROOT/skills/orch-onboard/SKILL.md" | qgrep -q "orch-onboard"'
+qs=$("$ORCH" lead plan 2>&1); qq=$("$ORCH" lead plan quick 2>&1)
+check "a full plan no longer reads the quick run's own steps; orch lead plan quick prints them first" '! grep -q "Team: one coder, no reviewer" <<<"$qs" && grep -q "It prints the rest of these steps (team, fields, header, the plan format)" <<<"$qs" && grep -q "^## A quick run, step by step" <<<"$qq" && grep -q "Team: one coder, no reviewer" <<<"$qq" && grep -q "^Mode: quick$" <<<"$qq"'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

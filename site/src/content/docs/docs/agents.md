@@ -79,10 +79,20 @@ A coder's chat only needs its current milestone: every job orch gives it is writ
 Example: `claude-1` builds M2, and M2 lands. `claude-1` is idle, so orch sends `/compact`. Once herdr shows it idle again, it gets M4's `Read .orch-task/M4/task.md ...`. `orch story` says `claude-1 finished M2: orch sent /compact so its chat does not keep growing`.
 
 - **When:** only while herdr shows the agent idle and it holds no job: never in the middle of work. Before another milestone, or as soon as its milestone has landed.
-- **Not:** for a fix or review round of the **same** milestone (that chat is still useful), and never for the lead.
+- **Not:** for a fix or review round of the **same** milestone (that chat is still useful).
 - **Which tools:** Claude Code, Codex and AGY (1.2.15 or newer; an older AGY is skipped, and `orch story` says why). OpenCode, amp, Pi and Hermes are off until someone checks their command. Set `compact = "/compact"` for a kind in your `agents.toml` to turn it on there, or `compact = ""` to turn it off.
 - **Turn it off:** `orch config compact off` (or `ORCH_COMPACT=0`).
 - While it compacts, `orch status` shows the agent as `compacting`, and it gets no new work.
+
+### The lead: once, after go
+
+Planning fills the lead's chat: the plan playbook, the files it read, your answers. None of it is needed to run the plan: the plan is in `.orchestrate/plan.md`, and every wake-up (`orch events`) prints the rules and the steps the lead needs. So once per run, when the lead has dispatched and is idle, orch types its tool's compact command into the lead's pane. Wake-ups wait until it is done, and the next one gives the lead the full hard rules again. `orch story` says `the lead dispatched and stopped: orch sent it /compact ...`.
+
+- **Turn it off:** `orch config lead-compact off` (or `ORCH_LEAD_COMPACT=0`).
+
+### News that does not wake the lead
+
+`MERGED`, `AUTO-DISPATCHED` and `ESCALATED` leave the lead nothing to decide, so they do not wake it on their own. They wait in its queue and come with the next wake-up that needs it (a question, a failure, a held or ready milestone, at the latest ALL_DONE), and the lead gives their SAY lines then. The board, `orch view` and `orch story` show them at once. `orch config news-wake on` (or `ORCH_NEWS_WAKE=1`) wakes the lead for them again.
 
 ## Add your own agent
 
