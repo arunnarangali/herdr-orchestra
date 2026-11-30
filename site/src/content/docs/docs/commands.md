@@ -75,7 +75,8 @@ Run `orch` with no arguments for the full help.
 | `orch agents` | The agent registry: kinds, installed or not, roles, launch commands |
 | `orch agents launch <kind> [--model <id>]` | The command that starts `<kind>` with edits auto-approved, on a model |
 | `orch team <kind> [--coders N] [--models a,b] [--no-reviewer] [--prefix <name>]` | The plan's team built from one tool: coders over its catalog tiers and a reviewer, as `Workers:` / `Reviewer:` lines. While another run is going on this machine, the names start with the repo's name (`app-codex-1`); `--prefix` picks the start |
-| `orch team up [--dry-run]` | Open a pane for every agent in the plan that herdr can't find, in its folder, on its model, and name it |
+| `orch team up [--dry-run] [--here]` | Open a pane for every agent in the plan that herdr can't find, in its folder, on its model, and name it. The panes open in a herdr tab called `team`, as a grid of equal panes (at most 4 a tab), so the lead keeps its whole tab; `--here` splits next to the lead instead |
+| `orch team tidy [--dry-run]` | Move the coder and reviewer panes already open (by hand, or next to the lead) into that `team` tab grid. They keep running and keep their names; the lead's pane never moves |
 | `orch agents sync [kind...]` | Install the skills for every installed agent |
 | `orch agents check` | Check the skills are installed |
 | `orch doctor [kind]` | Check the installed agents against the real tools (plain `orch doctor` also checks the main guard) |

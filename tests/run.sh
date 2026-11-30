@@ -868,12 +868,12 @@ check "orch start shows the missing codex panes" 'grep -q "WORKER codex-2 .*herd
 out=$(printf '[codex]\nreview_launch = "codex --sandbox read-only"\n' > "$WORK/rev-agents.toml"; ORCH_AGENTS_FILE="$WORK/rev-agents.toml" "$ORCH" team up --dry-run 2>&1)
 check "team up starts the reviewer with the kind's review_launch, the coders with launch" 'grep -q "^WOULD   reviewer: .*codex --sandbox read-only --model gpt-6.2-sol -c model_reasoning_effort=medium" <<<"$out" && grep -q "^WOULD   codex-2: .*codex --approve-for-me .* --model gpt-6.2-sol -c model_reasoning_effort=low" <<<"$out"'
 out=$("$ORCH" team up --dry-run 2>&1)
-check "team up --dry-run only prints the commands" 'grep -q "^WOULD   codex-2: .*pane split --direction right --cwd .*app-wt/codex-2 --no-focus" <<<"$out" && [ ! -f "$FH/team.log" ]'
+check "team up --dry-run only prints the commands: a team tab, then the reviewer split beside the coder" 'grep -q "^WOULD   codex-2: new tab: .*tab create --workspace w1 --cwd .*app-wt/codex-2 --label team --no-focus" <<<"$out" && grep -q "^WOULD   reviewer: .*pane split .<codex-2>. --direction right --ratio 0.500 --cwd $APP --no-focus" <<<"$out" && [ ! -f "$FH/team.log" ]'
 out=$(ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
 check "team up skips the agent that already runs" 'grep -q "^ok      codex-1: already running" <<<"$out"'
 check "team up opens the coder in its own worktree, on its plan model and thinking level" '[ $code -eq 0 ] && grep -q "^OPENED  codex-2: pane w1:p2 in .*app-wt/codex-2 running \`codex --approve-for-me .* --model gpt-6.2-sol -c model_reasoning_effort=low\`" <<<"$out"'
 check "…and the Codex pane can reach herdr and write the repo .git (its sandbox blocks both otherwise)" 'grep -q "^OPENED  codex-2: .*sandbox_workspace_write.network_access=true -c .sandbox_workspace_write.writable_roots=\[\"$APP/.git\"\]. --model" <<<"$out"'
-check "the reviewer opens in the repo, below the coder, and is named" 'grep -q "split w1:p2 --direction down --cwd $APP --no-focus" "$FH/team.log" && grep -q "rename w1:p3 reviewer" "$FH/team.log"'
+check "the coder opens in a new herdr tab \"team\", the reviewer beside it (equal halves), in the repo, and is named" 'grep -q "^tab-create --workspace w1 --cwd .*app-wt/codex-2 --label team --no-focus" "$FH/team.log" && grep -q "split w1:p2 --direction right --ratio 0.500 --cwd $APP --no-focus" "$FH/team.log" && grep -q "rename w1:p3 reviewer" "$FH/team.log" && grep -q "^TAB     the team is in the herdr tab \"team\"" <<<"$out"'
 out=$("$ORCH" start 2>&1)
 check "after team up every agent is found" '! grep -q "NOT FOUND" <<<"$out"'
 out=$("$ORCH" team up 2>&1)
@@ -882,7 +882,7 @@ touch "$FH/codex-2.missing" "$FH/nodetect"
 out=$(ORCH_TEAM_WAIT_S=1 "$ORCH" team up 2>&1); code=$?
 # its pane (w1:p2) is still there in its own folder, so the agent is started again in it, not in a second pane
 check "an agent herdr never detects is reported with the rename command (exit 3)" '[ $code -eq 3 ] && grep -q "^WAITING codex-2: .*herdr agent rename w1:p2 codex-2" <<<"$out"'
-check "…and a coder's pane that is still there is used again, no second pane next to it" '[ "$(grep -c "^split " "$FH/team.log")" -eq 2 ] && [ "$(grep -c "^run w1:p2 " "$FH/team.log")" -eq 2 ]'
+check "…and a coder's pane that is still there is used again, no second pane next to it" '[ "$(grep -c "^split \|^tab-create " "$FH/team.log")" -eq 2 ] && [ "$(grep -c "^run w1:p2 " "$FH/team.log")" -eq 2 ]'
 rm -f "$FH/nodetect"
 check "playbook step 3 builds the team with orch team when the lead is alone" 'grep -q "orch team <your kind>" "$ROOT/playbooks/plan.md" && grep -q "orch team up" "$ROOT/playbooks/run.md"'
 
@@ -3039,6 +3039,65 @@ check "orch view app unlink removes it" '[ ! -e "$M" ] && grep -q "removed" <<<"
 "$ORCH" view plugin refresh >/dev/null 2>&1
 check "…and refresh never puts it back" '[ ! -e "$M" ]'
 "$ORCH" view plugin unlink >/dev/null 2>&1; unset XDG_CONFIG_HOME
+cd "$WORK" || exit
+
+echo "70. orch team up opens the team in a herdr tab of its own, as a grid of equal panes; orch team tidy"
+check "the grid: 1 full, 2 side by side, 3 = two on top + one full width, 4 = 2x2; at most 4 a tab, fewer on a small screen" 'python3 -c "
+import importlib.machinery, importlib.util
+l = importlib.machinery.SourceFileLoader(\"orch\", \"$ROOT/bin/orch\"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch\", l)); l.exec_module(m)
+g = m.team_grid
+assert [g(n, 190, 48)[1] for n in (1, 2, 3, 4)] == [[1], [2], [2, 1], [2, 2]], [g(n, 190, 48) for n in (1, 2, 3, 4)]
+assert g(6, 190, 48) == (4, [2, 2]), g(6, 190, 48)
+assert g(3, 100, 30) == (1, [1]), g(3, 100, 30)
+assert g(2, 100, 48) == (2, [1, 1]), g(2, 100, 48)
+assert g(3, 330, 48)[1] == [3] and g(4, 330, 48)[1] == [4], g(4, 330, 48)
+assert g(4, None, None) == (4, [2, 2]), g(4, None, None)
+calls = []
+def split(cur, d, r, slot):
+    calls.append((cur, d, round(r, 3), slot)); return f\"p{slot}\"
+assert m.build_grid([2, 1], lambda: \"p0\", split) == [\"p0\", \"p1\", \"p2\"]
+assert calls == [(\"p0\", \"down\", 0.5, 2), (\"p0\", \"right\", 0.5, 1)], calls
+calls.clear(); m.build_grid([3], lambda: \"p0\", split)
+assert calls == [(\"p0\", \"right\", 0.333, 1), (\"p1\", \"right\", 0.5, 2)], calls
+calls.clear(); assert m.build_grid([2, 2], lambda: None, split) == [None] * 4 and not calls
+import pathlib; m.ROOT = pathlib.Path(\"/w/backend\")
+assert m.team_tab_label(0, {}) == \"team\" and m.team_tab_label(1, {}) == \"team 2\"
+assert m.team_tab_label(0, {\"workspace\": \"/w\"}) == \"backend team\", m.team_tab_label(0, {\"workspace\": \"/w\"})
+"'
+GPLAN='# Plan: t\nBranch: feature/gr\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nLead: lead (codex: gpt-6.2-sol@medium)\nWorkers: WORKERS\nReviewer: reviewer (codex: gpt-6.2-sol@medium)\n\n## [x] M1: a\nDepends on: none\nOpen questions:\n- none\n'
+gteam(){  # gteam <repo> <n coders>: a codex team, every coder and the reviewer not open yet, the lead in pane w1:p1
+  newrepo "$1"; local ws="" i; for i in $(seq 1 "$2"); do ws="$ws${ws:+, }codex-$i (codex: gpt-6.2-sol@low)"; touch "$FH/codex-$i.missing"; done
+  printf "$GPLAN" | sed "s/WORKERS/$ws/" > .orchestrate/plan.md; touch "$FH/reviewer.missing"
+  echo "$APP" > "$FH/pane-w1:p1.cwd"; echo codex > "$FH/pane-w1:p1.kind"; echo codex > "$FH/pane-w1:p1.cmd"; echo w1:p1 > "$FH/lead.paneid"; echo 1 > "$FH/pane-seq"
+  "$ORCH" sync >/dev/null 2>&1; HERDR_PANE_ID=w1:p1 "$ORCH" start >/dev/null 2>&1; : > "$FH/team.log"
+}
+gteam gr3 2
+out=$(HERDR_PANE_ID=w1:p1 ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
+check "3 agents: one tab \"team\"; the two coders side by side on top, the reviewer full width below, all named" '[ $code -eq 0 ] && [ "$(grep -c "^tab-create .*--label team --no-focus" "$FH/team.log")" = 1 ] && grep -q "^split w1:p2 --direction down --ratio 0.500 --cwd $APP --no-focus" "$FH/team.log" && grep -q "^split w1:p2 --direction right --ratio 0.500 --cwd .*app-wt/codex-2 --no-focus" "$FH/team.log" && grep -q "^rename w1:p2 codex-1" "$FH/team.log" && grep -q "^rename w1:p3 reviewer" "$FH/team.log" && grep -q "^rename w1:p4 codex-2" "$FH/team.log"'
+check "…the lead's pane is never split, so it keeps its whole screen" '! grep -q "^split w1:p1\|^split --direction" "$FH/team.log" && grep -q "^TAB     the team is in the herdr tab \"team\", so the lead keeps its whole screen" <<<"$out"'
+gteam gr6 5
+out=$(HERDR_PANE_ID=w1:p1 ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
+check "6 agents: a 2x2 grid in \"team\", the other 2 side by side in \"team 2\" (the reviewer last)" '[ $code -eq 0 ] && grep -q "^tab-create .*app-wt/codex-1 --label team --no-focus" "$FH/team.log" && grep -q "^tab-create .*app-wt/codex-5 --label team 2 --no-focus" "$FH/team.log" && [ "$(grep -c "^split .* --direction down --ratio 0.500" "$FH/team.log")" = 1 ] && [ "$(grep -c "^split .* --direction right --ratio 0.500" "$FH/team.log")" = 3 ] && grep -q "^split w1:p6 --direction right --ratio 0.500 --cwd $APP " "$FH/team.log" && grep -q "the herdr tabs \"team\", \"team 2\"" <<<"$out" && [ "$(grep -c "^OPENED  " <<<"$out")" = 6 ]'
+gteam grs 2; echo "100 30" > "$FH/area"
+out=$(HERDR_PANE_ID=w1:p1 ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1)
+check "a small screen (100x30): one agent per tab, so each stays readable" '[ "$(grep -c "^tab-create " "$FH/team.log")" = 3 ] && ! grep -q "^split " "$FH/team.log" && grep -q "\"team\", \"team 2\", \"team 3\"" <<<"$out"'
+gteam grh 1
+out=$(HERDR_PANE_ID=w1:p1 ORCH_TEAM_WAIT_S=2 "$ORCH" team up --here 2>&1); code=$?
+check "team up --here splits next to the lead as before, no tab" '[ $code -eq 0 ] && ! grep -q "^tab-create" "$FH/team.log" && grep -q "^split --direction right --cwd .*app-wt/codex-1 --no-focus" "$FH/team.log" && grep -q "^split w1:p2 --direction down --cwd $APP --no-focus" "$FH/team.log"'
+gteam grn 1; touch "$FH/notabs"
+out=$(HERDR_PANE_ID=w1:p1 ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
+check "a herdr that can't make a tab: a NOTE, then the panes open next to this one, nothing lost" '[ $code -eq 0 ] && grep -q "^NOTE    herdr could not open a tab for the team (unknown command: tab)" <<<"$out" && grep -q "^split --direction right " "$FH/team.log" && grep -q "^OPENED  codex-1" <<<"$out" && grep -q "^OPENED  reviewer" <<<"$out"'
+rm -f "$FH/notabs"
+# tidy: the agents are open next to the lead (old layout); move them into the team tab
+gteam grt 2; rm -f "$FH"/*.missing
+echo w1:p2 > "$FH/codex-1.paneid"; echo w1:p3 > "$FH/codex-2.paneid"; echo w1:p4 > "$FH/reviewer.paneid"
+out=$(HERDR_PANE_ID=w1:p1 "$ORCH" team tidy --dry-run 2>&1)
+check "orch team tidy --dry-run prints the moves and moves nothing" 'grep -q "^WOULD   codex-1: .*pane move w1:p2 --new-tab --workspace w1 --label team --no-focus" <<<"$out" && grep -q "^WOULD   reviewer: .*pane move w1:p4 --tab .<tab team>. --split down --target-pane .<codex-1>. --ratio 0.500 --no-focus" <<<"$out" && ! grep -q "^move" "$FH/team.log"'
+out=$(HERDR_PANE_ID=w1:p1 "$ORCH" team tidy 2>&1); code=$?
+check "orch team tidy moves the coders and the reviewer into a \"team\" tab grid, never the lead" '[ $code -eq 0 ] && grep -q "^move w1:p2 --new-tab --workspace w1 --label team --no-focus" "$FH/team.log" && grep -q "^move w1:p4 --tab w1:t9 --split down --target-pane w1:p2 --ratio 0.500 --no-focus" "$FH/team.log" && grep -q "^move w1:p3 --tab w1:t9 --split right --target-pane w1:p2 --ratio 0.500 --no-focus" "$FH/team.log" && ! grep -q "^move w1:p1" "$FH/team.log" && grep -q "^TEAM TIDY: done; the team is in the herdr tab \"team\"" <<<"$out"'
+touch "$FH/codex-2.missing"; out=$(HERDR_PANE_ID=w1:p2 "$ORCH" team tidy 2>&1)
+check "tidy skips an agent herdr can't find and the pane it runs in" 'grep -q "^skip    codex-2: herdr can.t find it" <<<"$out" && grep -q "^skip    codex-1: pane w1:p2 is the lead.s (or this) pane" <<<"$out"'
+check "orch team --help shows team up --here and team tidy" '"$ORCH" help 2>&1 | grep -q "team tidy \[--dry-run\]" && "$ORCH" help 2>&1 | grep -q "team up \[--dry-run\] \[--here\]"'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"
