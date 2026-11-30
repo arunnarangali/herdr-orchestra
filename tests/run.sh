@@ -3027,6 +3027,17 @@ touch "$FH/noserver"; out=$("$ORCH" view plugin key prefix+i 2>&1); rm -f "$FH/n
 check "another key is added; when herdr can't reload, it says to restart herdr" 'grep -q "^key = \"prefix+i\"$" "$XDG_CONFIG_HOME/herdr/config.toml" && grep -q "new_tab" "$XDG_CONFIG_HOME/herdr/config.toml" && grep -q "restart herdr" <<<"$out"'
 rm -f "$XDG_CONFIG_HOME/herdr/config.toml"; out=$("$ORCH" view plugin key prefix+o 2>&1)
 check "a key herdr uses by default gets a warning" 'grep -q "WARN herdr uses prefix+o by default" <<<"$out"'
+out=$("$ORCH" view app link 2>&1)
+M="$XDG_CONFIG_HOME/herdr-app/mods/orch-board"
+check "orch view app link puts the board mod in the Herdr desktop app's mods folder and says how to open it" '[ -f "$M/mod.json" ] && [ -f "$M/main.js" ] && grep -q "orch: run board" <<<"$out" && grep -q "mod.open:orch-board" <<<"$out"'
+check "…the mod's palette entry opens it, and it starts orch board through herdr-core in a window" 'python3 -c "import json,sys;d=json.load(open(sys.argv[1]));e=d[\"palette\"][0];sys.exit(0 if d[\"place\"]==\"none\" and e[\"command\"]==\"mod.open\" and e[\"args\"]=={\"name\":\"orch-board\"} else 1)" "$M/mod.json" && grep -q "\"run\", \"--bg\", \"--json\"" "$M/main.js" && grep -q "exec orch board" "$M/main.js" && grep -q "openOverlay" "$M/main.js"'
+if command -v node >/dev/null; then check "…its main.js parses as JavaScript" 'node --check "$M/main.js"'; fi
+echo "// old" > "$M/main.js"; "$ORCH" view plugin refresh >/dev/null 2>&1
+check "orch view plugin refresh (run by every install) updates an installed app mod" 'grep -q "exec orch board" "$M/main.js"'
+out=$("$ORCH" view app unlink 2>&1)
+check "orch view app unlink removes it" '[ ! -e "$M" ] && grep -q "removed" <<<"$out"'
+"$ORCH" view plugin refresh >/dev/null 2>&1
+check "…and refresh never puts it back" '[ ! -e "$M" ]'
 "$ORCH" view plugin unlink >/dev/null 2>&1; unset XDG_CONFIG_HOME
 cd "$WORK" || exit
 

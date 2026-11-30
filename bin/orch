@@ -9511,6 +9511,36 @@ def board_plugin_dir():
     return cur if installed and cur.is_dir() else asset("view/herdr-plugin")
 
 
+APP_MOD_NAME = "orch-board"
+
+
+def herdr_app_mods_dir():
+    """The Herdr desktop app's mods folder ($XDG_CONFIG_HOME or ~/.config, then herdr-app/mods)."""
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "herdr-app" / "mods"
+
+
+def app_mod_install(quiet=False):
+    """Copy the board mod into the desktop app's mods folder (the app reloads a saved mod by itself). A copy, not a
+    link: every install refreshes it (`orch view plugin refresh`), so updates reach the app too."""
+    src = asset(f"view/herdr-app-mod/{APP_MOD_NAME}")
+    if not src:
+        die(f"view/herdr-app-mod/{APP_MOD_NAME} not found next to orch or in the install")
+    dest = herdr_app_mods_dir() / APP_MOD_NAME
+    dest.mkdir(parents=True, exist_ok=True)
+    for f in src.iterdir():
+        if f.is_file():
+            shutil.copyfile(f, dest / f.name)
+    if not quiet:
+        print(f"installed the orch board mod for the Herdr desktop app: {dest}\n"
+              f"In the app: Ctrl+Shift+P (Cmd+Shift+P on macOS) -> \"orch: run board\". It opens the board for the "
+              f"folder of the terminal you were in; q or the x closes it.\n"
+              f"For a key, add to ~/.config/herdr-app/keys.json under \"global\": "
+              f"\"ctrl-shift-b\": \"mod.open:{APP_MOD_NAME}\" (Ctrl+Shift+P shows whether a key is free).\n"
+              f"Undo with `orch view app unlink`.")
+    return dest
+
+
 def board_plugin_linked():
     """True when the board plugin was linked: by this version (remembered in settings) or by an older one, which
     left no note, so herdr's own plugin list is asked too."""
@@ -9544,7 +9574,7 @@ def board_plugin_link(d):
 
 def cmd_view(args):
     """orch view [--lan] [--port N] [--no-open] [--bg] -> the run as a live picture in your browser (view only).
-    orch view stop | status | herdr-config | plugin link|key|unlink|refresh"""
+    orch view stop | status | herdr-config | plugin link|key|unlink|refresh | app link|unlink"""
     sub = args[0] if args and not args[0].startswith("-") else None
     if sub == "status":
         v = view_info()
@@ -9566,6 +9596,20 @@ def cmd_view(args):
     if sub == "herdr-config":
         print(SIDEBAR_CONFIG, end="")
         return
+    if sub == "app":
+        act = args[1] if len(args) > 1 else ""
+        if act == "link":
+            app_mod_install()
+            return
+        if act == "unlink":
+            dest = herdr_app_mods_dir() / APP_MOD_NAME
+            if dest.is_dir():
+                shutil.rmtree(dest)
+                print(f"removed {dest}")
+            else:
+                print("the orch board mod is not installed in the Herdr desktop app")
+            return
+        die("usage: orch view app link|unlink   (the Herdr desktop app's board mod)")
     if sub == "plugin":
         act = args[1] if len(args) > 1 else ""
         d = board_plugin_dir()
@@ -9577,6 +9621,9 @@ def cmd_view(args):
                 print(f"board popup plugin re-linked to {d}" if r.returncode == 0
                       else f"WARN could not re-link the board popup plugin: {(r.stdout + r.stderr).strip()} "
                            f"(run `orch view plugin link`)")
+            if (herdr_app_mods_dir() / APP_MOD_NAME / "mod.json").is_file():     # the desktop app's board mod
+                with contextlib.suppress(OSError, SystemExit):
+                    print(f"desktop app board mod updated: {app_mod_install(quiet=True)}")
             return
         if act == "link":
             if not d:
@@ -9605,7 +9652,7 @@ def cmd_view(args):
         die("usage: orch view plugin link|key [<key>]|unlink|refresh   (herdr 0.7.4 or newer)")
     if sub:
         die(f"unknown `orch view {sub}` — use: orch view [--lan] [--port N] [--no-open] [--bg] | stop | status | "
-            f"herdr-config | plugin link|key|unlink|refresh")
+            f"herdr-config | plugin link|key|unlink|refresh | app link|unlink")
     lan = "--lan" in args
     port = 0
     if "--port" in args:
@@ -10637,7 +10684,7 @@ USAGE = """usage: orch <command> [args]
   view [--lan] [--port N] [--no-open] [--bg]
                            the run as a live picture in your browser (view only): milestone graph, agents, details,
                            "needs you" alert, time and cost, replay. --lan: also from your phone, with a secret link
-  view stop|status|herdr-config|plugin link|key|unlink|refresh
+  view stop|status|herdr-config|plugin link|key|unlink|refresh|app link|unlink
                            stop it / show its link / sidebar lines for herdr's config / the optional herdr plugin
   board [--once]           the run as text, redrawn when it changes: for a herdr pane or popup (any terminal);
                            [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff
