@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.44.2] - 2026-11-30
+
+Project setup no longer asks about agents you are not using. A Codex lead ran `/orch-plan`, and the setup question offered "add a local link from .agent/skills to .agents/skills so Antigravity sees the repo's skills". Antigravity was installed on the machine, but nobody used it in that project. orch checked every agent installed on the machine, not the agents in this team.
+
+Example: Codex leads, and only Codex panes are open on the repo. Before, `orch lead onboard` listed "agy can't see the 2 skill(s) in .agents/skills" and the lead offered an Antigravity link. Now it says "Agents in this team: codex (... left out: agy, claude)", checks only Codex, and when nothing is missing for Codex it doesn't ask at all.
+
+### Fixed
+- **Project setup checks only the agents in this team.** The team is the agent running the command (the lead) and the agents herdr shows open on this repo or its worktrees. Installed tools that are not in the team (Antigravity, Claude Code, Pi, ...) get no folder-link gap and no `AGENTS.md`/`CLAUDE.md` choice made for them, and are never named in the setup question. When orch can't tell the team (not in herdr, unknown agent), it checks every installed agent, as before.
+- `orch onboard --all` checks every installed agent. `orch onboard link` still checks every installed agent before it links, so a link never makes any agent see a skill twice. `ORCH_ONBOARD_TEAM=codex,claude` names the team by hand.
+- The onboard playbook tells the lead to name only the agents in the team, and its examples no longer assume Codex and AGY.
+
 ## [6.44.1] - 2026-11-29
 
 A held milestone no longer always stops the run for you. orch now has two kinds of hold. The lead may approve the everyday ones itself, after reading the change and giving a reason. The dangerous ones still wait for you, and you can say "approve Mn" in the lead's chat instead of going to a shell.

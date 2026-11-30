@@ -6,6 +6,7 @@ Hard rules:
 - **Never create a skill whose name an agent already sees** (in the repo or its home folder): `orch onboard skills` lists the repo's.
 - **No outside skill packs.** Never download, install or suggest one. You only write short skills from this repo's own code.
 - **Never push to main** or merge a PR, even if the developer asks. Shared setup goes on its own branch with a PR that a person merges.
+- **Name only the agents in this team.** WHAT ORCH FOUND lists the agents it checked: the agent you are and the agents open on this repo. Never offer a link, a rule file or a skill for an agent that is not on that list (no "so Antigravity sees ..." on a Codex-only team), and never name one in your questions. Nothing applies to this team: don't ask about it.
 
 ## 1. Look (read-only, a few minutes at most)
 - Read the rule files listed above, `README`, and 3 to 5 real files that show how this repo works: one page or route, one API handler, one database change or migration, one test. Run `orch onboard skills` to see what the existing skills cover.
@@ -20,14 +21,14 @@ Make one short list. Each item is a file you would write, and only when somethin
   <!-- /orch-onboard -->
   ```
 - **A new skill** for a topic this repo does often and no existing skill covers (match on the name and the description: `frontend-developer` already covers Next.js pages, so no "nextjs" skill). Only when the folder list above says **no project skills**, or for a clear gap. Each skill is about THIS repo: real folder names, real commands, the pattern to copy and one example file to look at, at most 80 lines. Example for a Next.js + Supabase repo: `supabase-changes` ("Use when adding or changing a table: migrations live in supabase/migrations, every table gets RLS rules, run `supabase db diff` ..."). Never a general best-practices essay. At most 3 new skills.
-- **A folder link** when an agent can't see the skills (the gap says `<agent> can't see ...`): `orch onboard link <its folder> <folder with the skills>`, for example `orch onboard link .agents/skills .agent/skills` so Codex sees the same skills as AGY. One copy, no files copied.
+- **A folder link** when an agent can't see the skills (the gap says `<agent> can't see ...`): `orch onboard link <its folder> <folder with the skills>`, for example `orch onboard link .agents/skills .agent/skills` when Codex is in the team and the skills are in `.agent/skills`. One copy, no files copied. No `can't see` gap: no link item.
 - **Skills that clash with orch** (the gap lists them): nothing to write. orch tells coders not to use them during a run; the skills stay as they are. Offer it as an item that is ticked by default.
 
 Where do the new skills go: in the skill folder the repo already uses (the `Project skills:` line above), else `.agents/skills`. If the team has an agent that doesn't read that folder, add the link item too.
 
 ## 3. Ask once, in the picker
 Use your question picker (the `QUESTION PICKER` line above names it; chat when there is none) with two questions:
-1. **What should I set up?** Multi-select: each item from step 2 as a short line (`AGENTS.md with npm test / lint / build`, `New skill supabase-changes: how this repo adds tables`, `Link .agents/skills -> .agent/skills so Codex sees your 21 skills`, `Tell coders to skip 4 skills that clash with orch`). Recommended: all ticked. Plus **Skip: don't set up this project**.
+1. **What should I set up?** Multi-select: each item from step 2 as a short line (`AGENTS.md with npm test / lint / build`, `New skill supabase-changes: how this repo adds tables`, `Link .agents/skills -> .agent/skills so Codex sees your 21 skills` (only when the gap names that agent), `Tell coders to skip 4 skills that clash with orch`). Recommended: all ticked. Plus **Skip: don't set up this project**.
 2. **Where should it go?**
    - **Only for me** (recommended for a company or team repo, or when the repo's remote is not the developer's own): the files stay in this folder, hidden from git on this machine only (`.git/info/exclude`; the repo's `.gitignore` is not touched). Nothing is committed, teammates never see them.
    - **Share with the repo** (recommended for the developer's own project): the files go on branch `orch/onboard` with a PR; the developer merges it.
