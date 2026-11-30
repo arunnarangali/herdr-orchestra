@@ -102,7 +102,23 @@ Go down this list. Each step shows where the problem is.
 | The popup flashes and closes | The board stopped with an error | Read `~/.local/share/herdr-orchestra/board-error.log` and `board-last-close.log`, or run `orch board` in that repo in a normal pane to see the error. |
 | The popup still acts like an older orch after `orch update` | Herdr keeps the plugin folder it was given | `orch view plugin refresh` (the installer runs it for you), or `orch view plugin unlink` then `orch view plugin link`. The `v6.x.y` folder in `link`'s output is normal: Herdr stores the real folder. |
 | The board opens but shows an old run, or none | It shows what `.orchestrate/state.json` holds | See the next section. |
-| You use the Herdr **desktop app** (herdr-app), not Herdr in a terminal | The desktop app has no plugins or prefix key: its add-ons are JavaScript "mods", and it runs terminals on herdr-core (`hc`) | The popup and `prefix+a` work only in Herdr in a terminal. In a desktop-app terminal, run `orch board` itself. orch runs need Herdr in a terminal. |
+| You use the Herdr **desktop app** (herdr-app), not Herdr in a terminal | The desktop app has no Herdr plugins and no prefix key | Use the app's own board below (`orch view app link`). |
+
+## The board in the Herdr desktop app
+
+The Herdr desktop app (herdr-app) has its own kind of add-on, called a mod, and its own command palette. orch ships a board mod for it:
+
+```
+orch view app link       # undo: orch view app unlink
+```
+
+Then in the app press Ctrl+Shift+P (Cmd+Shift+P on macOS) and pick **orch: run board**. The board opens in a window over your tabs, for the repo of the terminal you were in. `q` in the board, or the ✕ in its title bar, closes it. For a key, add a line to `~/.config/herdr-app/keys.json` under `"global"` (Ctrl+Shift+P shows whether a key is free):
+
+```json
+"ctrl-shift-b": "mod.open:orch-board"
+```
+
+The app runs its terminals on herdr-core (`hc`), so orch starts the board there. Every orch install updates the mod. Two things stay in Herdr in a terminal: `Enter` on an agent can't jump to its pane, and a full orch run (lead, coders, wake-ups) needs Herdr in a terminal. You can run `herdr` itself in one of the app's terminals. If the board doesn't start, the window says why. `orch board` in any app terminal works too.
 
 ## When the view shows an old run
 

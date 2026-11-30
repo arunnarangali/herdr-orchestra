@@ -1,0 +1,18 @@
+{
+  "place": "none",
+  "title": "orch board",
+  "overlay": {
+    "width": 460,
+    "height": 150
+  },
+  "palette": [
+    {
+      "title": "orch: run board",
+      "command": "mod.open",
+      "args": {
+        "name": "orch-board"
+      },
+      "words": "orch herdr-orchestra board run milestones"
+    }
+  ]
+}
