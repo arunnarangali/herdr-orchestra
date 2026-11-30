@@ -2724,6 +2724,19 @@ printf '# Agents\nUse the app router.\n' > AGENTS.md
 git add -A && git commit -qm skills
 out=$(OB onboard --json)
 check "skills already there: only the real gaps (Codex can't see them, no commands written down), clash listed" 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); ids=[g[\"id\"] for g in r[\"gaps\"]]; assert r[\"decide\"]==\"gaps\" and \"link:codex\" in ids and \"link:agy\" not in ids and \"commands\" in ids and \"skills\" not in ids and \"agents-md\" not in ids and list(r[\"clash\"])==[\"using-git-worktrees\"] and r[\"agents\"][\"agy\"][\"sees\"]==2 and r[\"agents\"][\"codex\"][\"sees\"]==0, r" "$out"'
+OBT(){ OB onboard --json "$@" | python3 -c "import json,sys; r=json.load(sys.stdin); print(sorted(r['agents']), sorted(g['id'] for g in r['gaps']), r['not_in_team'])"; }
+check "a Codex lead with no other agent open: only Codex is checked and named, Antigravity (installed) left out" '[ "$(ORCH_AGENT=codex OBT)" = "['"'"'codex'"'"'] ['"'"'clash'"'"', '"'"'commands'"'"', '"'"'link:codex'"'"'] ['"'"'agy'"'"', '"'"'claude'"'"', '"'"'hermes'"'"']" ]'
+check "an Antigravity lead that already sees the skills: no link offered for Codex, which is not in the team" 'out=$(ORCH_AGENT=agy OBT); grep -q "^\[.agy.\] " <<<"$out" && ! grep -q "link:" <<<"$out"'
+out=$(ORCH_AGENT=agy OB lead onboard 2>&1)
+check "orch lead onboard says which agents are in the team and which were left out, and the playbook forbids naming others" 'grep -q "^  Agents in this team: agy (only these are checked and named; installed but not in this team, left out: claude, codex, hermes" <<<"$out" && ! grep -q "^  codex reads" <<<"$out" && ! grep -q "codex can.t see" <<<"$out" && grep -q "Name only the agents in this team" <<<"$out"'
+check "orch onboard --all checks every installed agent again" 'ORCH_AGENT=agy OBT --all | qgrep -q "link:codex" && ORCH_AGENT=agy OBT --all | qgrep -q "\[\]$"'
+mkdir -p "$FH"; rm -f "$FH"/pane-*.cwd "$FH"/pane-*.kind
+echo "$PWD" > "$FH/pane-w7:p1.cwd"; echo codex > "$FH/pane-w7:p1.kind"
+echo "$WORK/elsewhere" > "$FH/pane-w7:p2.cwd"; echo agy > "$FH/pane-w7:p2.kind"
+check "inside herdr: the agents open on this repo are the team, an agent open on another folder is not" '[ "$(HERDR_ENV=1 OBT | cut -d" " -f1)" = "['"'"'codex'"'"']" ]'
+echo "$PWD/src" > "$FH/pane-w7:p2.cwd"
+check "…and an Antigravity pane in this repo joins it" 'HERDR_ENV=1 OBT | qgrep -q "^\[.agy., .codex.\]"'
+rm -f "$FH"/pane-w7*
 check "orch onboard skills lists them with what each is for, the clash marked" 'OB onboard skills | qgrep -q "^using-git-worktrees (.agent/skills/using-git-worktrees) \[clashes with orch in a run\]: Use when starting feature work: creates isolated git worktrees" && OB onboard skills | qgrep -q "^frontend-developer (.agent/skills/frontend-developer): Use when building screens"'
 out=$(OB onboard link .agents/skills .agent/skills 2>&1)
 check "orch onboard link: one relative folder link, so Codex sees the same skills (no copy)" 'grep -q "^LINKED .agents/skills -> .agent/skills" <<<"$out" && [ "$(readlink .agents/skills)" = "../.agent/skills" ] && OB onboard --json | python3 -c "import json,sys; r=json.load(sys.stdin); assert r[\"agents\"][\"codex\"][\"sees\"]==2 and len(r[\"skills\"])==2 and not any(g[\"id\"]==\"link:codex\" for g in r[\"gaps\"]), r"'

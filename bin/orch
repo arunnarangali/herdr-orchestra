@@ -5240,16 +5240,56 @@ def is_tracked(root, rel):
     return git("ls-files", "--error-unmatch", "--", rel, cwd=root, check=False).returncode == 0
 
 
-def onboard_scan(root, reg=None):
+AGENT_KIND_NAMES = {"antigravity": "agy", "gemini": "agy", "claude-code": "claude", "claude_code": "claude"}
+
+
+def onboard_team(root):
+    """The agent kinds in use for this repo: the lead (the agent running this command) and every herdr pane whose
+    folder is this repo or one of its worktrees. Empty when orch can't tell (no agent mark, not inside herdr)."""
+    kinds = set()
+    with contextlib.suppress(Exception):
+        lk = lead_kind()
+        if lk:
+            kinds.add(lk)
+    if os.environ.get("ORCH_ONBOARD_TEAM") is not None:      # tests and scripts: name the team by hand
+        return {k.strip().lower() for k in os.environ["ORCH_ONBOARD_TEAM"].split(",") if k.strip()} | kinds
+    if not (os.environ.get("HERDR_ENV") or os.environ.get("HERDR_PANE_ID")):
+        return kinds
+    common = None
+    with contextlib.suppress(Exception):
+        common = os.path.realpath(git_common_dir(root) or "")
+    with contextlib.suppress(Exception):
+        for p in (herdr_panes() or {}).values():
+            kind = p.get("kind")
+            if not kind:
+                continue
+            for c in p.get("cwds", []):
+                here = _inside(c, root)
+                if not here and common and os.path.isdir(c):
+                    gd = git_common_dir(c)
+                    here = bool(gd) and os.path.realpath(gd) == common
+                if here:
+                    kinds.add(AGENT_KIND_NAMES.get(kind, kind))
+                    break
+    return kinds
+
+
+def onboard_scan(root, reg=None, everyone=False):
     """The whole look at one repo, as a dict (`orch onboard --json`): stack, commands, rule files, skills, what each
-    installed agent sees, the gaps, and what to do now: full (no project skills: set it up), gaps (never set up, and
-    something is missing), quiet (set up or skipped before, or nothing missing)."""
+    agent in use sees, the gaps, and what to do now: full (no project skills: set it up), gaps (never set up, and
+    something is missing), quiet (set up or skipped before, or nothing missing).
+    Only the agents in use are checked (the lead and the panes open on this repo, see onboard_team): a tool that is
+    installed but not in this team (Antigravity on a Codex-only team) gets no gap and is never named. When orch can't
+    tell the team, or `everyone` (`orch onboard --all`), every installed agent is checked."""
     root = Path(root)
     reg = reg if reg is not None else (registry(required=False) or {})
     stack, cmds, pm = stack_of(root)
     rules = rule_files(root)
     skills = project_skills(root, reg)
-    installed = {k: v for k, v in reg.items() if shutil.which(v.get("binary", k))}
+    on_path = {k: v for k, v in reg.items() if shutil.which(v.get("binary", k))}
+    team = set() if everyone else onboard_team(root)
+    installed = {k: v for k, v in on_path.items() if k in team} if team & set(on_path) else on_path
+    left_out = sorted(set(on_path) - set(installed))
     agents = {k: agent_project_view(root, k, v, skills) for k, v in sorted(installed.items())}
     clashes = clash_skills(skills)
     rules_text = ""
@@ -5290,7 +5330,7 @@ def onboard_scan(root, reg=None):
             "skills": [{k: s[k] for k in ("name", "description", "path")} for s in skills],
             "agents": {k: {"reads": a["reads"], "sees": len(a["skills"]), "twice": a["twice"]} for k, a in agents.items()},
             "clash": clashes, "gaps": gaps, "state": st.get("status") or "never", "when": st.get("when"),
-            "decide": decide}
+            "decide": decide, "team": sorted(installed) if left_out else None, "not_in_team": left_out}
 
 
 def onboard_report_lines(r):
@@ -5299,6 +5339,9 @@ def onboard_report_lines(r):
            f"Rule files: {', '.join(r['rules']) or 'none'}",
            f"Project skills: {len(r['skills'])}" + (f" ({', '.join(sorted({s['path'].rsplit('/', 1)[0] for s in r['skills']}))})"
                                                    if r["skills"] else "")]
+    if r.get("not_in_team"):
+        out.append(f"Agents in this team: {', '.join(r['team'])} (only these are checked and named; installed but not "
+                   f"in this team, left out: {', '.join(r['not_in_team'])}; `orch onboard --all` checks them too)")
     for k, a in r["agents"].items():
         out.append(f"  {k} reads {', '.join(a['reads']) or 'no project folder (not known)'}: sees {a['sees']}"
                    + (f", TWICE: {', '.join(a['twice'])}" if a["twice"] else ""))
@@ -5377,7 +5420,7 @@ def onboard_links(root, d):
 
 
 def cmd_onboard(args):
-    """orch onboard [scan] [--json] | skills [--json] | check | link <folder> <to> | done --mode local|shared [paths]
+    """orch onboard [scan] [--json] [--all] | skills [--json] | check | link <folder> <to> | done --mode local|shared [paths]
     | skip | status."""
     args = list(args)
     root = onboard_root() or die("not inside a git repository")
@@ -5385,7 +5428,7 @@ def cmd_onboard(args):
     rest = args[1:] if args and not args[0].startswith("-") else args
     reg = registry(required=False) or {}
     if sub == "scan":
-        r = onboard_scan(root, reg)
+        r = onboard_scan(root, reg, everyone="--all" in rest)
         if "--json" in rest:
             print(json.dumps(r, indent=2))
             return
@@ -5428,7 +5471,7 @@ def cmd_onboard(args):
             die(f"{link} already exists: orch never replaces a folder (put the skills in one of them by hand)")
         lp.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(os.path.relpath(tp, lp.parent), lp)
-        twice = {k: a["twice"] for k, a in onboard_scan(root, reg)["agents"].items() if a["twice"]}
+        twice = {k: a["twice"] for k, a in onboard_scan(root, reg, everyone=True)["agents"].items() if a["twice"]}
         if twice:
             lp.unlink()
             die("not linked: then " + "; ".join(f"{k} would see {', '.join(n)} twice" for k, n in twice.items()))
@@ -10422,8 +10465,9 @@ USAGE = """usage: orch <command> [args]
   lead run --section <EVENT|ALL_DONE|rules>   one part of the run playbook (orch events prints these for you)
   lead onboard             the setup playbook: set this project up for its agents (rules, skills) with the
                            developer's tick; `orch lead plan` points the lead to it when a project needs it
-  onboard [--json]         what the project has for its agents: stack, commands, rule files, the skills each
-                           installed agent sees, and what is missing (no AI, changes nothing)
+  onboard [--json] [--all] what the project has for its agents: stack, commands, rule files, the skills each
+                           agent in this team sees (the lead and the panes open on this repo; --all: every
+                           installed agent), and what is missing (no AI, changes nothing)
   onboard skills|check|status   the project's skills (for a milestone's `Skills:`) / skills an agent sees twice /
                            what setup did here
   onboard link <folder> <to>    one folder link so another agent sees the same skills (.agents/skills -> .agent/skills)
@@ -11808,8 +11852,7 @@ def lead_kind():
     if not kind and os.environ.get("HERDR_PANE_ID"):
         with contextlib.suppress(Exception):
             kind = ((herdr_panes() or {}).get(os.environ["HERDR_PANE_ID"]) or {}).get("kind")
-    names = {"antigravity": "agy", "gemini": "agy", "claude-code": "claude", "claude_code": "claude"}
-    return names.get(kind, kind) if kind else None
+    return AGENT_KIND_NAMES.get(kind, kind) if kind else None
 
 
 def _ancestor_args():
