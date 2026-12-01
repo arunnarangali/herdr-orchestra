@@ -6,7 +6,7 @@ Hard rules:
 - **Never create a skill whose name an agent already sees** (in the repo or its home folder): `orch onboard skills` lists the repo's.
 - **No outside skill packs.** Never download, install or suggest one. You only write short skills from this repo's own code.
 - **Never push to main** or merge a PR, even if the developer asks. Shared setup goes on its own branch with a PR that a person merges.
-- **Name only the agents in this team.** WHAT ORCH FOUND lists the agents it checked: the agent you are and the agents open on this repo. Never offer a link, a rule file or a skill for an agent that is not on that list (no "so Antigravity sees ..." on a Codex-only team), and never name one in your questions. Nothing applies to this team: don't ask about it.
+- **Name only the agents in this team.** WHAT ORCH FOUND lists the agents it checked: the agent you are and the agents open on this repo. Never offer a link, a rule file or a skill for an agent that is not on that list (no "so <agent> sees ..." for an agent outside the team), and never name one in your questions. Nothing applies to this team: don't ask about it.
 
 ## 1. Look (read-only, a few minutes at most)
 - Read the rule files listed above, `README`, and 3 to 5 real files that show how this repo works: one page or route, one API handler, one database change or migration, one test. Run `orch onboard skills` to see what the existing skills cover.

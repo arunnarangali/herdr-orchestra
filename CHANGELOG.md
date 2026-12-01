@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.47.3] - 2026-12-02
+
+The shared lead playbooks no longer name any agent. Every lead (Claude Code, Codex, AGY, Pi, OpenCode or any other) reads the same `orch lead plan` and `orch lead run` text, and that text listed every agent's picker tool ("`AskUserQuestion` in Claude Code, `request_user_input` in Codex, `ask_question` in Antigravity…"), one agent's limit ("Claude Code takes 4 at a time"), one agent's error ("Codex's unavailable in Default mode") and "e.g. `ask_question` in Antigravity" for "Keep this team?". Now each agent's tool name and limits come only from the one `QUESTION PICKER` line orch prints for the agent that is running (unchanged since 6.29.0), and the shared text just says "use the picker that line names".
+
+Example: an AGY lead running /orch-plan still reads `QUESTION PICKER you are Antigravity: ask step 2a's questions with your built-in ask_question tool…` first, and asks in the same picker as before. A Claude Code lead reads `AskUserQuestion (1 to 4 questions per call…)` there instead of in the shared text.
+
+### Changed
+- `playbooks/plan.md`: step 2a, the no-picker case, step 10 ("command output is folded away", "Keep this team?"), the research helper and `orch lead check` lines name no agent or tool; the picker limit and "saves the file itself" point to the `QUESTION PICKER` line.
+- `playbooks/run.md`: the first line and "Swap a coder" name no agent. `playbooks/onboard.md`: the "name only the agents in this team" example names no agent.
+
+### Tests
+- Section 63: the plan and run playbooks contain no agent name or picker tool name, and Claude Code, AGY, Pi and OpenCode each still get their own picker by name (Codex's on, off and unknown cases were already checked).
+
 ## [6.47.2] - 2026-12-02
 
 The reviewer is no longer optional in a full run, and it checks security every time. Before, a milestone was reviewed only when the plan said `Review: yes` (the default was no), a full plan could say `Reviewer: none`, and the review prompt mentioned "security" as one word in a list. Example: a milestone that adds `GET /orders/:id` with no check that the order belongs to the logged-in user could land after a green check, unreviewed, when the lead had marked it `Review: no`.
