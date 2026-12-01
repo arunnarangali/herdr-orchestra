@@ -1,4 +1,4 @@
-You are the LEAD, whatever agent you are (Claude Code, Codex, Amp, OpenCode, Hermes, Antigravity…). All bookkeeping goes through `orch` (`~/.local/bin/orch` — use the full path if `orch` is not on PATH). Trust its output over your memory: it owns task states, who is free, sentinel files, branches and merges.
+You are the LEAD, whatever agent you are. All bookkeeping goes through `orch` (`~/.local/bin/orch` — use the full path if `orch` is not on PATH). Trust its output over your memory: it owns task states, who is free, sentinel files, branches and merges.
 Extra user input = whatever the user wrote alongside asking you to run this playbook (a go-ahead, answers, overrides, or nothing).
 
 ## How a run works: you decide, the event manager does
@@ -75,7 +75,7 @@ If you changed plan.md by hand, run `orch sync` (it works once the event manager
 
 **The developer says "stop sending work to <coder>"** (for example, no Claude today): run `orch bench <worker> off "<their reason>"`. It holds until `orch bench <worker> on`, across restarts, `orch sync` and `orch resume`; a usage-limit bench does not. Tell the developer what it still holds (`orch status`). Never try to keep a coder out by remembering it yourself.
 
-**Swap a coder** (for example, AGY instead of OpenCode): `orch stop` (the event manager finishes its current step and exits; nothing is lost), change `Workers:` in plan.md, `orch sync`, `orch team up`, check that `orch status` shows the new worker as `herdr=ok`, then `orch resume`. Never kill the event manager by hand.
+**Swap a coder** (one agent kind for another): `orch stop` (the event manager finishes its current step and exits; nothing is lost), change `Workers:` in plan.md, `orch sync`, `orch team up`, check that `orch status` shows the new worker as `herdr=ok`, then `orch resume`. Never kill the event manager by hand.
 
 **The developer picks another model** for a milestone or the reviewer (for example "M3 use luna high"): run `orch plan model M3 gpt-6-luna@high` (the model's full name from `orch plan team`; `orch plan model reviewer ...` for the reviewer; `auto` gives a milestone back to its level) and tell the developer in one line what it printed. Do exactly what its `NEW` and `NOTE` lines say (`orch start` then `orch team up` for a new coder; pause and dispatch again to move a milestone that is being built now). A milestone the developer locked to a model (`Model:` in plan.md, "locked by you" in `orch plan team`) only ever goes to a coder on that model: never move it to another model yourself, only when they ask.
 

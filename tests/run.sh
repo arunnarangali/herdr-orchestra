@@ -1738,8 +1738,8 @@ if node -e 'process.exit(process.features && process.features.typescript ? 0 : 1
 fi
 echo "48c. native question pickers: the lead asks in its agent's own picker (Pi: orch_ask), chat stays the fallback"
 out=$("$ORCH" lead plan 2>&1)
-check "the plan playbook has the native question rule: a picker when there is one, for every agent" 'grep -q "native question rule" <<<"$out" && for t in AskUserQuestion "\`question\` in OpenCode" request_user_input orch_ask Antigravity; do grep -q "$t" <<<"$out" || { echo "missing $t"; exit 1; }; done'
-check "…answers go to questions.md under ## Answers, and planning goes straight on" 'grep -q "under \`## Answers\` in \`.orchestrate/questions.md\` (\`orch_ask\` saves the file itself), then go straight on" <<<"$out"'
+check "the plan playbook has the native question rule: a picker when there is one, for every agent" 'grep -q "native question rule" <<<"$out" && for t in AskUserQuestion "\`question\` (OpenCode)" request_user_input orch_ask Antigravity; do grep -q "$t" <<<"$out" || { echo "missing $t"; exit 1; }; done'
+check "…answers go to questions.md under ## Answers, and planning goes straight on" 'grep -q "under \`## Answers\` in \`.orchestrate/questions.md\` (skip this when the \`QUESTION PICKER\` line says your picker saves the file itself), then go straight on" <<<"$out" && AI_AGENT=pi "$ORCH" lead plan 2>&1 | qgrep -q "^QUESTION PICKER you are Pi: .*it saves .orchestrate/questions.md itself"'
 check "…a closed picker pauses planning instead of guessing" 'grep -q "closed the picker without answering.*don.t guess and don.t plan" <<<"$out"'
 check "…no picker: the chat questions as before, all in one message, and grill: is still one at a time" 'grep -q "No picker, or it can.t show here" <<<"$out" && grep -q "all in one message" <<<"$out" && grep -q "Answer by number" <<<"$out" && grep -q "one picker call per question" <<<"$out"'
 newrepo nq
@@ -2705,7 +2705,11 @@ check "Codex started by orch's lead command (-c features...=true or --enable): t
 check "Codex opened by hand (no flag): OFF, ask in chat, and tell the developer how to get the picker" 'PKC "--approve-for-me" | qgrep -q "^QUESTION PICKER OFF: you are Codex and its picker is off (this Codex was started without it.*would only answer \"unavailable in Default mode\". Ask your planning questions in chat.*let orch open the lead (\`orch team codex\`)" && PKC "-c features.default_mode_request_user_input=false" | qgrep -q "^QUESTION PICKER OFF"'
 check "the picker line comes with the start of the playbook only, not with the quick or full parts" '! AI_AGENT=agy "$ORCH" lead plan full 2>&1 | qgrep -q "^QUESTION PICKER" && ! AI_AGENT=agy "$ORCH" lead plan quick 2>&1 | qgrep -q "^QUESTION PICKER"'
 out=$("$ORCH" lead plan 2>&1; "$ORCH" lead plan full 2>&1)
-check "the playbook points to the picker line, names ask_question, and Keep this team? uses the same picker" 'grep -q "The \`QUESTION PICKER\` line at the top of this playbook names yours" <<<"$out" && grep -q "\`ask_question\` in Antigravity (the tool \`/grill-me\` uses)" <<<"$out" && grep -q "Never write the choices as plain text when you have a picker" <<<"$out" && grep -q "Keep this team?.*" <<<"$out" && grep -q "the tool the \`QUESTION PICKER\` line at the top of \`orch lead plan\` named, e.g. \`ask_question\` in Antigravity" <<<"$out"'
+check "the playbook points to the picker line, and Keep this team? uses the same picker" 'grep -q "The \`QUESTION PICKER\` line at the top of this playbook names yours" <<<"$out" && grep -q "Never write the choices as plain text when you have a picker" <<<"$out" && grep -q "Keep this team?.*" <<<"$out" && grep -q "the tool the \`QUESTION PICKER\` line at the top of \`orch lead plan\` named)" <<<"$out"'
+check "the shared lead playbooks name no agent and no agent's picker tool: only the QUESTION PICKER line does" '! grep -nE "AskUserQuestion|request_user_input|ask_question|orch_ask|Antigravity|Claude Code|OpenCode|Hermes|grill-me|in Codex|Codex.s \"" "$ROOT/playbooks/plan.md" "$ROOT/playbooks/run.md"'
+for k in claude:AskUserQuestion agy:ask_question pi:orch_ask opencode:question; do
+  check "…and each agent still gets its own picker by name (${k%%:*})" 'env -u HERDR_PANE_ID AI_AGENT='"${k%%:*}"' "$ORCH" lead plan 2>&1 | qgrep -q "^QUESTION PICKER you are .*\`'"${k#*:}"'\` tool"'
+done
 cd "$WORK" || exit
 
 echo "64. project setup (orch onboard): what each agent sees, only what is missing, only on this machine or as a PR"
