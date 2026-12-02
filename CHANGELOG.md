@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.47.2] - 2026-12-02
+
+The reviewer is no longer optional in a full run, and it checks security every time. Before, a milestone was reviewed only when the plan said `Review: yes` (the default was no), a full plan could say `Reviewer: none`, and the review prompt mentioned "security" as one word in a list. Example: a milestone that adds `GET /orders/:id` with no check that the order belongs to the logged-in user could land after a green check, unreviewed, when the lead had marked it `Review: no`.
+
+### Changed
+- **Every milestone of a full run is reviewed.** A milestone is reviewed whenever the plan has a reviewer, whatever its `Review:` line says; `Review: no` in a full run gets a warning from `orch sync` naming the milestone. Quick runs are unchanged: no reviewer, unless the developer starts with `quick review:` (then `Review: yes`).
+- **A full plan must name a reviewer.** `orch sync` refuses a bare `Reviewer: none` in a full plan and says how to add one (`orch team <kind>` picks one). Only when the developer asked for no review may the plan say `Reviewer: none (developer: <their reason>)`.
+- **The reviewer checks three security points on every milestone**, and each problem is a blocker: secrets (no API key, token, password or private key in code, config, tests, fixtures or logs), authorization (every new or changed endpoint, action or query checks that the caller may do it: logged in, the right role, only their own data) and input validation (input from users, requests, files or other services is checked before it reaches a database query, a shell command, a file path, HTML or a redirect). Both the pane reviewer's task file and the Pi reviewer subagent have them.
+- The plan playbook, README and docs (planning, plan file, workflow, reviews) say the same.
+
 ## [6.47.0] - 2026-11-30
 
 The lead reads far less. Most of the playbook text a lead read was text it did not need at that moment: on "go" it got the whole run playbook (22,774 characters), including the event table and the summary steps that `orch events` prints again exactly when they are needed, and it got all of it again on every message the developer sent during a run. Every wake-up repeated the full hard rules. "M1 landed" woke the lead just to write one line. And the whole planning (the plan playbook, every file read while researching) stayed in the lead's chat for the rest of the run, sent again on every call.

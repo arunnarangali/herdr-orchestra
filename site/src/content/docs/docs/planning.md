@@ -138,6 +138,6 @@ Research findings go in as **facts**, not instructions:
 - Good: "Uploads are handled in `server/routes/upload.ts`; categories live in the `categories` table."
 - Not allowed: "Add a `matchCategory()` function to upload.ts that loops over rows."
 
-Acceptance criteria are observable ("`POST /upload` returns 400 when the amount column is missing"), not vague ("handles errors well"). Use `Review: yes` for UI, API contracts, auth, payments and schema; `no` for mechanical milestones.
+Acceptance criteria are observable ("`POST /upload` returns 400 when the amount column is missing"), not vague ("handles errors well"). Every milestone of a full run is reviewed (only a [quick run](/docs/quick-runs/) skips the reviewer); see [Reviews](/docs/reviews/).
 
 The exact format is in [The plan file](/docs/plan-file/).
