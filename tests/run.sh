@@ -2170,6 +2170,12 @@ check "herdr's sidebar is told what each coder does (display name with milestone
 check "…with the milestone and its plain description as sidebar tokens, and an expiry" 'grep -q -- "--token orch_task=M1 Model --token orch_desc=the money model every other part uses --ttl-ms 3600000" "$FH/meta.log"'
 check "…the reviewer says which milestone it reviews" 'grep -q -- "--display-agent reviewer · reviewing M2 (round" "$FH/meta.log"'
 check "…free coders say free" 'grep -q -- "--display-agent codex-1 · free" "$FH/meta.log"'
+check "each agent's pane gets a label: name, job and milestone (herdr pane rename, not the agent's name)" 'grep -q "^pane-rename p-claude-1 claude-1 · coder · M[0-9]$" "$FH/team.log" && grep -q "^pane-rename p-reviewer reviewer · reviewer$" "$FH/team.log" && ! grep -q "^rename p-" "$FH/team.log"'
+check "…a coder moving on gets a new label, a freed one loses its milestone, and only changes are sent" 'grep -q "^pane-rename p-codex-1 codex-1 · coder$" "$FH/team.log" && [ "$(grep -c "^pane-rename p-claude-1 claude-1 · coder · M1$" "$FH/team.log")" -le 1 ] && [ "$(grep "^pane-rename p-claude-1 " "$FH/team.log" | sort -u | wc -l)" -ge 2 ]'
+n0=$(grep -c "^pane-rename" "$FH/team.log"); ORCH_PANE_LABELS=0 "$ORCH" team up >/dev/null 2>&1; "$ORCH" status >/dev/null 2>&1
+check "…ORCH_PANE_LABELS=0 turns labels off; a save with nothing changed sends none" '[ "$(grep -c "^pane-rename" "$FH/team.log")" -eq "$n0" ]'
+"$ORCH" team up >/dev/null 2>&1
+check "…orch team up gives every label again (a restart loses them)" '[ "$(grep -c "^pane-rename" "$FH/team.log")" -ge $((n0 + 3)) ]'
 check "…the Space line counts the run, with who needs you" 'grep -q "workspace report-metadata w1 --source orch --token orch=orch: 3/4 landed · 1 needs you" "$FH/meta.log"'
 check "only changes are sent: never the same name twice in a row for one agent" 'python3 - "$FH/meta.log" <<PY
 import sys
@@ -2185,6 +2191,18 @@ check "…each milestone has its plain description, or its title when the plan h
 check "…the agents and the recent status changes are in it" 'python3 -c "import json,sys;d=json.loads(sys.argv[1]);sys.exit(not ({a[\"name\"] for a in d[\"agents\"]}=={\"claude-1\",\"codex-1\",\"reviewer\"} and d[\"recent\"] and d[\"recent\"][0][\"ts\"]>=d[\"recent\"][-1][\"ts\"]))" "$out"'
 out=$("$ORCH" board --once --no-color)
 check "orch board draws the milestones with their descriptions and who needs you" 'grep -q "M4 Totals .*NEEDS YOU" <<<"$out" && grep -q "the money model every other part uses" <<<"$out" && grep -q "3 of 4 landed · 1 needs you" <<<"$out" && grep -q "^AGENTS" <<<"$out"'
+out=$("$ORCH" board --once --no-color --tab agents)
+check "orch board --tab agents: the top lines, the tab bar and only the agents" 'grep -q "3 of 4 landed · 1 needs you" <<<"$out" && grep -qF "[2 Agents]" <<<"$out" && grep -qE "^ [^ ]+ reviewer " <<<"$out" && ! grep -q "M4 Totals" <<<"$out" && grep -q "jump to that agent" <<<"$out"'
+out=$("$ORCH" board --once --no-color --tab tokens)
+check "…--tab tokens: only the token part; milestones show on the Milestones tab" 'grep -qF "[3 Tokens]" <<<"$out" && grep -q "3 of 4 landed" <<<"$out" && ! grep -q "M4 Totals" <<<"$out" && ! grep -q "^ [^ ]+ reviewer " <<<"$out"'
+out=$("$ORCH" board --once --no-color --tab milestones)
+check "…--tab milestones: the milestones and the last events, no agents" 'grep -qF "[1 Milestones]" <<<"$out" && grep -q "M4 Totals .*NEEDS YOU" <<<"$out" && ! grep -qE "^ [^ ]+ reviewer " <<<"$out"'
+out=$("$ORCH" board --once --no-color --tab nope 2>&1); code=$?
+check "…an unknown tab is refused with the usage" '[ $code -ne 0 ] && grep -q "usage: orch board" <<<"$out"'
+python3 -c "import json;p='.orchestrate/state.json';d=json.load(open(p));d['workers']['a-really-long-coder-name']=dict(d['workers']['codex-1'], task=None);json.dump(d,open(p,'w'))"
+out=$("$ORCH" board --once --no-color --tab agents)
+check "…long agent names show in full, never cut" 'grep -q "a-really-long-coder-name " <<<"$out" && ! grep -q "a-really-long-cod…" <<<"$out"'
+python3 -c "import json;p='.orchestrate/state.json';d=json.load(open(p));d['workers'].pop('a-really-long-coder-name');json.dump(d,open(p,'w'))"
 # the live board as herdr's popup runs it: in a terminal. Herdr closes a popup the moment its program ends
 INPTY="python3 -I $ROOT/tests/sim/inpty.py"; BSH="$ROOT/view/herdr-plugin/board.sh"
 out=$(PATH="$ROOT/bin:$PATH" $INPTY q 2 4 sh "$BSH")
@@ -2195,10 +2213,20 @@ out=$(PATH="$ROOT/bin:$PATH" $HPOP "$APP" q 2 4)
 check "the board popup started the way herdr starts it (in the repo, manifest command) stays open until q" '[[ "$out" == *"M4 Totals"* && "$out" == *"EXIT 0" && "$out" != *"cannot open"* ]]'
 out=$(PATH="$ROOT/bin:$PATH" $HPOP "$APP/sub" "" 0 2.5)
 check "…also from a folder inside the repo" '[[ "$out" == *"M4 Totals"* && "$out" == *RUNNING ]]'
-: > "$FH/team.log"; out=$(PATH="$ROOT/bin:$PATH" $HPOP "$APP" 'k|\r' 1.5 5)
+: > "$FH/team.log"; out=$(PATH="$ROOT/bin:$PATH" $HPOP "$APP" '2|k|\r' 1.5 6)
 check "Enter on an agent in the board popup jumps to it and closes the popup" '[[ "$out" == *"EXIT 0" ]] && grep -q "^focus reviewer" "$FH/team.log" && grep -q "closed by enter (jumped to reviewer)" "$ORCH_SHARE/board-last-close.log"'
-: > "$FH/team.log"; out=$(PATH="$ROOT/bin:$PATH" $INPTY 'k|\r' 1.5 4 "$ORCH" board)
+: > "$FH/team.log"; out=$(PATH="$ROOT/bin:$PATH" $INPTY '2|k|\r' 1.5 5 "$ORCH" board)
 check "…in a pane of its own (not the popup) the board jumps and stays open" '[[ "$out" == *RUNNING && "$out" == *"jumped to reviewer"* ]] && grep -q "^focus reviewer" "$FH/team.log"'
+out=$(PATH="$ROOT/bin:$PATH" $INPTY '3|\t|\x1b[D|\x1b[D|q' 1.5 6 "$ORCH" board)
+check "the live board opens on Milestones; 3 shows Tokens, Tab goes round to Milestones, ← back to Tokens and Agents" 'python3 - "$out" <<PY
+import re, sys
+o = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", sys.argv[1])
+seen = [m.group(1) for m in re.finditer(r"\[(\d) (?:Milestones|Agents|Tokens)\]", o)]
+order = [s for i, s in enumerate(seen) if i == 0 or seen[i - 1] != s]
+sys.exit(0 if order[:5] == ["1", "3", "1", "3", "2"] and o.rstrip().endswith("EXIT 0") else 1)
+PY'
+out=$(PATH="$ROOT/bin:$PATH" $INPTY '2|\x1b[C|1|f|q|q' 1.5 7 "$ORCH" board)
+check "…→ moves to the next tab; f still opens the changed files from any tab, q comes back" '[[ "$out" == *"[3 Tokens]"* && "$out" == *"[1 Milestones]"* && "$out" == *"orch board · changed files"* && "$out" == *"EXIT 0" ]]'
 out=$(PATH="$ROOT/bin:$PATH" $INPTY "\\x1b[I" 0.1 2.5 sh "$BSH")
 check "…what a terminal sends as the popup opens does not close it" '[[ "$out" == *RUNNING ]]'
 cp .orchestrate/state.json "$WORK/state.keep"
@@ -2914,6 +2942,8 @@ check "the next reply in the log moves the numbers (orch status --json carries t
 python3 -c "import json; p='.orchestrate/state.json'; s=json.load(open(p)); s['workers']['oc-1']={'kind': 'opencode'}; json.dump(s, open(p, 'w'))"
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
 check "an agent whose tool orch can't read says so plainly (OpenCode), never a guessed number" 'grep -qE "^○ oc-1 +opencode +n/a: orch can.t read opencode.s logs yet" <<<"$out"'
+out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color --tab tokens 2>&1); a=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color --tab agents 2>&1)
+check "the Tokens tab has the token table and each milestone's total; the Agents tab has no token table" 'grep -qE "^◆ lead-1 +codex +50k" <<<"$out" && grep -qE "^Per milestone:  M1 42k · " <<<"$out" && ! grep -q "read live" <<<"$a" && grep -qE "codex-1 +codex" <<<"$a"'
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" report 2>&1)
 check "orch report prints the token table; the coder is no longer asked to report usage it can't see" 'grep -q "^Tokens per milestone" <<<"$out" && ! grep -q "\`usage\` if your tool shows tokens" "$ROOT/bin/orch" && ! grep -q "\"usage\": {\"input_tokens\"" "$ROOT/bin/orch"'
 check "the browser view shows tokens on each milestone card, its details and the time and tokens card" 'grep -q "tokShort(m.tokens)" "$ROOT/view/index.html" && grep -q "Time and tokens" "$ROOT/view/index.html" && grep -q "lead (whole run)" "$ROOT/view/index.html"'

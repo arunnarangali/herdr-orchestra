@@ -263,11 +263,55 @@ def save(st):
     tmp = STATE.with_suffix(".tmp")
     tmp.write_text(json.dumps(st, indent=2))
     tmp.replace(STATE)
+    pane_labels(st)
     if _EVENTS:
         with (ORCH / "events.jsonl").open("a") as f:
             for ev in _EVENTS:
                 f.write(json.dumps(ev) + "\n")
         _EVENTS.clear()
+
+
+# ---- pane labels (6.48.2): each agent's pane says who it is and what it does, e.g. "agy-2 · coder · M3". herdr's
+# `pane rename` sets a pane label (shown on the pane's border) that is separate from the agent's name, so orch still
+# finds the agent by name. Only a label that changed is sent, so most saves don't call herdr at all.
+PANE_LABELS = ".pane-labels.json"      # in .orchestrate: the labels orch last gave each pane
+PANE_LABEL_RETRY_S = 60                # an agent herdr can't find yet: try again after this long, not on every save
+
+
+def pane_label_map(st):
+    """{agent name: its pane label} for the lead, every coder and the reviewer."""
+    out = {}
+    ld = (st.get("lead") or {}).get("name")
+    if ld:
+        out[ld] = "lead" if ld == "lead" else f"{ld} · lead"
+    for n, w in (st.get("workers") or {}).items():
+        out[n] = f"{n} · coder" + (f" · {w['task']}" if w.get("task") else "")
+    if st.get("reviewer"):
+        out[st["reviewer"]] = f"{st['reviewer']} · reviewer"
+    return out
+
+
+def pane_labels(st, force=False):
+    """Give each agent's pane its label when it changed (a coder moved to another milestone, or was freed)."""
+    if os.environ.get("ORCH_PANE_LABELS", "1") == "0" or run_mode(st) != "panes":
+        return
+    want = pane_label_map(st)
+    p = ORCH / PANE_LABELS
+    try:
+        had = json.loads(p.read_text())
+    except (OSError, ValueError):
+        had = {}
+    now, changed = time.time(), False
+    for n, label in want.items():
+        h = had.get(n) or {}
+        if not force and h.get("label") == label and (h.get("ok") or now - h.get("ts", 0) < PANE_LABEL_RETRY_S):
+            continue
+        pane = agent_info(st, n).get("pane") or agent_pane(n)
+        ok = bool(pane) and _herdr_json([HERDR, "pane", "rename", pane, label])[0]
+        had[n], changed = {"label": label, "pane": pane, "ok": ok, "ts": now}, True
+    if changed:
+        with contextlib.suppress(OSError):
+            p.write_text(json.dumps(had))
 
 
 def fault(point):
@@ -9222,6 +9266,8 @@ def team_up(args):
             continue
         todo.append((name, w, d))
     if not todo:
+        if not dry:
+            pane_labels(st, force=True)
         print("TEAM UP: every agent in the plan is running")
         return
     failed, last, opened = 0, None, []
@@ -9310,6 +9356,7 @@ def team_up(args):
                   + (f" (its last screen is in {short(saved)})" if saved else "") + ", then `orch team up` again")
             log_line(f"{run_tag(st)} QUIT {name}: {w.get('kind')} exited right after `orch team up` started it "
                      f"in pane {pid}")
+    pane_labels(st, force=True)   # each pane says who it is: "agy-2 · coder", "rev-1 · reviewer", "lead"
     if tabs and not dry:
         print(f"TAB     the team is in the herdr tab{'s' if len(tabs) > 1 else ''} " + ", ".join(f'"{t}"' for t in tabs)
               + ", so the lead keeps its whole screen — switch tabs to watch them (`orch team tidy` moves panes "
@@ -9477,6 +9524,8 @@ def cmd_resume(args):
         busy = [(tid, st["tasks"][tid]["wait"]) for tid in st["order"] if st["tasks"][tid].get("wait")]
         gap = account_downtime(st)
         save(st)
+        if not from_manager:
+            pane_labels(st, force=True)    # a restart loses the pane labels too
         if from_manager and not gap:
             return
         if gap and (busy or not from_manager):
@@ -10693,7 +10742,9 @@ def _fmt_min(s):
     return f"{s // 3600}h {s % 3600 // 60}m" if s >= 3600 else f"{max(0, s) // 60}m"
 
 
-def render_board(vm, width=100, color=True, sel=None, note=""):
+def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
+    """The board as lines. tab None: every part one under the other (`orch board --once`); "m", "a" or "t": the top
+    lines, the tab bar and that tab only (the live board)."""
     def c(k, s):
         return f"\x1b[{_C[k]}m{s}\x1b[0m" if color and k else s
 
@@ -10722,10 +10773,14 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
     if vm.get("all_done"):
         out.append(c("g", "ALL DONE — `orch finish` pushes the branch and opens the PR"))
     out += notes
-    out += ["", c("d", "MILESTONES")]
+    if tab:
+        out += ["", "  ".join(c("a", f"[{i} {w}]") if k == tab else c("d", f" {i} {w} ")
+                              for i, (k, w) in enumerate(BOARD_TABS, 1))]
+    if tab in (None, "m"):
+        out += [""] + ([c("d", "MILESTONES")] if tab is None else [])
     ms = {m["id"]: m for m in vm["milestones"]}
     live_now = {r["task"]: r.get("now") for r in at if r.get("task")}
-    rows = board_rows(vm)
+    rows = board_rows(vm, tab)
     picked = rows[sel] if sel is not None and sel < len(rows) else None
     name_w = max(18, min(34, width - 52))
 
@@ -10755,33 +10810,38 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
         if m["group"] == "needs_you" and (m.get("question") or m.get("reason")):
             out.append(" " + sub + c("r", cut(f"\"{m.get('question') or m.get('reason')}\"", width - len(sub) - 2)))
 
-    for tid, pre, sub in board_tree(vm):
-        line(ms[tid], pre, sub)
-    out += ["", c("d", "AGENTS")]
-    for i, a in enumerate(vm["agents"]):
-        busy = a.get("task") or a["role"] == "lead"
-        col = "a" if a["role"] == "lead" else ("p" if a["role"] == "reviewer" else "b") if a.get("task") else "d"
-        mark = "›" if picked == ("a", i) else " "
-        out.append(f"{mark}{c(col, '◆' if a['role'] == 'lead' else '●' if busy else '○')} "
-                   f"{a['name']:<12} {str(a.get('kind') or ''):<8} {str(a.get('tier') or ''):<7} "
-                   + c(col if busy else "d", (f"{a['task']} · " if a.get("task") else "") + a["state"]))
-        if a.get("step_role") or a.get("skills"):
-            sk = ", ".join(x["name"] + (f" ({x['note']})" if x.get("note") else "") for x in a.get("skills") or [])
-            if a.get("step_role"):
-                out.append(c("d", "    role: ") + cut(a["step_role"], width - 11))
-            out.append(c("d", "    skills: ") + (cut(sk, width - 13) if sk else c("d", "none for this step")))
-    if at:
-        out += ["", c("d", "TOKENS") + c("d", "  read live from each agent's own log"),
-                c("d", f"  {'':<12} {'':<8} {'in':>7} {'cached':>8} {'out':>7}")]
+    nw_ = max([12] + [len(str(a.get("name") or "")) for a in (vm.get("agents") or []) + at])   # names in full
+
+    def agents_part():
+        for i, a in enumerate(vm["agents"]):
+            busy = a.get("task") or a["role"] == "lead"
+            col = "a" if a["role"] == "lead" else ("p" if a["role"] == "reviewer" else "b") if a.get("task") else "d"
+            mark = "›" if picked == ("a", i) else " "
+            out.append(f"{mark}{c(col, '◆' if a['role'] == 'lead' else '●' if busy else '○')} "
+                       f"{a['name']:<{nw_}} {str(a.get('kind') or ''):<8} {str(a.get('tier') or ''):<7} "
+                       + c(col if busy else "d", (f"{a['task']} · " if a.get("task") else "") + a["state"]))
+            if a.get("step_role") or a.get("skills"):
+                sk = ", ".join(x["name"] + (f" ({x['note']})" if x.get("note") else "") for x in a.get("skills") or [])
+                if a.get("step_role"):
+                    out.append(c("d", "    role: ") + cut(a["step_role"], width - 11))
+                out.append(c("d", "    skills: ") + (cut(sk, width - 13) if sk else c("d", "none for this step")))
+
+    def tokens_part():
+        if not at:
+            out.append(c("d", "No token counts yet: they show once an agent has done a job."))
+            return
+        out.extend(([c("d", "TOKENS") + c("d", "  read live from each agent's own log")] if tab is None else
+                    [c("d", "read live from each agent's own log")])
+                   + [c("d", f"  {'':<{nw_}} {'':<8} {'in':>7} {'cached':>8} {'out':>7}")])
         for r in at:
             col = "a" if r["role"] == "lead" else "p" if r["role"] == "reviewer" else "b"
             mark = c(col, "◆" if r["role"] == "lead" else "●" if r.get("task") else "○")
-            head = f"{mark} {r['name']:<12} {str(r.get('kind') or ''):<8} "
+            head = f"{mark} {r['name']:<{nw_}} {str(r.get('kind') or ''):<8} "
             if r.get("kind") and r["kind"] not in TOKEN_KINDS:
                 out.append(head + c("d", f"n/a: orch can't read {r['kind']}'s logs yet"))
                 continue
             if not r["known"] and r["na"]:
-                out.append(head + c("d", cut(f"n/a: {r['na'][0]}", width - 25)))
+                out.append(head + c("d", cut(f"n/a: {r['na'][0]}", width - nw_ - 13)))
                 continue
             if not r["known"] and not r.get("task"):
                 out.append(head + c("d", "no jobs yet"))
@@ -10796,15 +10856,34 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
             out.append(head + f"{_tk(r['in']):>7} {_tk(r['cached']):>8} {_tk(r['out']):>7}"
                        + (c("d", "   " + " · ".join(tnote)) if tnote else ""))
         tot_in, tot_out = sum(r["in"] for r in at), sum(r["out"] for r in at)
-        out.append(c("B", f"  {'total':<21} {_tk(tot_in):>7} {_tk(sum(r['cached'] for r in at)):>8} {_tk(tot_out):>7}")
+        out.append(c("B", f"  {'total':<{nw_ + 9}} {_tk(tot_in):>7} {_tk(sum(r['cached'] for r in at)):>8} {_tk(tot_out):>7}")
                    + (c("d", "   + some jobs n/a") if any(r["na"] for r in at) else ""))
-    if vm.get("recent"):
+        if tab == "t":
+            per = [f"{m['id']} " + (f"{_tk(m['tokens']['total'])}{'+' if m['tokens']['partial'] else ''}"
+                                    if m.get("tokens") and m["tokens"]["total"] else "–") for m in vm["milestones"]]
+            if per:
+                out.extend(["", c("d", "Per milestone:  ") + cut(" · ".join(per), width - 18)])
+
+    if tab in (None, "m"):
+        for tid, pre, sub in board_tree(vm):
+            line(ms[tid], pre, sub)
+    if tab in (None, "a"):
+        out += ["", c("d", "AGENTS")] if tab is None else [""]
+        agents_part()
+    if tab == "t" or (tab is None and at):
+        out.append("")
+        tokens_part()
+    if tab in (None, "m") and vm.get("recent"):
         out += ["", c("d", "LAST EVENTS")]
         for e in vm["recent"][:6]:
             out.append(c("d", time.strftime("%H:%M", time.localtime(e["ts"] or 0))) + f" {e['task']} {e['from']} → {e['to']}"
                        + (c("d", f"  {cut(e.get('why') or '', 50)}") if e.get("why") else ""))
-    foot = (["", c("a", note)] if note else []) + ["", c("d", "[↑↓] pick  [enter] a milestone's changed files / jump "
-                                                             "to an agent  [f] changed files  [w] web view  [q] close")]
+    keys = {None: "[↑↓] pick  [enter] a milestone's changed files / jump to an agent  [f] changed files  [w] web view  "
+                  "[q] close",
+            "m": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] changed files  [f] files  [w] web  [q] close",
+            "a": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] jump to that agent  [f] files  [w] web  [q] close",
+            "t": "[tab ←→ 1-3] switch  [f] files  [w] web  [q] close"}[tab]
+    foot = (["", c("a", note)] if note else []) + ["", c("d", keys)]
     return BoardLines(out + foot, foot=len(foot))
 
 
@@ -10849,9 +10928,14 @@ def board_tree(vm):
     return rows
 
 
-def board_rows(vm):
-    """What [↑↓] moves through on the board: every milestone (board order), then every agent."""
-    return [("m", tid) for tid, _, _ in board_tree(vm)] + [("a", i) for i in range(len(vm.get("agents", [])))]
+BOARD_TABS = (("m", "Milestones"), ("a", "Agents"), ("t", "Tokens"))   # the live board's tabs (6.48.2)
+
+
+def board_rows(vm, tab=None):
+    """What [↑↓] moves through on the board: the Milestones tab its milestones (board order), the Agents tab its
+    agents, the Tokens tab nothing; with no tab (the whole board) every milestone, then every agent."""
+    ms = [("m", tid) for tid, _, _ in board_tree(vm)] if tab in (None, "m") else []
+    return ms + ([("a", i) for i in range(len(vm.get("agents", [])))] if tab in (None, "a") else [])
 
 
 def board_default_milestone(vm, row=None):
@@ -11057,14 +11141,21 @@ def cmd_changes(args):
 
 
 def cmd_board(args):
-    """orch board [--once] [--no-color] -> the run as text, redrawn when it changes (for a herdr pane or popup).
+    """orch board [--once] [--tab milestones|agents|tokens] [--no-color] -> the run as text, redrawn when it changes
+    (for a herdr pane or popup). Three tabs under the top lines: Milestones, Agents, Tokens ([tab], [←→] or 1-3).
     [f] or [enter] on a milestone opens its changed files, [enter] on a file its diff; q goes back one screen.
     [enter] on an agent jumps to it; in the board popup (prefix+a) it also closes the popup."""
     # live needs a keyboard and a screen: with stdin or stdout not a terminal, draw once (termios would fail)
     once = "--once" in args or not (sys.stdout.isatty() and sys.stdin.isatty())
     color = "--no-color" not in args and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    tab = "m"                      # the live board opens on Milestones; --once prints the whole board
+    if "--tab" in args:
+        want = (args[args.index("--tab") + 1:] or [""])[0].lower()
+        tab = next((k for k, w in BOARD_TABS if want in (k, w.lower())), None) or \
+            die("usage: orch board [--once] [--tab milestones|agents|tokens]")
     if once:
-        print("\n".join(render_board(view_model(), shutil.get_terminal_size((100, 40)).columns, color)))
+        print("\n".join(render_board(view_model(), shutil.get_terminal_size((100, 40)).columns, color,
+                                      tab=tab if "--tab" in args else None)))
         return
     import select
     import termios
@@ -11099,7 +11190,7 @@ def cmd_board(args):
                                 dlines, derr = file_diff(st, mid, dfile["path"])
                     need = redraw = False
                     if screen == "run":
-                        lines = render_board(vm, size.columns, color, sel, note)
+                        lines = render_board(vm, size.columns, color, sel, note, tab)
                     elif screen == "files":
                         fsel = min(fsel, max(0, len(ch["files"]) - 1))
                         lines, ftop = render_changes(ch, size.columns, size.lines, color, fsel, ftop)
@@ -11152,11 +11243,20 @@ def cmd_board(args):
                     dfile, dtop, screen, need = ch["files"][fsel], 0, "diff", True
                 redraw = True
                 continue
-            rows = board_rows(vm)
+            rows = board_rows(vm, tab)
             n = len(rows)
             if key in ("q", "Q", "\x1b"):
                 closed_by = repr(key)
                 break
+            tabs = [k for k, _ in BOARD_TABS]
+            to = {"1": 0, "2": 1, "3": 2}.get(key)
+            if to is None and key in ("\t", RIGHT, "\x1b[Z", LEFT):
+                to = (tabs.index(tab) + (1 if key in ("\t", RIGHT) else -1)) % len(tabs)
+            if to is not None:
+                if tabs[to] != tab:
+                    tab, sel, note = tabs[to], None, ""
+                redraw = True
+                continue
             if key in (UP, "k"):
                 sel = (n - 1 if sel is None else max(0, sel - 1)) if n else None
             elif key in (DOWN, "j"):
@@ -11296,7 +11396,8 @@ USAGE = """usage: orch <command> [args]
                            "needs you" alert, time and cost, replay. --lan: also from your phone, with a secret link
   view stop|status|herdr-config|plugin link|key|unlink|refresh|app link|unlink
                            stop it / show its link / sidebar lines for herdr's config / the optional herdr plugin
-  board [--once]           the run as text, redrawn when it changes: for a herdr pane or popup (any terminal);
+  board [--once] [--tab milestones|agents|tokens]   the run as text, redrawn when it changes: for a herdr pane or
+                           popup (any terminal); tabs Milestones, Agents, Tokens ([tab], [←→] or 1-3);
                            [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff
   changes [Mn [file]] [--json]  what each milestone changed: files with +/- counts, or one file's diff
                            (live while a coder works, unsaved files included; landed = its commit). Read-only
