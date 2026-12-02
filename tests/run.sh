@@ -48,8 +48,8 @@ newrepo() {  # newrepo <name> ; sets APP and FH
 status_of(){ python3 -c "import json;print(json.load(open('$APP/.orchestrate/state.json'))['tasks']['$1']['status'])"; }
 
 # shared by several sections (kept up here so tests/parallel.sh can run any section on its own)
-P1='# Plan: t\nBranch: feature/x\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n'
-MPLAN='# Plan: t\nBranch: feature/md\nCheck command: test ! -f broken.txt\nIsolation: worktree\nMax parallel: 2\nLEADLINE\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: none\n\n## [x] M1: Model\nDepends on: none\nTier: medium\nNeeds: coding\nModel why: one module, a pattern to copy.\nOpen questions:\n- none\n\n## [x] M4: Totals\nDepends on: none\nTier: small\nModel why: one small function.\nOpen questions:\n- none\n'
+P1='# Plan: t\nBranch: feature/x\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n'
+MPLAN='# Plan: t\nBranch: feature/md\nCheck command: test ! -f broken.txt\nIsolation: worktree\nMax parallel: 2\nLEADLINE\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: none (developer: test)\n\n## [x] M1: Model\nDepends on: none\nTier: medium\nNeeds: coding\nModel why: one module, a pattern to copy.\nOpen questions:\n- none\n\n## [x] M4: Totals\nDepends on: none\nTier: small\nModel why: one small function.\nOpen questions:\n- none\n'
 FAKEBIN="$WORK/fakebin"; IH="$WORK/home"; mkdir -p "$FAKEBIN" "$IH"
 for b in claude codex hermes agy; do printf '#!/bin/sh\n' > "$FAKEBIN/$b"; chmod +x "$FAKEBIN/$b"; done
 # stpy '<python>': change the run's state.json directly (st = the state, now = the time)
@@ -148,7 +148,7 @@ git worktree remove --force "$APP/../app-wt/keep-1" && rmdir "$APP/../app-wt"
 
 echo "3. rate limit moves the task (and its partial work) to the other coder"
 newrepo rl
-printf '# Plan: t\nBranch: orch/rl\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M1: Model\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: orch/rl\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M1: Model\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
 touch "$FH/ratelimit-codex-1-M1"
 timeout 120 "$ORCH" autopilot > "$WORK/rl.log" 2>&1; code=$?
 check "finished (exit 0)" '[ $code -eq 0 ]'
@@ -167,7 +167,7 @@ check "tasks landed in order" '[ "$(git log --format=%B | grep -c "^Milestone: M
 
 echo "5. permission prompt alerts, early stop is nudged then parked"
 newrepo bl
-printf '# Plan: t\nBranch: orch/x\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M8: Needs permission\nDepends on: none\nPrefer: claude\nOpen questions:\n- none\n\n## [x] M9: Stalls\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: orch/x\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M8: Needs permission\nDepends on: none\nPrefer: claude\nOpen questions:\n- none\n\n## [x] M9: Stalls\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 120 "$ORCH" autopilot > "$WORK/bl.log" 2>&1; code=$?
 check "alerted about the permission prompt" 'grep -q PERMISSION "$WORK/bl.log"'
 check "blocked task still finished" '[ "$(status_of M8)" = merged ]'
@@ -184,20 +184,21 @@ check "M6 started while M2 was in review" '[ "$(grep -n "M6 -> codex-1" "$WORK/p
 check "blocker fix ran as a queued job" 'grep -q "M2 fix job -> codex-1" "$WORK/pl.log"'
 check "fix kept on M2 and merged" '[ "$(status_of M2)$(status_of M6)" = mergedmerged ] && grep -q validated b.txt'
 check "review findings are problems, not fixes" 'grep -q "Report PROBLEMS, not solutions" .orchestrate/review/M2/review-task-1.md'
+check "the review task lists the three security checks as blockers" 'f=.orchestrate/review/M2/review-task-1.md; grep -q "Security, check all three every time, each problem is a \`blocker\`" $f && grep -q "secrets: no API key, token, password or private key" $f && grep -q "authorization: every new or changed endpoint, action or query checks that the caller may do it" $f && grep -q "input validation: input from users, requests, files or other services is checked" $f'
 
 echo "6. plan validation"
 newrepo pv
-printf '# Plan: t\nBranch: orch/v\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: a\nDepends on: M2\nOpen questions:\n- none\n\n## [x] M2: b\nDepends on: M1\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: orch/v\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: a\nDepends on: M2\nOpen questions:\n- none\n\n## [x] M2: b\nDepends on: M1\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1); code=$?
 check "dependency cycle rejected" '[ $code -eq 2 ] && grep -q cycle <<<"$out"'
-{ printf '# Plan: t\nBranch: orch/v\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none\n'; for i in 1 2 3 4 5; do printf '\n## [x] M%s: t\nDepends on: none\nOpen questions:\n- none\n' $i; done; } > .orchestrate/plan.md
+{ printf '# Plan: t\nBranch: orch/v\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n'; for i in 1 2 3 4 5; do printf '\n## [x] M%s: t\nDepends on: none\nOpen questions:\n- none\n' $i; done; } > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1)
 check "the number of milestones alone is not a warning" '! grep -q "enabled milestones" <<<"$out"'
 check "a split without a reason warns, per milestone" '[ "$(grep -c "has no .Why separate:" <<<"$out")" -eq 5 ]'
 check "ORCH_MAX_TASKS still warns when you set it" 'ORCH_MAX_TASKS=4 "$ORCH" sync | qgrep -q "5 enabled milestones"'
-{ printf '# Plan: t\nBranch: orch/v\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none\n\n## Feature breakdown\n- api and ui\n'; for i in 1 2; do printf '\n## [x] M%s: t\nDepends on: none\nWhy separate: built in parallel by another coder\nOpen questions:\n- none\n' $i; done; } > .orchestrate/plan.md
+{ printf '# Plan: t\nBranch: orch/v\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## Feature breakdown\n- api and ui\n'; for i in 1 2; do printf '\n## [x] M%s: t\nDepends on: none\nWhy separate: built in parallel by another coder\nOpen questions:\n- none\n' $i; done; } > .orchestrate/plan.md
 check "milestones that say why they are separate do not warn" '! "$ORCH" sync 2>&1 | qgrep -q "Why separate"'
-printf '# Plan: t\nBranch: orch/v\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: t\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: orch/v\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: t\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 check "a one-milestone plan needs no reason" '! "$ORCH" sync 2>&1 | qgrep -q "Why separate"'
 cat > .orchestrate/plan.md <<'PLAN'
 # Plan: Insights
@@ -205,7 +206,7 @@ Branch: orch/ins
 Check command: true
 Isolation: worktree
 Workers: claude-1 (claude), codex-1 (codex)
-Reviewer: none
+Reviewer: none (developer: test)
 
 ## [x] M1: Scaffold
 Depends on: none
@@ -234,7 +235,7 @@ check "step-by-step how in a milestone warns" 'grep -q "M3 reads like step-by-st
 sed -i 's/Isolation: worktree/Isolation: shared/' .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1)
 check "shared mode suggests worktree for independent milestones" 'grep -q "M2 and M3 are independent" <<<"$out"'
-printf '# Plan: t\nBranch: orch/v\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M1: api\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: web\nDepends on: M1 (needs the API)\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: orch/v\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M1: api\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: web\nDepends on: M1 (needs the API)\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1)
 check "2 coders on a fully sequential plan warns" 'grep -q "2 coders but every milestone depends" <<<"$out"'
 sed -i 's/^Depends on: M1 (needs the API)/Depends on: none/; s/Isolation: shared/Isolation: worktree/' .orchestrate/plan.md
@@ -292,7 +293,7 @@ rm -f "$ORCH_AGENTS_FILE"
 
 echo "9. agents herdr can't watch rely on their done file"
 newrepo nd; echo "$APP/../app-wt/odd-1" > "$FH/odd-1.dir"; touch "$FH/odd-1.gone"
-printf '# Plan: t\nBranch: orch/nd\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: odd-1 (oddagent)\nReviewer: none\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: orch/nd\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: odd-1 (oddagent)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1)
 check "unknown kind warns, not an error" 'grep -q "WARN: Workers kind .oddagent. is not in the agent registry" <<<"$out"'
 timeout 120 "$ORCH" autopilot > "$WORK/nd.log" 2>&1; code=$?
@@ -302,7 +303,7 @@ check "status shows detect:off" '"$ORCH" status | qgrep -q "odd-1 .*detect:off"'
 
 echo "10. @pane: workers get prompts typed into their pane"
 newrepo pn; echo "$APP/../app-wt/hermes-1" > "$FH/hermes-1.dir"; echo hermes-1 > "$FH/pane-w9:p2.name"
-printf '# Plan: t\nBranch: orch/pn\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: hermes-1 (hermes @pane:w9:p2)\nReviewer: none\n\n## [x] M6: g\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: orch/pn\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: hermes-1 (hermes @pane:w9:p2)\nReviewer: none (developer: test)\n\n## [x] M6: g\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 120 "$ORCH" autopilot > "$WORK/pn.log" 2>&1; code=$?
 check "pane worker finished" '[ $code -eq 0 ] && [ "$(status_of M6)" = merged ]'
 check "prompt went through pane send-text + enter" 'grep -q "pane w9:p2 (hermes-1) <- Read .orch-task/M6/task.md" "$FH/pane-prompts.log" && grep -q "pane w9:p2 keys enter" "$FH/pane-prompts.log"'
@@ -312,7 +313,7 @@ check "stale pane id reported by start" '"$ORCH" start | qgrep -q "STALE pane w9
 
 echo "12. recovery: an error in one task never crashes or hangs the run"
 newrepo srl; echo "$APP" > "$FH/claude-1.dir"; echo "$APP" > "$FH/codex-1.dir"
-printf '# Plan: t\nBranch: feature/srl\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M1: Model\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/srl\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M1: Model\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
 touch "$FH/ratelimit-codex-1-M1"
 timeout 120 "$ORCH" autopilot > "$WORK/srl.log" 2>&1; code=$?
 check "shared mode: rate-limited task moves to the other coder" '[ $code -eq 0 ] && "$ORCH" status | qgrep -q "M1 .*merged .*claude-1"'
@@ -328,17 +329,17 @@ check "reviewer gone: the coder did not rebuild it" '[ "$(grep -c "M5 -> claude-
 
 newrepo fl; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
 printf '#!/usr/bin/env bash\nif [ "$1 $2" = "agent prompt" ] && [ ! -f "$FH/failed-once" ]; then touch "$FH/failed-once"; echo "socket timeout" >&2; exit 1; fi\nexec "%s" "$@"\n' "$ROOT/tests/sim/herdr" > "$WORK/flaky-herdr"; chmod +x "$WORK/flaky-herdr"
-printf '# Plan: t\nBranch: feature/fl\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M5: E\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/fl\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M5: E\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 HERDR="$WORK/flaky-herdr" ORCH_SEND_RETRY_S=2 timeout 60 "$ORCH" autopilot > "$WORK/fl.log" 2>&1; code=$?
 check "a failed prompt is retried, not a crash or a hang" '[ $code -eq 0 ] && grep -q "could not reach claude-1" "$WORK/fl.log" && [ "$(status_of M5)" = merged ]'
 
 newrepo gn; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
-printf '# Plan: t\nBranch: feature/gn\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M7: H\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/gn\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M7: H\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 60 "$ORCH" autopilot > "$WORK/gn.log" 2>&1; code=$?
 check "a GONE coder gets work again as soon as it is back (not 10 h later)" '[ $code -eq 0 ] && grep -q "LOST claude-1: herdr can.t find it" "$WORK/gn.log" && [ "$(status_of M7)" = merged ]'
 
 newrepo orp; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
-printf '# Plan: t\nBranch: feature/orp\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M5: E\nDepends on: none\nOpen questions:\n- none\n\n## [ ] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/orp\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M5: E\nDepends on: none\nOpen questions:\n- none\n\n## [ ] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null && "$ORCH" start >/dev/null && "$ORCH" prepare M5 claude-1 >/dev/null
 out=$("$ORCH" poll 2 2>&1)
 check "poll reports a task whose prompt never went out" 'grep -q "^ORPHAN M5" <<<"$out"'
@@ -357,12 +358,12 @@ out=$("$ORCH" cooldown reviewer 5 2>&1); code=$?
 check "cooldown of an unknown agent is a clean error" '[ $code -eq 2 ] && ! grep -q Traceback <<<"$out"'
 
 newrepo js; echo "$APP/../app-wt/working-1" > "$FH/working-1.dir"
-printf '# Plan: t\nBranch: feature/js\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: working-1 (claude)\nReviewer: none\n\n## [x] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/js\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: working-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 60 "$ORCH" autopilot > "$WORK/js.log" 2>&1; code=$?
 check "herdr status is read from its JSON field (agent named working-1 is free)" '[ $code -eq 0 ] && [ "$(status_of M6)" = merged ]'
 
 newrepo ib; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
-printf '# Plan: t\nBranch: feature/ib\nCheck command: test "$(git rev-parse --abbrev-ref HEAD)" = HEAD || test ! -f boom.txt\nBranch check: always\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M10: Boom\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/ib\nCheck command: test "$(git rev-parse --abbrev-ref HEAD)" = HEAD || test ! -f boom.txt\nBranch check: always\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M10: Boom\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 90 "$ORCH" autopilot > "$WORK/ib.log" 2>&1; code=$?
 check "a milestone that fails the check once merged is never committed" '[ $code -eq 3 ] && [ "$(git rev-parse feature/ib)" = "$(git rev-parse main)" ] && [ -z "$(git status --porcelain)" ]'
 check "…it gets fix rounds, then fails with the reason" '[ "$(status_of M10)" = failed ] && grep -q "passes alone but fails the check on feature/ib" "$WORK/ib.log" && [ -f "$APP/../app-wt/claude-1/.orch-task/M10/integration-fix-1.md" ]'
@@ -376,7 +377,7 @@ check "after the fix it carries on" 'grep -q "passes its check again" "$WORK/ib3
 
 echo "13. git flow: feature branch, plan header rules, legacy runs"
 newrepo sg; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"; echo "$APP/../app-wt/codex-1" > "$FH/codex-1.dir"
-printf '# Plan: Two things\nBranch: feature/sg\nCommits: single\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## Global instructions\nBranch: never-use-this\nKeep it small.\n\n## [x] M5: E\nDepends on: none\nOpen questions:\n- none\n\n## [x] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: Two things\nBranch: feature/sg\nCommits: single\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## Global instructions\nBranch: never-use-this\nKeep it small.\n\n## [x] M5: E\nDepends on: none\nOpen questions:\n- none\n\n## [x] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1)
 check "Key: value lines in Global instructions don't override the header" 'grep -q "^OK" <<<"$out" && "$ORCH" status | qgrep -q "^branch=feature/sg "'
 timeout 60 "$ORCH" autopilot > "$WORK/sg.log" 2>&1; code=$?
@@ -386,7 +387,7 @@ check "finish --no-push does not push" 'grep -q "NOT PUSHED" <<<"$out"'
 
 newrepo lg; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
 git switch -qc orch/lg-M6 && echo legacy > legacy.txt && git add legacy.txt && git commit -qm "wip(M6): parked" && git switch -q main
-printf '# Plan: t\nBranch: orch/lg\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: orch/lg\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1)
 check "orch/ branch prefix warns" 'grep -q "prefer .Branch: feature/<slug>." <<<"$out"'
 timeout 60 "$ORCH" autopilot > "$WORK/lg.log" 2>&1; code=$?
@@ -395,7 +396,7 @@ check "a pre-4.5 task branch is picked up (in-flight runs keep their work)" '[ $
 check "finish deletes the old milestone branch" '! git rev-parse -q --verify orch/lg-M6 >/dev/null'
 
 newrepo ob; git switch -qc feature/ob
-printf '# Plan: t\nBranch: feature/ob\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/ob\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M6: G\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null; "$ORCH" start >/dev/null 2>&1
 check "starting on the branch itself still records the real base" '"$ORCH" status | qgrep -q "base=main "'
 
@@ -462,7 +463,7 @@ check "…and the agent is benched after 3 failed prompts in a row" 'grep -q "BE
 
 echo "17. dependencies are installed again when lockfiles change"
 newrepo dp; echo ".installed" >> .git/info/exclude
-printf '# Plan: t\nBranch: feature/dp\nCheck command: test "$(git ls-files -s package-lock.json)" = "$(cat .installed 2>/dev/null)"\nSetup command: git ls-files -s package-lock.json > .installed\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M11: Deps\nDepends on: none\nPrefer: claude\nLikely files: package-lock.json\nOpen questions:\n- none\n\n## [x] M13: Other\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n\n## [x] M12: Uses the dep\nDepends on: M11 (needs the package)\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/dp\nCheck command: test "$(git ls-files -s package-lock.json)" = "$(cat .installed 2>/dev/null)"\nSetup command: git ls-files -s package-lock.json > .installed\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M11: Deps\nDepends on: none\nPrefer: claude\nLikely files: package-lock.json\nOpen questions:\n- none\n\n## [x] M13: Other\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n\n## [x] M12: Uses the dep\nDepends on: M11 (needs the package)\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 120 "$ORCH" autopilot > "$WORK/dp.log" 2>&1; code=$?
 fix_of(){ python3 -c "import json;print(json.load(open('$APP/.orchestrate/state.json'))['tasks']['$1']['fix'])"; }
 check "all three landed" '[ $code -eq 0 ] && [ "$(status_of M11)$(status_of M12)$(status_of M13)" = mergedmergedmerged ]'
@@ -488,7 +489,7 @@ timeout 60 "$ORCH" autopilot > "$WORK/nr.log" 2>&1; code=$?
 check "a coder that writes only the report still lands (fallback)" '[ $code -eq 0 ] && [ "$(status_of M6)" = merged ]'
 
 newrepo sc; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
-printf '# Plan: t\nBranch: feature/sc\nScope: strict\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M15: O\nDepends on: none\nLikely files: o.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/sc\nScope: strict\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M15: O\nDepends on: none\nLikely files: o.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 60 "$ORCH" autopilot > "$WORK/sc.log" 2>&1; code=$?
 check "Scope: strict sends back a change outside Likely files" '[ $code -eq 0 ] && grep -q "outside its Likely files: stray.txt -> fix round" "$WORK/sc.log" && [ -f o.txt ] && [ ! -f stray.txt ]'
 newrepo sw; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
@@ -497,7 +498,7 @@ timeout 60 "$ORCH" autopilot > "$WORK/sw.log" 2>&1; code=$?
 check "the default (warn) lands it and lists it in the summary" '[ $code -eq 0 ] && [ -f stray.txt ] && grep -q "M15: stray.txt" .orchestrate/summary.md'
 
 newrepo ov
-printf '# Plan: t\nBranch: feature/ov\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M5: E\nDepends on: none\nLikely files: same.txt, e.txt\nOpen questions:\n- none\n\n## [x] M6: G\nDepends on: none\nLikely files: same.txt, g.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/ov\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M5: E\nDepends on: none\nLikely files: same.txt, e.txt\nOpen questions:\n- none\n\n## [x] M6: G\nDepends on: none\nLikely files: same.txt, g.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync > "$WORK/ov-sync.log" 2>&1; "$ORCH" start >/dev/null 2>&1; out=$("$ORCH" ready)
 check "milestones that share Likely files are not started together" 'grep -q "^READY M5" <<<"$out" && grep -q "^WAIT M6 shares files with M5" <<<"$out" && ! grep -q "^READY M6" <<<"$out"'
 timeout 90 "$ORCH" autopilot > "$WORK/ov.log" 2>&1; code=$?
@@ -512,7 +513,7 @@ timeout 60 "$ORCH" autopilot > "$WORK/rk2.log" 2>&1; code=$?
 check "orch approve lets it land" 'grep -q "^APPROVED M16" <<<"$out" && [ $code -eq 0 ] && [ "$(status_of M16)" = merged ] && [ ! -f shared.txt ]'
 
 newrepo rs; echo "$APP" > "$FH/claude-1.dir"
-printf '# Plan: t\nBranch: feature/rs\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M16: Remove a file\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/rs\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M16: Remove a file\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 60 "$ORCH" autopilot > "$WORK/rs.log" 2>&1; code=$?
 "$ORCH" approve M16 >/dev/null 2>&1; timeout 60 "$ORCH" autopilot > "$WORK/rs2.log" 2>&1; code2=$?
 check "shared mode: held, then lands after approve" '[ $code -eq 3 ] && grep -q "M16 is HELD" "$WORK/rs.log" && [ $code2 -eq 0 ] && [ "$(status_of M16)" = merged ] && git show --stat HEAD | qgrep -q shared.txt'
@@ -551,10 +552,10 @@ check "the summary includes the run report" 'grep -q "## Run report" .orchestrat
 check "the summary has the estimate vs actual section once, not again inside the run report" '[ "$(grep -c "Whole feature: estimated" .orchestrate/summary.md)" -eq 1 ] && grep -q "## Time: estimate vs actual" .orchestrate/summary.md && grep -q "| M14 | none |" .orchestrate/summary.md'
 
 newrepo bg; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
-printf '# Plan: t\nBranch: feature/bg\nBudget: 0.01m\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M8: Slow\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/bg\nBudget: 0.01m\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M8: Slow\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 60 "$ORCH" autopilot > "$WORK/bg.log" 2>&1; code=$?
 check "Budget: stops the run cleanly when it is used up" '[ $code -eq 3 ] && grep -q "budget .* is used up" "$WORK/bg.log" && [ "$(status_of M8)" != failed ]'
-printf '# Plan: t\nBranch: feature/bg\nBudget: soon\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M8: Slow\nDepends on: none\nOpen questions:\n- none\n' > "$WORK/badplan.md"
+printf '# Plan: t\nBranch: feature/bg\nBudget: soon\nCheck command: true\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M8: Slow\nDepends on: none\nOpen questions:\n- none\n' > "$WORK/badplan.md"
 newrepo bb; cp "$WORK/badplan.md" .orchestrate/plan.md; out=$("$ORCH" sync 2>&1); code=$?
 check "a Budget orch can't read is an error" '[ $code -eq 2 ] && grep -q "Budget must look like" <<<"$out"'
 
@@ -622,7 +623,7 @@ check "an unknown tier is an ERROR" '[ $code -eq 2 ]'
 
 echo "22. escalation: out of fix rounds on a small model, one fresh round on a stronger one"
 newrepo es
-printf '# Plan: t\nBranch: feature/es\nCheck command: test ! -f broken.txt\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: none\n\n## [x] M18: Report\nDepends on: none\nTier: small\nModel why: looks mechanical.\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/es\nCheck command: test ! -f broken.txt\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: none (developer: test)\n\n## [x] M18: Report\nDepends on: none\nTier: small\nModel why: looks mechanical.\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 180 "$ORCH" autopilot > "$WORK/es.log" 2>&1; code=$?
 check "finished (exit 0)" '[ $code -eq 0 ]'
 check "the small model ran out of rounds and the milestone moved up" 'grep -q "medium-tier model gets one fresh round" "$WORK/es.log"'
@@ -684,12 +685,12 @@ check "--to sends a fix to another coder" 'grep -q "^FIX M6 .*-> claude-1" <<<"$
 
 echo "25. the lead dispatches what becomes ready; a silent lead never stalls the run"
 newrepo lw; echo "$APP" > "$FH/lead.dir"
-printf '# Plan: t\nBranch: feature/lw\nAuto dispatch: off\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: none\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n\n## [x] M6: g\nDepends on: M5 (needs e)\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/lw\nAuto dispatch: off\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n\n## [x] M6: g\nDepends on: M5 (needs e)\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 180 "$ORCH" autopilot > "$WORK/lw.log" 2>&1; code=$?
 check "woken with READY, the lead dispatches each milestone as it unlocks" '[ $code -eq 0 ] && [ "$(status_of M5)$(status_of M6)" = mergedmerged ] && grep -q "orch dispatch M6" "$FH/lead-events.log"'
 check "the event manager waited for the lead instead of stopping" 'grep -q "waiting for the lead: dispatch M5" "$WORK/lw.log" && ! grep -q "started without it" "$WORK/lw.log"'
 newrepo lsil; echo "$APP" > "$FH/lead.dir"; touch "$FH/lead-deaf"
-printf '# Plan: t\nBranch: feature/ls\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/ls\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 ORCH_LEAD_WAIT_MIN=0 ORCH_LEAD_REWAKE_S=2 timeout 120 "$ORCH" autopilot > "$WORK/lsil.log" 2>&1; code=$?
 check "a lead that never answers: ready work starts by itself" '[ $code -eq 0 ] && [ "$(status_of M5)" = merged ] && grep -q "M5: the lead did not dispatch it" "$WORK/lsil.log"'
 check "its events are still in the queue, unread" '"$ORCH" events --peek | qgrep -q "AUTO-DISPATCHED M5" && "$ORCH" events --peek | qgrep -q "ALL_DONE"'
@@ -698,7 +699,7 @@ check "a wake-up nobody picked up is sent again, then the developer is told" 'gr
 check "status says the wake-up was not picked up" '"$ORCH" status | qgrep -q "wake-up sent 3x .*not picked up yet"'
 # the bug report: the last wake-up of a run is lost in the lead's pane, and the event manager used to exit right after
 newrepo llost; echo "$APP" > "$FH/lead.dir"; touch "$FH/lead-deaf-once"
-printf '# Plan: t\nBranch: feature/ll\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none\n\n## [x] M5: e\nDepends on: none\nRole: senior backend engineer who cares about clear error messages\nAcceptance criteria:\n- e.txt exists\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/ll\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nRole: senior backend engineer who cares about clear error messages\nAcceptance criteria:\n- e.txt exists\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null && "$ORCH" dispatch M5 >/dev/null
 timeout 120 "$ORCH" autopilot > "$WORK/llost.log" 2>&1; code=$?
 check "a lost wake-up at the end of a run is noticed and sent again before the event manager leaves" '[ $code -eq 0 ] && grep -q "did not pick up its wake-up" "$WORK/llost.log" && [ "$(wc -l < "$FH/lead-wakes.log")" -eq 2 ]'
@@ -730,13 +731,13 @@ sed -i "/Manual verification checklist\*\*/,\$d" .orchestrate/summary.md
 check "no checklist yet: orch manual says the lead has not written it (the Still-to-write line is not a list)" '"$ORCH" manual | qgrep -q "^MANUAL TESTS: not written yet"'
 cp "$WORK/sum.bak" .orchestrate/summary.md
 newrepo lgone; echo "$APP" > "$FH/lead.dir"; touch "$FH/lead.gone"
-printf '# Plan: t\nBranch: feature/lg\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/lg\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 ORCH_LEAD_WAIT_MIN=0 timeout 120 "$ORCH" autopilot > "$WORK/lgone.log" 2>&1; code=$?
 check "a lead pane that is gone is reported once, and the run still finishes" '[ $code -eq 0 ] && [ "$(grep -c "is not in herdr" "$WORK/lgone.log")" -eq 1 ]'
 
 echo "26. the lead's dispatch starts the event manager when none is running"
 newrepo as; echo "$APP" > "$FH/lead.dir"
-printf '# Plan: t\nBranch: feature/as\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/as\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null
 out=$(ORCH_NO_AUTOSTART=0 "$ORCH" dispatch M5 --to claude-1 2>&1)
 check "dispatch starts it and says so" 'grep -q "started the event manager" <<<"$out"'
@@ -888,7 +889,7 @@ check "playbook step 3 builds the team with orch team when the lead is alone" 'g
 
 echo "29. estimate vs actual time, and why it took longer"
 newrepo est
-printf '# Plan: t\nBranch: feature/est\nEstimate: 1h30x\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M1: a\nDepends on: none\nEstimate: 40m\nOpen questions:\n- none\n\n## [x] M2: b\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/est\nEstimate: 1h30x\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M1: a\nDepends on: none\nEstimate: 40m\nOpen questions:\n- none\n\n## [x] M2: b\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1); code=$?
 check "a feature Estimate that is not a duration is an ERROR" '[ $code -eq 2 ] && grep -q "Estimate must look like" <<<"$out"'
 sed -i 's/^Estimate: 1h30x/Estimate: 1h30m/' .orchestrate/plan.md
@@ -1080,7 +1081,7 @@ check "the playbook and the README tell what to do after a restart" 'grep -q "or
 
 echo "30. quick runs: a small change without the full ceremony"
 newrepo qk; echo "$APP" > "$FH/claude-1.dir"
-QK='# Plan: Small things\nMode: quick\nQuick because: g.txt already exists as a pattern; one file, no schema, auth or payment code\nBranch: feature/qk\nCheck command: echo x >> '"$WORK"'/qk-checks; true\nEstimate: 15m\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M6: G\nDepends on: none\nTier: small\nEstimate: 15m\nLikely files: g.txt\nAcceptance criteria:\n- g.txt exists\nOpen questions:\n- none\n'
+QK='# Plan: Small things\nMode: quick\nQuick because: g.txt already exists as a pattern; one file, no schema, auth or payment code\nBranch: feature/qk\nCheck command: echo x >> '"$WORK"'/qk-checks; true\nEstimate: 15m\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M6: G\nDepends on: none\nTier: small\nEstimate: 15m\nLikely files: g.txt\nAcceptance criteria:\n- g.txt exists\nOpen questions:\n- none\n'
 printf "$QK" | sed '/^Quick because:/d' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1); code=$?
 check "quick plan without a reason is refused" '[ $code -eq 2 ] && grep -q "needs .Quick because:" <<<"$out"'
@@ -1192,7 +1193,7 @@ check "the reviewer is not benched this way" '[ $code -ne 0 ] && grep -q "change
 
 echo "35. orch team up checks the agent is still running a moment later"
 newrepo tq
-printf '# Plan: t\nBranch: feature/tq\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: codex-1 (codex: gpt-6-luna@high), codex-2 (codex: gpt-6.2-sol@low)\nReviewer: none\n\n## [x] M1: a\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/tq\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: codex-1 (codex: gpt-6-luna@high), codex-2 (codex: gpt-6.2-sol@low)\nReviewer: none (developer: test)\n\n## [x] M1: a\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null && "$ORCH" start >/dev/null
 touch "$FH/codex-2.missing" "$FH/codex-2.quits"; printf 'error: unknown option --approve-for-me\n$ ' > "$FH/codex-2.pane"
 out=$(ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
@@ -1203,7 +1204,7 @@ rm -f "$FH/codex-2.quits" "$FH/codex-2.shell"
 
 echo "36. a coder that vanishes mid-run: the lead hears it at once, with the fix"
 newrepo wl; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"; echo "$APP" > "$FH/lead.dir"
-printf '# Plan: t\nBranch: feature/wl\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none\n\n## [x] M7: H\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/wl\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M7: H\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null && "$ORCH" dispatch M7 >/dev/null 2>&1
 timeout 90 "$ORCH" autopilot > "$WORK/wl.log" 2>&1; code=$?
 check "the run still finishes once the coder is back" '[ $code -eq 0 ] && [ "$(status_of M7)" = merged ]'
@@ -1212,7 +1213,7 @@ check "the log line names the project and run" 'grep -q "\[app feature/wl\] LOST
 check "the manager wrote its last line when it finished" 'tail -1 .orchestrate/autopilot.log | qgrep -q "\[app feature/wl\] STOPPED: the event manager finished the run (exit 0)"'
 
 newrepo hr; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"; echo "$APP/../app-wt/codex-1" > "$FH/codex-1.dir"
-printf '# Plan: t\nBranch: feature/hr\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M19: S\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/hr\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M19: S\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 ORCH_VANISH_CHECK_S=0.5 timeout 90 "$ORCH" autopilot > "$WORK/hr.log" 2>&1; code=$?
 check "most agents vanishing at once is called out as a likely herdr restart, once" '[ $code -eq 0 ] && [ "$(grep -c "HERDR RESTART? 2 of 2 agents vanished at once (claude-1, codex-1)" "$WORK/hr.log")" -eq 1 ] && grep -q "run \`orch resume\`" "$WORK/hr.log"'
 
@@ -1460,7 +1461,7 @@ check "defer refuses a milestone that already landed" '[ $code -eq 2 ] && grep -
 check "usage and the run playbook explain defer" '"$ORCH" 2>&1 | qgrep -q "defer <Mn> <AC2,AC3> <reason>" && grep -q "orch defer" "$ROOT/playbooks/run.md" && grep -q -- "--defer" "$ROOT/playbooks/run.md"'
 
 echo "44. the lead is named automatically, or the run refuses to start without it (bug: lead never named, never woken)"
-LNPLAN='# Plan: t\nBranch: feature/ln\nCheck command: true\nIsolation: worktree\nLead: lead (claude: sonnet)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none\n\n## [x] M1: e\nDepends on: none\nOpen questions:\n- none\n'
+LNPLAN='# Plan: t\nBranch: feature/ln\nCheck command: true\nIsolation: worktree\nLead: lead (claude: sonnet)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M1: e\nDepends on: none\nOpen questions:\n- none\n'
 newrepo ln; printf "$LNPLAN" > .orchestrate/plan.md; touch "$FH/lead.missing"
 "$ORCH" sync >/dev/null
 out=$(env -u HERDR_PANE_ID "$ORCH" dispatch M1 2>&1); code=$?
@@ -1535,7 +1536,7 @@ check "a failed check and a review blocker on the same version make ONE fix roun
 check "that fix job names both the check and the blocker" 'grep -q "^# Checks failing for M2" "$F/fix-1.md" && grep -q "BLOCKER: b.txt:1 — b.txt must say validated" "$F/fix-1.md"'
 check "the review of the failing version does not count against the review cap" 'task_is M2 "t.get(\"review_base\", 0) == 1"'
 newrepo adp; echo "$APP" > "$FH/lead.dir"
-printf '# Plan: t\nBranch: feature/ad\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: none\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n\n## [x] M6: g\nDepends on: M5 (needs e)\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/ad\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n\n## [x] M6: g\nDepends on: M5 (needs e)\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 180 "$ORCH" autopilot > "$WORK/adp.log" 2>&1; code=$?; L=.orchestrate/autopilot.log
 check "auto dispatch: M6 starts as soon as M5 lands, without waiting for the lead" '[ $code -eq 0 ] && [ "$(status_of M6)" = merged ] && grep -q "M6: M5 landed, so it starts now (auto dispatch); the lead is told" $L && ! grep -q "orch dispatch M6" "$FH/lead-events.log"'
 check "the lead is told with AUTO-DISPATCHED and the reason" 'grep -q "AUTO-DISPATCHED M6 \"g\": started by the event manager as soon as M5 landed (.Auto dispatch: on. in plan.md)" "$FH/lead-events.log"'
@@ -1571,7 +1572,7 @@ pkill -f -- "$APP" 2>/dev/null; sleep 1
 
 echo "47. the run's PR carries no AI tool's credit"
 newrepo prc
-printf '# Plan: t\nBranch: feature/prc\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/prc\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 120 "$ORCH" autopilot > "$WORK/prc.log" 2>&1; code=$?
 check "orch's own commits credit nobody but the developer" '[ $code -eq 0 ] && [ "$(status_of M5)" = merged ] && ! git log main..feature/prc --format="%an%n%B" | qgrep -qi "claude\|co-authored-by\|generated with"'
 printf '\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\nhttps://claude.ai/code/session_01XYZ\nCo-authored-by: Jane <1+jane@users.noreply.github.com>\n' >> .orchestrate/summary.md
@@ -1591,7 +1592,7 @@ check "without gh, finish names the title and the PR text to use, and says to ad
 
 echo "48. Pi: panes stays the default and unchanged; subagent mode runs in one Pi window"
 newrepo pim
-printf '# Plan: t\nBranch: feature/pim\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/pim\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null 2>&1
 check "no config: the mode is panes (default)" '[ "$("$ORCH" mode)" = "mode: panes (this repo'"'"'s run)" ] && (cd "$WORK" && [ "$("$ORCH" mode)" = "mode: panes (default)" ])'
 check "a run synced with no config is recorded as panes" '[ "$(python3 -c "import json;print(json.load(open(\".orchestrate/state.json\"))[\"orch_mode\"])")" = panes ]'
@@ -1609,6 +1610,7 @@ mkdir -p "$WORK/config"; printf '{"subagent": {"coder": {"model": "anthropic/cla
 out=$(cd "$WORK" && "$ORCH" setup --mode subagent 2>&1); code=$?
 check "setup --mode subagent saves it for Pi only and keeps the rest of the config" '[ $code -eq 0 ] && python3 -c "import json,sys;d=json.load(open(sys.argv[1]));assert d[\"modes\"]=={\"pi\":\"subagent\"} and \"mode\" not in d and d[\"subagent\"][\"coder\"][\"thinking\"]==\"medium\"" "$ORCH_CONFIG_FILE"'
 check "it writes coder.md with the config model, and reviewer.md that cannot edit" 'grep -qx "model: anthropic/claude-sonnet-4-5" "$PI_CODING_AGENT_DIR/agents/coder.md" && grep -qx "thinking: medium" "$PI_CODING_AGENT_DIR/agents/coder.md" && grep -qx "name: reviewer" "$PI_CODING_AGENT_DIR/agents/reviewer.md" && grep -qx "tools: read, bash, grep, find, ls" "$PI_CODING_AGENT_DIR/agents/reviewer.md" && ! grep -q "^model:" "$PI_CODING_AGENT_DIR/agents/reviewer.md"'
+check "the reviewer subagent checks secrets, authorization and input validation" 'grep -q "Security, check all three every time; each problem is a BLOCKER" "$PI_CODING_AGENT_DIR/agents/reviewer.md" && grep -q "^  - authorization:" "$PI_CODING_AGENT_DIR/agents/reviewer.md" && grep -q "^  - input validation:" "$PI_CODING_AGENT_DIR/agents/reviewer.md" && grep -q "^  - secrets:" "$PI_CODING_AGENT_DIR/agents/reviewer.md"'
 check "both agents say they are only for orch runs; the reviewer denies edit and write; max_turns only where set" 'grep -q "^description: Only for a herdr-orchestra run" "$PI_CODING_AGENT_DIR/agents/coder.md" && grep -q "^description: Only for a herdr-orchestra run" "$PI_CODING_AGENT_DIR/agents/reviewer.md" && grep -qx "disallowed_tools: edit, write" "$PI_CODING_AGENT_DIR/agents/reviewer.md" && grep -qx "max_turns: 80" "$PI_CODING_AGENT_DIR/agents/coder.md" && ! grep -q "^max_turns" "$PI_CODING_AGENT_DIR/agents/reviewer.md"'
 check "it installs pi-subagents with pi, once" 'grep -qx "install npm:@tintinweb/pi-subagents" "$WORK/pibin/pi.log" && (cd "$WORK" && "$ORCH" setup --mode subagent | qgrep -q "^ok      npm:@tintinweb/pi-subagents is installed") && [ "$(grep -c "^install" "$WORK/pibin/pi.log")" -eq 1 ]'
 printf -- '---\nname: coder\n---\nmy own coder\n' > "$PI_CODING_AGENT_DIR/agents/coder.md"
@@ -1672,7 +1674,7 @@ check "subagent finish tells the lead to post the manual tests in its chat" 'gre
 out=$(AI_AGENT=agy "$ORCH" lead run 2>&1)
 check "this repo's last run was Pi's subagent run, yet Antigravity's orch lead run gets the panes playbook" 'grep -q "lead playbook: run$" <<<"$out" && ! grep -q "subagent" <<<"$out"'
 cp .orchestrate/plan.md "$WORK/pis-plan.md"
-sed -i 's/^Branch: feature\/pis$/Branch: feature\/pis-agy/; s/^Lead: lead (pi)$/Lead: lead (agy)/; s/^Workers: coder (pi)$/Workers: agy-1 (agy)/; s/^Reviewer: reviewer (pi)$/Reviewer: none/; s/^Review: yes$/Review: no/' .orchestrate/plan.md
+sed -i 's/^Branch: feature\/pis$/Branch: feature\/pis-agy/; s/^Lead: lead (pi)$/Lead: lead (agy)/; s/^Workers: coder (pi)$/Workers: agy-1 (agy)/; s/^Reviewer: reviewer (pi)$/Reviewer: none (developer: test)/; s/^Review: yes$/Review: no/' .orchestrate/plan.md
 AI_AGENT=agy "$ORCH" sync >/dev/null 2>&1
 check "a new Antigravity-led plan synced over Pi's subagent run is a panes run" '[ "$(python3 -c "import json;print(json.load(open(\".orchestrate/state.json\"))[\"orch_mode\"])")" = panes ] && [ "$(AI_AGENT=agy "$ORCH" mode | head -1)" = "mode: panes (this repo'"'"'s run)" ]'
 out=$("$ORCH" mode subagent 2>&1)
@@ -1774,7 +1776,7 @@ fi
 cd "$WORK" || exit
 
 echo "49. a coder moved off its milestone is really stopped (bug: STOP note queued, coder shown free while it still worked)"
-HPLAN='# Plan: t\nBranch: feature/halt\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none\n\n## [x] M20: long job\nDepends on: none\nAcceptance criteria:\n- it works\nOpen questions:\n- none\n\n## [x] M8: next job\nDepends on: none\nOpen questions:\n- none\n'
+HPLAN='# Plan: t\nBranch: feature/halt\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M20: long job\nDepends on: none\nAcceptance criteria:\n- it works\nOpen questions:\n- none\n\n## [x] M8: next job\nDepends on: none\nOpen questions:\n- none\n'
 newrepo halt; printf "$HPLAN" > .orchestrate/plan.md
 "$ORCH" sync >/dev/null && "$ORCH" start >/dev/null && "$ORCH" prepare M20 codex-1 >/dev/null && "$ORCH" write-task M20 >/dev/null && "$ORCH" send M20 task.md >/dev/null
 sleep 1.5; pkill -f -- "behave.sh codex-1 $WORK/halt" 2>/dev/null    # the fake coder never finishes by itself here
@@ -1911,7 +1913,7 @@ echo "51. ask first: questions before the plan, new words and decisions get writ
 out=$("$ORCH" lead plan 2>&1)
 check "the plan playbook asks before planning, in one message, and grill: asks one at a time" 'grep -q "^## 2a. Ask before you plan" <<<"$out" && grep -q "all in one message" <<<"$out" && grep -q "started the request with .grill:.: ask \*\*one question at a time\*\*" <<<"$out" && grep -q "docs/glossary.md defines Discount" <<<"$out"'
 newrepo askfirst; mkdir -p docs/adr; printf -- '- **Discount**: money off. Avoid: coupon\n' > docs/glossary.md; git add docs && git commit -qm docs
-AFPLAN='# Plan: t\nBranch: feature/af\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none\n\n## Glossary additions\n- **Voucher**: a code a customer types\n\n## [x] M5: e\nDepends on: none\nLikely files: e.txt FILES\nAcceptance criteria:\n- docs/adr/0002-vouchers.md records why vouchers expire\nOpen questions:\n- none\n'
+AFPLAN='# Plan: t\nBranch: feature/af\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## Glossary additions\n- **Voucher**: a code a customer types\n\n## [x] M5: e\nDepends on: none\nLikely files: e.txt FILES\nAcceptance criteria:\n- docs/adr/0002-vouchers.md records why vouchers expire\nOpen questions:\n- none\n'
 printf "$AFPLAN" | sed 's/ FILES//' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1)
 check "orch sync warns when a new word or decision record has no milestone that writes it" 'grep -q "^WARN: .## Glossary additions. lists 1 new word(s), but no milestone has docs/glossary.md in its Likely files" <<<"$out" && grep -q "^WARN: M5.s acceptance criteria name docs/adr/0002-vouchers.md, which is not in its Likely files" <<<"$out"'
@@ -1930,14 +1932,14 @@ rm -f .orchestrate/questions.md
 
 echo "52. risky-change label: hard to undo waits for your OK with proof; how much it could break; the PR table"
 newrepo door1; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"
-DRPLAN='# Plan: Discounts\nBranch: feature/dr\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M24: Discount column\nDepends on: none\nDOOR\nLikely files: col.txt\nOpen questions:\n- none\n\n## [x] M25: Badge\nDepends on: M24 (shows the column)\nLikely files: badge.txt\nOpen questions:\n- none\n'
+DRPLAN='# Plan: Discounts\nBranch: feature/dr\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M24: Discount column\nDepends on: none\nDOOR\nLikely files: col.txt\nOpen questions:\n- none\n\n## [x] M25: Badge\nDepends on: M24 (shows the column)\nLikely files: badge.txt\nOpen questions:\n- none\n'
 printf "$DRPLAN" | sed 's/DOOR/Door: maybe/' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1)
 check "a Door line that is not one-way or two-way is named" 'grep -q "^WARN: M24: .Door: maybe. — write .Door: one-way" <<<"$out"'
 printf "$DRPLAN" | sed 's/DOOR/Door: one-way/' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1)
 check "one-way without a reason is named" 'grep -q "^WARN: M24 is .Door: one-way. without a reason" <<<"$out"'
-printf "$DRPLAN" | sed 's/DOOR/Door: one-way (adds a column to orders, 2M rows)/; s/^Reviewer: none/Reviewer: none\nRisk hold: off/' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1)
+printf "$DRPLAN" | sed 's/DOOR/Door: one-way (adds a column to orders, 2M rows)/; s/^\(Reviewer: none.*\)$/\1\nRisk hold: off/' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1)
 check "Risk hold: off with a one-way milestone is named" 'grep -q "^WARN: M24 is .Door: one-way., but .Risk hold: off. lets it land" <<<"$out"'
-printf '# Plan: t\nMode: quick\nQuick because: one file\nBranch: feature/dq\nCheck command: true\nSetup command: none\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M24: x\nDepends on: none\nDoor: one-way (drops a table)\nLikely files: col.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1); code=$?
+printf '# Plan: t\nMode: quick\nQuick because: one file\nBranch: feature/dq\nCheck command: true\nSetup command: none\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M24: x\nDepends on: none\nDoor: one-way (drops a table)\nLikely files: col.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1); code=$?
 check "a quick run is never hard to undo" '[ $code -ne 0 ] && grep -q "^ERROR: M24 is .Door: one-way. (hard to undo) — a quick run never is" <<<"$out"'
 printf "$DRPLAN" | sed 's/DOOR/Door: one-way (adds a column to orders, 2M rows)/' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1)
 check "the plan syncs; the card says it is hard to undo and waits for your OK" '! grep -q "^ERROR\|Door" <<<"$out" && "$ORCH" plan show | qgrep -q "^   Hard to undo: adds a column to orders, 2M rows. It waits for your OK (.orch approve M24.) before it lands"'
@@ -1953,7 +1955,7 @@ check "the summary (and so the PR) has the undo and blast radius table" 'grep -q
 out=$("$ORCH" report 2>&1)
 check "orch report lists it too" 'grep -q "^undo and blast radius" <<<"$out" && grep -q "^  M24 Discount column — undo: hard: adds a column to orders, 2M rows — could break: medium: M25 builds on it — proof: migration ran" <<<"$out"'
 newrepo door2; echo "$APP" > "$FH/claude-1.dir"
-printf '# Plan: t\nBranch: feature/d2\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M24: Discount column\nDepends on: none\nDoor: one-way (adds a column)\nLikely files: col.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/d2\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M24: Discount column\nDepends on: none\nDoor: one-way (adds a column)\nLikely files: col.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
 timeout 60 "$ORCH" autopilot > "$WORK/door2.log" 2>&1; code=$?
 "$ORCH" approve M24 >/dev/null 2>&1; timeout 60 "$ORCH" autopilot > "$WORK/door2b.log" 2>&1; code2=$?
 check "shared mode: held with its proof, lands after approve" '[ $code -eq 3 ] && grep -q "M24 is HELD for your approval: hard to undo: adds a column\. Could break: small" "$WORK/door2.log" && [ $code2 -eq 0 ] && [ "$(status_of M24)" = merged ]'
@@ -2074,7 +2076,7 @@ check "orch-explain: --uninstall removes every copy" '[ -z "$(find "$XH" -name "
 echo "55. no agent pushes to main: the pre-push guard, plans on main refused, doctor and status report it"
 newrepo grd
 git init -q --bare "$WORK/grd-remote.git"; git remote add origin "$WORK/grd-remote.git"; git push -q origin main 2>/dev/null
-printf '# Plan: t\nBranch: main\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: main\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1); code=$?
 check "a plan on main is refused by sync, with the rule" '[ $code -ne 0 ] && grep -q "Branch main is a protected branch" <<<"$out" && grep -q "No agent ever pushes to main" <<<"$out"'
 sed -i 's/^Branch: main$/Branch: master/' .orchestrate/plan.md
@@ -2376,6 +2378,7 @@ Setup command: none
 Isolation: worktree
 Max parallel: 1
 Workers: claude-1 (claude)
+Reviewer: none (developer: test)
 
 ## [x] M1: Model
 Depends on: none
@@ -2435,6 +2438,7 @@ Setup command: none
 Isolation: worktree
 Max parallel: 1
 Workers: claude-1 (claude)
+Reviewer: none (developer: test)
 
 ## [x] M1: First
 Depends on: none
@@ -2525,7 +2529,7 @@ assert [n for n, _, _ in m.compact_agents(st)] == [\"c\", \"r\"]"'
 echo "61. frontend and backend: a check per side, names two runs can share a machine with, a workspace of several repos"
 # a monorepo's sides: `Check web:` + `Side: web` checks only that side; the whole check still runs before finish
 newrepo sides
-printf '# Plan: t\nBranch: feature/sd\nCheck command: test ! -f broken.txt\nCheck web: test -f shared.txt\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: UI\nSide: web\nDepends on: none\nOpen questions:\n- none\n\n## [x] M4: Totals\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/sd\nCheck command: test ! -f broken.txt\nCheck web: test -f shared.txt\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: UI\nSide: web\nDepends on: none\nOpen questions:\n- none\n\n## [x] M4: Totals\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1); code=$?
 check "a plan with a side syncs; the side is saved on the milestone" '[ $code -eq 0 ] && python3 -c "import json; st=json.load(open(\".orchestrate/state.json\")); assert st[\"sides\"]=={\"web\":\"test -f shared.txt\"} and st[\"tasks\"][\"M1\"][\"side\"]==\"web\" and st[\"tasks\"][\"M4\"][\"side\"] is None"'
 out=$("$ORCH" check M1 2>&1)
@@ -2577,7 +2581,7 @@ Check frontend: test -f shared.txt
 Isolation: worktree
 Max parallel: 1
 Workers: claude-1 (claude)
-Reviewer: none
+Reviewer: none (developer: test)
 
 ## Global instructions
 Use INR.
@@ -2626,7 +2630,7 @@ check "orch finish in the workspace finishes every repo and removes its coder fo
 out=$(cd "$W/frontend" && "$ORCH" status 2>&1)
 check "inside one repo, orch works on that repo's run only" '! grep -q "^== " <<<"$out" && grep -q "^  M6 " <<<"$out" && ! grep -q "^  M5 " <<<"$out"'
 # a repo with its own run still going is not overwritten
-printf '# Plan: own\nBranch: feature/own\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: a\nDepends on: none\nOpen questions:\n- none\n' > "$W/backend/.orchestrate/plan.md"
+printf '# Plan: own\nBranch: feature/own\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: a\nDepends on: none\nOpen questions:\n- none\n' > "$W/backend/.orchestrate/plan.md"
 (cd "$W/backend" && "$ORCH" sync >/dev/null 2>&1)
 out=$("$ORCH" sync 2>&1); code=$?
 check "a workspace sync never overwrites a repo's own run that is still going" '[ $code -ne 0 ] && grep -q "repo backend has its own run going (M1 not landed)" <<<"$out" && grep -q "^# Plan: own" "$W/backend/.orchestrate/plan.md"'
@@ -2754,7 +2758,7 @@ out=$(OB onboard "done" --mode local AGENTS.md .agent/skills/supabase-changes 2>
 EX="$(git rev-parse --git-common-dir)/info/exclude"
 check "only for me: new files hidden by .git/info/exclude (no .gitignore), the tracked AGENTS.md as git has it, its block kept for coders" '[ $code -eq 0 ] && grep -qx "/.agent/skills/supabase-changes" "$EX" && grep -qx "/.agents/skills" "$EX" && [ ! -e .gitignore ] && [ -z "$(git status --porcelain)" ] && ! grep -q "orch-onboard" AGENTS.md && grep -q "^Tests: npm test (Vitest)" .orchestrate/onboard-notes.md && grep -q "^DONE project setup (only on this machine)" <<<"$out"'
 check "set up once: orch lead plan says nothing more about setup, but still lists the skills" 'out=$(OB lead plan 2>&1); ! grep -q "^PROJECT SETUP" <<<"$out" && grep -q "^PROJECT SKILLS (3, .*frontend-developer, supabase-changes, using-git-worktrees" <<<"$out" && grep -q "Never give a milestone these (orch does their job in a run): using-git-worktrees" <<<"$out" && OB onboard status | qgrep -q "^done .*, mode local"'
-OPL='# Plan: t\nBranch: feature/onb\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: Screen\nDepends on: none\nSkills: SKILLS\nLikely files: dd.txt\nGoal: a screen\nAcceptance criteria:\n- it shows\nOpen questions:\n- none\n'
+OPL='# Plan: t\nBranch: feature/onb\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: Screen\nDepends on: none\nSkills: SKILLS\nLikely files: dd.txt\nGoal: a screen\nAcceptance criteria:\n- it shows\nOpen questions:\n- none\n'
 printf "$OPL" | sed 's/SKILLS/frontend-developer, using-git-worktrees, nope-skill/' > .orchestrate/plan.md
 out=$(OB sync 2>&1)
 check "orch sync warns about a Skills: name the repo doesn't have, and one that does orch's job" 'grep -q "M1 Skills: using-git-worktrees does orch.s job in a run" <<<"$out" && grep -q "M1 Skills: nope-skill is not a skill in this repo" <<<"$out" && ! grep -q "frontend-developer is not" <<<"$out"'
@@ -2786,7 +2790,7 @@ check "orch-onboard: a fresh install puts it next to the others once per agent; 
 echo "65. tokens per milestone, read from each agent's own log (Claude Code, Codex, Pi, agy)"
 newrepo tk
 TH="$WORK/tk/logs"
-printf '# Plan: t\nBranch: feature/tk\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: Goals\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: Card\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M3: Codex step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M4: Pi step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M5: agy step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M6: old agy\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M7: lost log\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/tk\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: Goals\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: Card\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M3: Codex step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M4: Pi step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M5: agy step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M6: old agy\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M7: lost log\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null 2>&1
 ORCH_TOKEN_HOME="$TH" python3 - "$TH" <<'PY'
 import datetime, json, os, sys
@@ -2970,7 +2974,7 @@ check "the lead's approve is refused for it, with what to do instead" '[ $code -
 out=$("$ORCH" approve M16 2>&1); timeout 60 "$ORCH" autopilot > "$WORK/hd2.log" 2>&1; code=$?
 check "the developer's approve lets it land, recorded as the developer's, and the summary has no lead section" 'grep -q "^APPROVED M16:" <<<"$out" && [ $code -eq 0 ] && [ "$(status_of M16)" = merged ] && python3 -c "import json;assert json.load(open(\".orchestrate/state.json\"))[\"tasks\"][\"M16\"][\"approved_by\"][\"who\"]==\"developer\"" && ! grep -q "Risky changes the lead approved" .orchestrate/summary.md'
 newrepo hl; echo "$APP" > "$FH/lead.dir"; echo "only adds a nullable column" > "$FH/lead-approve"
-printf '# Plan: t\nBranch: feature/hl\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nLead: lead (claude: opus)\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M26: Add column\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/hl\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nLead: lead (claude: opus)\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M26: Add column\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null && "$ORCH" dispatch M26 >/dev/null
 timeout 120 "$ORCH" autopilot > "$WORK/hl.log" 2>&1; code=$?
 check "with a lead, the run does not stop for you: the lead is told it may approve, approves, and it lands (ALL_DONE)" '[ $code -eq 0 ] && [ "$(status_of M26)" = merged ] && grep -q "HELD M26 .*the lead may approve" "$FH/lead-events.log" && grep -q "orch approve M26 --lead" "$FH/lead-events.log" && grep -q "the lead reads it before it lands" "$FH/lead-events.log" && grep -q "^APPROVED M26 by the lead" "$FH/lead-events.log"'
@@ -2982,7 +2986,7 @@ Branch: feature/one
 Check command: true
 Isolation: shared
 Workers: claude-1 (claude)
-Reviewer: none
+Reviewer: none (developer: test)
 
 ## [x] M1: Model
 Depends on: none
@@ -3168,6 +3172,23 @@ PY'
 check "skill descriptions are short and keep every trigger phrase" 'd=$(grep -h "^description:" "$ROOT"/skills/*/SKILL.md); [ ${#d} -lt 1100 ] && r=$(grep "^description:" "$ROOT/skills/orch-run/SKILL.md") && for w in orch-run "go," "start the run" "continue the plan" "orch events" "answers a question during a run"; do grep -qF "$w" <<<"$r" || exit 1; done && p=$(grep "^description:" "$ROOT/skills/orch-plan/SKILL.md") && for w in orch-plan "plan or orchestrate a feature" "quick: or full:" "says go"; do grep -qF "$w" <<<"$p" || exit 1; done && grep "^description:" "$ROOT/skills/orch-onboard/SKILL.md" | qgrep -q "orch-onboard"'
 qs=$("$ORCH" lead plan 2>&1); qq=$("$ORCH" lead plan quick 2>&1)
 check "a full plan no longer reads the quick run's own steps; orch lead plan quick prints them first" '! grep -q "Team: one coder, no reviewer" <<<"$qs" && grep -q "It prints the rest of these steps (team, fields, header, the plan format)" <<<"$qs" && grep -q "^## A quick run, step by step" <<<"$qq" && grep -q "Team: one coder, no reviewer" <<<"$qq" && grep -q "^Mode: quick$" <<<"$qq"'
+cd "$WORK" || exit
+
+echo "72. full runs always have a reviewer and review every milestone; the reviewer checks secrets, authorization and input validation"
+newrepo rvm
+RVP='# Plan: t\nBranch: feature/rvm\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nREVIEWER\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n\n## [x] M6: g\nDepends on: none\nWhy separate: parallel\nReview: no\nOpen questions:\n- none\n'
+printf "${RVP/REVIEWER/Reviewer: none}" > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1); code=$?
+check "a full plan with a bare Reviewer: none is refused" '[ $code -eq 2 ] && grep -q "a full run always has a reviewer" <<<"$out" && grep -q "Reviewer: none (developer: <why>)" <<<"$out"'
+printf "${RVP/REVIEWER/Reviewer: none (developer: spike, no review wanted)}" > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1); code=$?
+check "Reviewer: none with the developer's reason is accepted, and nothing is reviewed" '[ $code -eq 0 ] && python3 -c "import json;t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"];assert not t[\"M5\"][\"review\"] and not t[\"M6\"][\"review\"]"'
+printf "${RVP/REVIEWER/Reviewer: reviewer (agy)}" > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1); code=$?
+check "with a reviewer, every milestone of a full run is reviewed, even with no Review line or Review: no" '[ $code -eq 0 ] && python3 -c "import json;t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"];assert t[\"M5\"][\"review\"] and t[\"M6\"][\"review\"]"'
+check "Review: no in a full run is a warning that names the milestone" 'grep -q "M6 say \`Review: no\` — a full run reviews every milestone" <<<"$out"'
+newrepo rvq
+printf '# Plan: t\nMode: quick\nQuick because: one file\nBranch: feature/rvq\nCheck command: true\nSetup command: none\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: x\nDepends on: none\nLikely files: x.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1); code=$?
+check "a quick run still has no reviewer" '[ $code -eq 0 ] && python3 -c "import json;t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"];assert not t[\"M1\"][\"review\"]"'
+sed -i 's/^Reviewer: none$/Reviewer: reviewer (agy)/' .orchestrate/plan.md; out=$("$ORCH" sync 2>&1); code=$?
+check "a quick run with a reviewer reviews only with Review: yes (quick review:)" '[ $code -eq 0 ] && python3 -c "import json;t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"];assert not t[\"M1\"][\"review\"]"'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

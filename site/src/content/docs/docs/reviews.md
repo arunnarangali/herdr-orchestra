@@ -11,14 +11,20 @@ A failing check goes back to the coder with the last 60 lines of output: "These 
 
 After each milestone lands in worktree mode, the check runs again on the feature branch, so a merge that breaks something is caught right away. When nothing else landed in between, the branch gets exactly the files that already passed in the coder's folder, so that second run is skipped (`SKIPPED_CHECK` in the log); `Branch check: always` runs it anyway.
 
-Checks run in the background: while one runs, the event manager keeps sending reviews, fixes and new milestones. One check runs at a time by default (`Parallel checks: 2` for two). A milestone with `Review: yes` goes to the reviewer while its check runs (`Early review: off` to wait for the check); if the check then fails, the coder gets one fix job with the check output and the reviewer's blockers together, and that review round does not count against the review limit.
+Checks run in the background: while one runs, the event manager keeps sending reviews, fixes and new milestones. One check runs at a time by default (`Parallel checks: 2` for two). A milestone that is reviewed goes to the reviewer while its check runs (`Early review: off` to wait for the check); if the check then fails, the coder gets one fix job with the check output and the reviewer's blockers together, and that review round does not count against the review limit.
 
 ## Reviews
 
-A milestone with `Review: yes` goes to the reviewer once its checks pass. The reviewer gets the diff from the merge-base and reports only problems. It answers two questions, separately:
+Every milestone of a full run goes to the reviewer once its checks pass. A full plan must name a reviewer: `orch sync` refuses a bare `Reviewer: none`, and accepts `Reviewer: none (developer: <why>)` only when you asked for no review. `Review: no` on a milestone of a full run gets a warning and is reviewed anyway. A [quick run](/docs/quick-runs/) has no reviewer unless you start it with `quick review:`. The reviewer gets the diff from the merge-base and reports only problems. It answers two questions, separately:
 
 1. **Spec:** did it build what the milestone asks, no more and no less? Every acceptance criterion, nothing missing, nothing extra. orch tells it which files changed outside the milestone's Likely files.
 2. **Rules:** does it follow your repo's written rules: `docs/coding-standards.md` (or `AGENTS.md` / `CLAUDE.md`), the decisions in `docs/adr/` and the words in `docs/glossary.md`? Each rules finding names the rule it breaks.
+
+Under spec, the reviewer checks three security points on every milestone, and each problem it finds is a blocker:
+
+- **Secrets:** no API key, token, password or private key in code, config, tests, fixtures or logs.
+- **Authorization:** every new or changed endpoint, action or query checks that the caller may do it (logged in, the right role, only their own data).
+- **Input validation:** input from users, requests, files or other services is checked before it reaches a database query, a shell command, a file path, HTML or a redirect (injection, path traversal, XSS).
 
 It is told not to report what the check command (lint, types, tests) already catches.
 

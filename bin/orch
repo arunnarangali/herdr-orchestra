@@ -1488,7 +1488,7 @@ def cmd_sync(args):
             errors.append(f"lead {lead[0]!r} is also the Reviewer — the lead never reviews in its own run")
     reg = registry(required=False)
     cat = models_catalog()
-    models = {**parse_models(get("workers")), **parse_models(rev), **parse_models(get("lead"))}
+    models = {**parse_models(get("workers")), **(parse_models(rev) if reviewer else {}), **parse_models(get("lead"))}
     unrated = set()
     for name, mid in models.items():
         why = model_denied(cat, mid)
@@ -1735,6 +1735,16 @@ def cmd_sync(args):
             if has_open_questions(by_id[tid]):
                 errors.append(f"{tid} has open questions — a quick run needs a clear change; answer them or use "
                               f"`Mode: full`")
+    # full runs always have a reviewer: only the developer can drop it, and the plan says why
+    if not quick and reviewer is None and not re.match(r"none\s*\(\s*developer\b[^)]*\w[^)]*\)", rev.strip(), re.I):
+        errors.append("a full run always has a reviewer — add one (`Reviewer: reviewer (<kind>: <model>)`, "
+                      "`orch team <kind>` picks one), or, only when the developer asked for no review, write "
+                      "`Reviewer: none (developer: <why>)`")
+    if not quick and reviewer is not None:
+        skipped = [tid for tid in enabled if field(by_id[tid], "review", "").lower().startswith("n")]
+        if skipped:
+            warns.append(f"{', '.join(skipped)} say `Review: no` — a full run reviews every milestone, so they are "
+                         f"reviewed anyway (only a quick run can skip the review)")
     # hard to undo (`Door: one-way (why)`): always waits for the developer's `orch approve` before it lands
     doors = {}
     for tid in ids:
@@ -1905,7 +1915,8 @@ def cmd_sync(args):
             **o,  # keep runtime fields (last_report, review_ok, conflicts, ...)
             "title": t["title"], "deps": deps[tid],
             "prefer": field(t, "prefer", "any").split()[0].lower() if field(t, "prefer", "any") else "any",
-            "review": field(t, "review", "no").lower().startswith("y") and reviewer is not None,
+            # full runs: every milestone is reviewed; quick runs only with `Review: yes` (`quick review:`)
+            "review": reviewer is not None and (not quick or field(t, "review", "no").lower().startswith("y")),
             "status": o.get("status", "pending"), "reason": o.get("reason", ""),
             "worker": o.get("worker"), "dir": o.get("dir"), "attempt": o.get("attempt", 0),
             "fix": o.get("fix", 0), "review_round": o.get("review_round", 0),
@@ -3870,7 +3881,15 @@ def cmd_review(args):
         "Answer two questions, separately, and give every finding the `axis` of the one it answers:\n"
         "1. `spec`: did it build what the task asks, no more and no less? Every acceptance criterion met, nothing "
         "missing, no behaviour the task did not ask for. Correctness, API/contract consistency, UI/UX, security, "
-        "edge cases and missing tests belong here."
+        "edge cases and missing tests belong here.\n"
+        "   Security, check all three every time, each problem is a `blocker`:\n"
+        "   - secrets: no API key, token, password or private key in code, config, tests, fixtures or logs (it "
+        "belongs in an environment variable or the secret store the project already uses);\n"
+        "   - authorization: every new or changed endpoint, action or query checks that the caller may do it "
+        "(logged in, the right role, only their own data), not just that the request is well formed;\n"
+        "   - input validation: input from users, requests, files or other services is checked before it reaches a "
+        "database query, a shell command, a file path, HTML or a redirect (injection, path traversal, XSS).\n"
+        "   When one does not apply (e.g. no new endpoint), there is nothing to report for it."
         + (f" orch saw changes outside the milestone's Likely files: {', '.join(scope)}. Say whether each one was "
            "needed." if scope else "") + "\n"
         "2. `rules`: does it follow the project's own written rules: "
@@ -12653,6 +12672,12 @@ and the code around it.
 Answer two questions, separately:
 - `spec`: did it build what the task asks, no more and no less? Every acceptance criterion, correctness, security,
   edge cases, missing tests.
+- Security, check all three every time; each problem is a BLOCKER:
+  - secrets: no API key, token, password or private key in code, config, tests, fixtures or logs;
+  - authorization: every new or changed endpoint, action or query checks that the caller may do it (logged in, the
+    right role, only their own data);
+  - input validation: input from users, requests, files or other services is checked before it reaches a database
+    query, a shell command, a file path, HTML or a redirect (injection, path traversal, XSS).
 - `rules`: does it follow the project's written rules: the task file's "Project rules" (coding rules file, decisions,
   words), or AGENTS.md / CLAUDE.md? Only written rules count; name the rule it breaks.
 Don't report what the check command (lint, types, tests) already catches.

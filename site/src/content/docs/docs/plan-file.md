@@ -38,7 +38,7 @@ Needs: architecture, reasoning
 Model why: the contract both sides build on; a wrong shape costs two milestones.
 Estimate: 15m
 Role: API designer whose types other teams build on: names that match the domain, nothing optional that is always present
-Review: no
+Review: yes
 Likely files: packages/shared/src/imports.ts
 Goal: one ImportRow type both sides use
 Why: backend and frontend are built in parallel
@@ -73,7 +73,7 @@ Notes from user:
 | `Lead:` | The lead's pane, kind and model: `lead (claude: opus)`. It can't also be a worker or the reviewer |
 | `Lead mode:` | Optional. `events` (default when there is a `Lead:` line): the lead dispatches and is woken by events. `off`: `orch autopilot` dispatches by itself and stops when it needs you |
 | `Workers:` | Coders as `name (kind: model)`. The model is what the pane really runs; leave it out and the coder has no tier. `name (kind @pane:<id>)` addresses a pane Herdr doesn't list as an agent |
-| `Reviewer:` | `name (kind: model)` or `none` |
+| `Reviewer:` | `name (kind: model)`. A full run must have one; `none (developer: <why>)` only when you asked for no review. A quick run may say `none` |
 | `Scope:` | Optional. `warn` (default) notes files changed outside a milestone's Likely files; `strict` sends them back to the coder |
 | `Parallel:` | Optional. `allow` lets milestones with overlapping Likely files run at once |
 | `Risk hold:` | Optional. `off` stops risky changes (and milestones marked `Door: one-way`) being held for `orch approve` |
@@ -81,7 +81,7 @@ Notes from user:
 | `Budget:` | Optional. A time limit for the whole run, e.g. `4h`; the event manager stops when it is used up. Time spent waiting for your answer does not count |
 | `Estimate:` | How long the whole feature should take, e.g. `1h30m`. Milestones that run side by side count once. The summary compares it with the real time |
 | `Parallel checks:` | Optional. How many check commands may run at once (default `1`). The event manager keeps going while a check runs either way; raise it only if your machine can run two test suites side by side. Shared mode always uses 1 |
-| `Early review:` | Optional. `on` (default) sends a `Review: yes` milestone to the reviewer while its check runs; if the check fails, the coder gets one fix job with both the check output and the reviewer's blockers. `off` reviews only after the check passed |
+| `Early review:` | Optional. `on` (default) sends a reviewed milestone to the reviewer while its check runs; if the check fails, the coder gets one fix job with both the check output and the reviewer's blockers. `off` reviews only after the check passed |
 | `Branch check:` | Optional. `auto` (default) skips the check on the feature branch when the merged files are exactly the ones already checked in the coder's folder (nothing else landed meanwhile). `always` runs it on every merge, for checks that depend on more than the files (the branch name, the time, a service) |
 | `Auto dispatch:` | Optional. `on` (default): a milestone that a landing unlocked starts at once, and the lead is told (`AUTO-DISPATCHED`). `off`: it waits for the lead's `orch dispatch` |
 | `Setup inputs:` | Optional. Extra files that make the setup command run again when they change, besides lockfiles |
@@ -107,7 +107,7 @@ Notes from user:
 | `Estimate:` | How long from dispatch to landed if nothing goes wrong, e.g. `40m` or `1h30m`. `orch sync` refuses anything that is not a time and warns when it is missing. See [Estimate vs actual time](/docs/planning/#estimate-vs-actual-time) |
 | `Plain:` | One sentence for the developer: what this milestone gives them, in everyday words, e.g. `the screen where you see and add categories`. `orch plan show` puts it on the milestone's card; the coder's task file leaves it out |
 | `Role:` | The specialist the coder works as, and what they care about in this milestone. orch puts it at the top of the coder's task file. It sets the standard, never the method |
-| `Review:` | `yes` or `no` |
+| `Review:` | `yes` or `no`. A full run reviews every milestone whatever this says; `no` only skips the review in a quick run |
 | `Door:` | Optional. `one-way (why)` for a milestone that is hard to undo once it runs (a migration on real data, a public API others call, deleting data, sending emails). It always waits for your `orch approve`, and its coder must show proof. Leave it out for everything else (easy to undo) |
 | `Likely files:` | Where the work probably lands; used for the scope check and to run overlapping milestones one after the other |
 | `Goal`, `Why` | The outcome and the reason |
@@ -145,7 +145,7 @@ Repos: frontend, backend
 Check frontend: npm test
 Check backend: pytest -q
 Workers: claude-1 (claude: sonnet)
-Reviewer: none
+Reviewer: reviewer (claude: opus)
 
 ## [x] M1: Orders endpoint
 Repo: backend
