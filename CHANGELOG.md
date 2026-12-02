@@ -2,6 +2,35 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.48.2] - 2026-12-02
+
+`orch board` now has three tabs: Milestones, Agents and Tokens. The run's top lines (how many landed, time so far, total tokens, who needs you) stay on every tab, so nothing important is ever hidden. Switch with Tab, the left and right arrows, or the keys 1, 2 and 3. The board opens on Milestones. Every tab updates live, and the old keys still work: up/down to pick, Enter for a milestone's changed files (Milestones tab) or to jump to an agent (Agents tab), f, w and q. Agent names show in full, however long they are.
+
+Example (the Agents tab):
+```
+orch board · feat/rupee-flow   17:44 · live
+2 of 5 landed · 1 needs you · 38m so far of ~1h 10m
+tokens 341k so far · lead 61k
+
+ 1 Milestones   [2 Agents]   3 Tokens
+
+ ◆ lead              claude   high    planning
+›● agy-2             agy      medium  M3 · building
+ ○ rupee-flow-review codex    high    free
+
+[tab ←→ 1-3] switch  [↑↓] pick  [enter] jump to that agent  [f] files  [w] web  [q] close
+```
+
+Each agent's pane now carries a label that says who it is and what it does: `agy-2 · coder · M3`, `agy-2 · coder` when it is free, `rupee-flow-review · reviewer`, and `lead`. It changes when a coder moves to another milestone. orch sets it with herdr's `pane rename`, a pane label that is separate from the agent's name, so orch still finds every agent by its name.
+
+### Added
+- `orch board`: tabs Milestones, Agents, Tokens (Tab, Shift+Tab, ←→, 1-3). The Tokens tab also lists each milestone's tokens. `orch board --once --tab agents` prints one tab; `--once` alone still prints the whole board.
+- Pane labels: orch labels each agent's pane when a coder starts or finishes a milestone, and gives every label again on `orch team up` and `orch resume` (a herdr restart loses them). Only a label that changed is sent. `ORCH_PANE_LABELS=0` turns them off.
+
+### Changed
+- The board no longer cuts or misaligns long agent names: the name column is as wide as the longest name.
+- `orch view` (the browser page) has its own layout and is unchanged. The herdr desktop app's board runs `orch board`, so it gets the tabs too. The lead reads no new text.
+
 ## [6.48.1] - 2026-12-02
 
 `orch board` gets a TOKENS part: one row per agent (the lead, each coder, the reviewer) with what it read (in, and the cached part of that) and what it wrote (out), counted live. Before, a job's tokens showed only after the job ended. Now the job an agent is running counts too, read from the agent's own log from the job's start to now, so the numbers move after each reply the tool writes. The board looks again every 10 seconds while a job runs. Each coder that is on a milestone also shows that milestone's role and the skills the plan gave it.
