@@ -12,6 +12,7 @@ Example: `AGENTS.md` says "follow docs/delivery.md", which asks for a changelog 
 - `playbooks/plan.md`: step 2 reads the delivery standard `AGENTS.md` points to (or asks the developer when it can't be opened); a new `Delivery standard` rule (also printed for quick runs) puts it at the top of `## Global instructions` as concrete instructions, gives once-per-change items to one milestone, and keeps PR requirements as `- PR:` lines; step 10 tells the developer about it.
 - `playbooks/run.md`: before the first dispatch the lead makes each requirement a concrete instruction in the brief; `orch answer` / `orch fix` texts name requirements in words; ALL_DONE adds a "Delivery standard" section with evidence, offers `orch fix` for a missed one, and adds PR requirements to summary.md (the PR description).
 - No change to orch commands, approval holds or event handling.
+- `AGENTS.md` (and `CLAUDE.md`, which points to it) for anyone working on this repo: the token budget rule (measure what the lead reads on main vs the branch, put the table in the PR, wake-up text never grows) plus the full-check, version and never-push-to-main rules.
 
 ## [6.47.3] - 2026-12-02
 
