@@ -3032,23 +3032,26 @@ def token_live(st, agent, kind, marker, start, end=None):
 
 def agent_tokens(st):
     """Tokens per agent (lead, each coder, the reviewer): every finished job plus the one it runs now, read live.
-    [{name, role, kind, in, cached, out, known, jobs, na: [why], task: running milestone, now: its tokens so far}]"""
+    [{name, role, kind, in, cached, out, known, jobs, na: [why], task: running milestone, now: its tokens so far,
+    per: {milestone: the same counts for its jobs on that milestone}}]"""
     rows, t_now = {}, now()
 
     def row(name, role, kind):
         if name not in rows:
             rows[name] = {"name": name, "role": role, "kind": kind, "in": 0, "cached": 0, "out": 0, "known": 0,
-                          "jobs": 0, "na": [], "task": None, "now": None}
+                          "jobs": 0, "na": [], "task": None, "now": None, "per": {}}
         return rows[name]
 
-    def add(r, u):
-        r["jobs"] += 1
-        if "na" in u:
-            r["na"].append(u["na"])
-            return
-        r["known"] += 1
-        for k in ("in", "cached", "out"):
-            r[k] += int(u.get(k) or 0)
+    def add(r, u, tid=None):
+        for x in [r] + ([r["per"].setdefault(tid, {"in": 0, "cached": 0, "out": 0, "known": 0, "jobs": 0, "na": []})]
+                        if tid else []):
+            x["jobs"] += 1
+            if "na" in u:
+                x["na"].append(u["na"])
+                continue
+            x["known"] += 1
+            for k in ("in", "cached", "out"):
+                x[k] += int(u.get(k) or 0)
     ld, run = st.get("lead") or {}, st.get("run") or {}
     if ld.get("name"):
         r = row(ld["name"], "lead", ld.get("kind"))
@@ -3077,14 +3080,14 @@ def agent_tokens(st):
                     if t_now - a.get("end", t_now) < TOKEN_GIVE_UP_S:
                         continue
                     u = {"na": f"no {r['kind']} log has this job's prompt"}
-            add(r, u if isinstance(u, dict) else {"na": "not read"})
+            add(r, u if isinstance(u, dict) else {"na": "not read"}, tid)
         w = t.get("wait") or {}
         if w.get("agent") and w.get("prompt") and t.get("status") in ACTIVE:
             r = row(w["agent"], "reviewer" if w.get("kind") == "reviewer" else "coder", agent_kind_of(st, w["agent"]))
             u = token_live(st, w["agent"], r["kind"], token_marker(w["prompt"]), w.get("started", w.get("since", 0)))
             r["task"], r["now"] = tid, u or {"in": 0, "cached": 0, "out": 0}
             if u:
-                add(r, u)
+                add(r, u, tid)
     return list(rows.values())
 
 
@@ -9773,6 +9776,13 @@ def view_model(st=None, recent=40):
                 by_model.setdefault(a["model"], []).append(a["usage"])
         open_ev = [e for e in st.get("lead_events", []) if e.get("task") == tid and e["kind"] in LEAD_BLOCKING
                    and event_open(st, e)]
+        by_agent = {}                          # each agent's time and jobs on this milestone (the board's details)
+        for a in atts + ([{"agent": w.get("agent"), "kind": w.get("kind"), "secs": cur}] if cur else []):
+            if a.get("agent"):
+                b = by_agent.setdefault(a["agent"], {"secs": 0, "jobs": 0, "review": False})
+                b["secs"] += int(a.get("secs") or 0)
+                b["jobs"] += 1
+                b["review"] = b["review"] or a.get("kind") == "reviewer"
         ms.append({
             "id": tid, "title": t.get("title", tid), "plain": t.get("plain") or "",
             "desc": (t.get("plain") or t.get("title") or tid).strip(),
@@ -9790,7 +9800,7 @@ def view_model(st=None, recent=40):
             "attempts": [{"kind": a.get("kind"), "agent": a.get("agent"), "model": a.get("model"),
                           "tier": a.get("tier"), "secs": a.get("secs"), "outcome": a.get("outcome")}
                          for a in atts[-12:]],
-            "files": t.get("files", [])[:20],
+            "files": t.get("files", [])[:20], "by_agent": by_agent,
         })
     agents = []
     if st.get("lead"):
@@ -9818,7 +9828,9 @@ def view_model(st=None, recent=40):
         steps = agent_steps(st)
     except Exception:                              # a broken plan or registry never stops the board
         steps = {}
+    labels = pane_label_map(st)
     for a in agents:
+        a["pane"], a["label"] = agent_info(st, a["name"]).get("pane"), labels.get(a["name"])   # the board's details
         sp = steps.get(a["name"])
         if sp and sp["task"] == a.get("task"):
             a["step_role"], a["skills"] = sp["role"], sp["skills"]
@@ -10735,6 +10747,11 @@ def changes_tree_lines(ch, width=100, color=True, sel=None):
     return out, rows
 
 
+def _named(name, role):
+    """An agent's name on the board, always in full, with its job in brackets: `codex-1 (coder)`."""
+    return f"{name} ({role})" if name and role else str(name or "")
+
+
 def _fmt_min(s):
     if s is None:
         return "?"
@@ -10787,7 +10804,7 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
     def line(m, pre, sub):
         g = m["group"]
         word = m["word"] + (f" {m['fix']}" if m["status"] == "needs-fix" and m.get("fix") else "")
-        who = m.get("worker") or ""
+        who = _named(m.get("worker"), "coder")
         extra = (f"{_fmt_min(m['spent_s'])} of ~{_fmt_min(m['estimate_s'])}" if m.get("started")
                  and m.get("estimate_s") else f"{_fmt_min(m['spent_s'])}" if m["spent_s"] else "")
         mt = m.get("tokens")
@@ -10810,7 +10827,7 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
         if m["group"] == "needs_you" and (m.get("question") or m.get("reason")):
             out.append(" " + sub + c("r", cut(f"\"{m.get('question') or m.get('reason')}\"", width - len(sub) - 2)))
 
-    nw_ = max([12] + [len(str(a.get("name") or "")) for a in (vm.get("agents") or []) + at])   # names in full
+    nw_ = max([12] + [len(_named(a.get("name"), a.get("role"))) for a in (vm.get("agents") or []) + at])  # in full
 
     def agents_part():
         for i, a in enumerate(vm["agents"]):
@@ -10818,7 +10835,7 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
             col = "a" if a["role"] == "lead" else ("p" if a["role"] == "reviewer" else "b") if a.get("task") else "d"
             mark = "›" if picked == ("a", i) else " "
             out.append(f"{mark}{c(col, '◆' if a['role'] == 'lead' else '●' if busy else '○')} "
-                       f"{a['name']:<{nw_}} {str(a.get('kind') or ''):<8} {str(a.get('tier') or ''):<7} "
+                       f"{_named(a['name'], a['role']):<{nw_}} {str(a.get('kind') or ''):<8} {str(a.get('tier') or ''):<7} "
                        + c(col if busy else "d", (f"{a['task']} · " if a.get("task") else "") + a["state"]))
             if a.get("step_role") or a.get("skills"):
                 sk = ", ".join(x["name"] + (f" ({x['note']})" if x.get("note") else "") for x in a.get("skills") or [])
@@ -10830,13 +10847,15 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
         if not at:
             out.append(c("d", "No token counts yet: they show once an agent has done a job."))
             return
+        pk = " " if tab == "t" and sel is not None else ""      # picking a row: a column for the › mark
         out.extend(([c("d", "TOKENS") + c("d", "  read live from each agent's own log")] if tab is None else
                     [c("d", "read live from each agent's own log")])
-                   + [c("d", f"  {'':<{nw_}} {'':<8} {'in':>7} {'cached':>8} {'out':>7}")])
-        for r in at:
+                   + [c("d", f"{pk}  {'':<{nw_}} {'':<8} {'in':>7} {'cached':>8} {'out':>7}")])
+        for i, r in enumerate(at):
             col = "a" if r["role"] == "lead" else "p" if r["role"] == "reviewer" else "b"
-            mark = c(col, "◆" if r["role"] == "lead" else "●" if r.get("task") else "○")
-            head = f"{mark} {r['name']:<{nw_}} {str(r.get('kind') or ''):<8} "
+            mark = (("›" if picked == ("t", i) else " ") if pk else "") \
+                + c(col, "◆" if r["role"] == "lead" else "●" if r.get("task") else "○")
+            head = f"{mark} {_named(r['name'], r['role']):<{nw_}} {str(r.get('kind') or ''):<8} "
             if r.get("kind") and r["kind"] not in TOKEN_KINDS:
                 out.append(head + c("d", f"n/a: orch can't read {r['kind']}'s logs yet"))
                 continue
@@ -10856,7 +10875,7 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
             out.append(head + f"{_tk(r['in']):>7} {_tk(r['cached']):>8} {_tk(r['out']):>7}"
                        + (c("d", "   " + " · ".join(tnote)) if tnote else ""))
         tot_in, tot_out = sum(r["in"] for r in at), sum(r["out"] for r in at)
-        out.append(c("B", f"  {'total':<{nw_ + 9}} {_tk(tot_in):>7} {_tk(sum(r['cached'] for r in at)):>8} {_tk(tot_out):>7}")
+        out.append(c("B", f"{pk}  {'total':<{nw_ + 9}} {_tk(tot_in):>7} {_tk(sum(r['cached'] for r in at)):>8} {_tk(tot_out):>7}")
                    + (c("d", "   + some jobs n/a") if any(r["na"] for r in at) else ""))
         if tab == "t":
             per = [f"{m['id']} " + (f"{_tk(m['tokens']['total'])}{'+' if m['tokens']['partial'] else ''}"
@@ -10878,11 +10897,12 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
         for e in vm["recent"][:6]:
             out.append(c("d", time.strftime("%H:%M", time.localtime(e["ts"] or 0))) + f" {e['task']} {e['from']} → {e['to']}"
                        + (c("d", f"  {cut(e.get('why') or '', 50)}") if e.get("why") else ""))
-    keys = {None: "[↑↓] pick  [enter] a milestone's changed files / jump to an agent  [f] changed files  [w] web view  "
-                  "[q] close",
+    keys = {None: "[↑↓] pick  [enter] a milestone's changed files / an agent's details  [f] changed files  "
+                  "[w] web view  [q] close",
             "m": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] changed files  [f] files  [w] web  [q] close",
-            "a": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] jump to that agent  [f] files  [w] web  [q] close",
-            "t": "[tab ←→ 1-3] switch  [f] files  [w] web  [q] close"}[tab]
+            "a": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] details ([j] there: jump to that agent)  [f] files  [w] web  "
+                 "[q] close",
+            "t": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] that agent's details  [f] files  [w] web  [q] close"}[tab]
     foot = (["", c("a", note)] if note else []) + ["", c("d", keys)]
     return BoardLines(out + foot, foot=len(foot))
 
@@ -10933,8 +10953,10 @@ BOARD_TABS = (("m", "Milestones"), ("a", "Agents"), ("t", "Tokens"))   # the liv
 
 def board_rows(vm, tab=None):
     """What [↑↓] moves through on the board: the Milestones tab its milestones (board order), the Agents tab its
-    agents, the Tokens tab nothing; with no tab (the whole board) every milestone, then every agent."""
+    agents, the Tokens tab its token rows; with no tab (the whole board) every milestone, then every agent."""
     ms = [("m", tid) for tid, _, _ in board_tree(vm)] if tab in (None, "m") else []
+    if tab == "t":
+        return [("t", i) for i in range(len(vm.get("agent_tokens") or []))]
     return ms + ([("a", i) for i in range(len(vm.get("agents", [])))] if tab in (None, "a") else [])
 
 
@@ -10954,6 +10976,85 @@ def board_default_milestone(vm, row=None):
             return m["id"]
     landed = [m for m in ms if m["group"] == "landed"]
     return (landed[-1] if landed else ms[0])["id"] if ms else None
+
+
+def board_agent_names(vm, tab):
+    """The agent each row of the Agents or Tokens tab opens with [enter] (names, in the tab's order)."""
+    return [a["name"] for a in (vm.get("agent_tokens") if tab == "t" else vm.get("agents")) or []]
+
+
+def render_agent(vm, name, width=100, color=True, note=""):
+    """The board's detail view of one agent (6.48.3): who it is, what it does now, its tokens (in total, now and per
+    milestone) and its milestones. Read from the same run summary as the board: no agent is asked anything."""
+    def c(k, s):
+        return f"\x1b[{_C[k]}m{s}\x1b[0m" if color and k else s
+
+    def cut(s, n):
+        return s if len(s) <= n else s[:max(0, n - 1)] + "…"
+    a = next((x for x in vm.get("agents") or [] if x["name"] == name), None) or {}
+    r = next((x for x in vm.get("agent_tokens") or [] if x["name"] == name), None)
+    keys = "[j] jump to its pane  [f] changed files  [esc ⌫ q] back"
+    foot = (["", c("a", note)] if note else []) + ["", c("d", keys)]
+    out = [c("a", "orch board · agent") + c("d", f"   {time.strftime('%H:%M')} · live"), ""]
+    if not a and not r:
+        return BoardLines(out + [f"No agent named {name} in this run."] + foot, foot=len(foot))
+    role, kind = a.get("role") or (r or {}).get("role") or "?", a.get("kind") or (r or {}).get("kind")
+    col = "a" if role == "lead" else "p" if role == "reviewer" else "b"
+    task = a.get("task") or (r or {}).get("task")
+    out.append(c(col, "◆ " if role == "lead" else "● " if task else "○ ") + c("B", _named(name, role)))
+    model = a.get("model") or "not known"
+    rows = [("tool", kind or "not known"),
+            ("model", model + (f" ({a['tier']})" if a.get("tier") else "")),
+            ("state", (f"{task} · " if task and role != "lead" else "") + (a.get("state") or ("working" if task else "free")))]
+    if a.get("step_role"):
+        rows.append(("step role", a["step_role"]))
+    if role == "coder":
+        sk = ", ".join(x["name"] + (f" ({x['note']})" if x.get("note") else "") for x in a.get("skills") or [])
+        rows.append(("skills", sk or "none for this step"))
+    rows.append(("pane", (a.get("label") or name) + (f"  (herdr pane {a['pane']})" if a.get("pane") else "")))
+    out += [c("d", f"  {k + ':':<11}") + cut(str(v), width - 14) for k, v in rows]
+
+    out += ["", c("d", "TOKENS") + c("d", "  read live from its own log")]
+    nums = lambda u: f"{_tk(u['in']):>7} {_tk(u['cached']):>8} {_tk(u['out']):>7}"
+    if not kind:
+        out.append("  n/a: orch does not know which tool this agent runs")
+    elif kind not in TOKEN_KINDS:
+        out.append(f"  n/a: orch can't read {kind}'s logs yet, so no number is shown (never a guess)")
+    elif not r or (not r["jobs"] and not r.get("task")):
+        out.append(c("d", "  no jobs yet"))
+    else:
+        out.append(c("d", f"  {'':<16} {'in':>7} {'cached':>8} {'out':>7}"))
+        tot = "whole run" if role == "lead" else "total"
+        out.append(f"  {tot:<16} " + (nums(r) if r["known"] else c("d", cut(f"n/a: {r['na'][0]}", width - 20)) if r["na"]
+                                     else nums(r)) + (c("d", f"   + {len(r['na'])} job(s) n/a") if r["known"] and r["na"] else ""))
+        if r.get("task"):
+            nw = r.get("now") or {}
+            out.append(f"  {'now (' + r['task'] + ')':<16} " + (c("d", cut(f"n/a: {nw['na']}", width - 20)) if "na" in nw
+                                                              else nums({"in": 0, "cached": 0, "out": 0, **nw})))
+        order = [m["id"] for m in vm.get("milestones", [])]
+        for tid in sorted(r.get("per") or {}, key=lambda t: order.index(t) if t in order else len(order)):
+            u = r["per"][tid]
+            out.append(f"  {tid:<16} " + (nums(u) if u["known"] else c("d", cut(f"n/a: {u['na'][0]}", width - 20)))
+                       + (c("d", f"   + {len(u['na'])} job(s) n/a: {u['na'][0]}") if u["known"] and u["na"] else ""))
+        if role == "lead":
+            out.append(c("d", "  the lead works for the whole run, so it has no count per milestone"))
+
+    mine = [m for m in vm.get("milestones", []) if name in (m.get("by_agent") or {}) or m.get("worker") == name]
+    landed = [m for m in mine if m["group"] == "landed"]
+    out += ["", c("d", "MILESTONES") + c("d", f"  {len(landed)} landed of {len(mine)}" if mine else "")]
+    if not mine:
+        out.append(c("d", "  none yet" if role != "lead" else "  the lead plans and steers; it builds no milestone"))
+    tw = min(max([0] + [len(f"  ○ {m['id']} {m['title']}") for m in mine]), max(20, width - 40))
+    ww = max([0] + [len(m["word"]) for m in mine])
+    for m in mine:
+        b = (m.get("by_agent") or {}).get(name) or {"secs": 0, "jobs": 0, "review": False}
+        g = m["group"]
+        what = "reviewed" if b["review"] and role == "reviewer" else ""
+        extra = f"{_fmt_min(b['secs'])}" + (f" · {b['jobs']} jobs" if b["jobs"] > 1 else "") + (f" · {what}" if what else "")
+        head = cut(f"  {_GROUP_ICON[g]} {m['id']} {m['title']}", tw).ljust(tw)
+        out.append(head.replace(_GROUP_ICON[g], c(_GROUP_C[g], _GROUP_ICON[g]), 1)
+                   + "  " + c(_GROUP_C[g], m["word"].ljust(ww)) + c("d", f"  {extra}"))
+    return BoardLines(out + foot, foot=len(foot))
 
 
 def board_error_lines(e, what="this run", back="[q] close"):
@@ -10991,7 +11092,7 @@ def render_changes(ch, width=100, height=40, color=True, sel=0, top=0):
     head = [c("a", "orch board · changed files") + c("d", f"   {time.strftime('%H:%M')}"
                                                           + (" · live" if ch["kind"] == "live" else "")),
             c(_GROUP_C.get(g, "d"), f"{_GROUP_ICON.get(g, '○')} ") + c("B", _safe(f"{ch['id']} {ch['title']}", width - 30))
-            + c("d", f"  {VIEW_WORDS.get(ch['status'], ch['status'])}" + (f" · {ch['worker']}" if ch.get("worker") else "")),
+            + c("d", f"  {VIEW_WORDS.get(ch['status'], ch['status'])}" + (f" · {_named(ch['worker'], 'coder')}" if ch.get("worker") else "")),
             c("d", _safe(ch["note"], width))]
     tot = ch["totals"]
     if ch["files"]:
@@ -11141,10 +11242,11 @@ def cmd_changes(args):
 
 
 def cmd_board(args):
-    """orch board [--once] [--tab milestones|agents|tokens] [--no-color] -> the run as text, redrawn when it changes
-    (for a herdr pane or popup). Three tabs under the top lines: Milestones, Agents, Tokens ([tab], [←→] or 1-3).
-    [f] or [enter] on a milestone opens its changed files, [enter] on a file its diff; q goes back one screen.
-    [enter] on an agent jumps to it; in the board popup (prefix+a) it also closes the popup."""
+    """orch board [--once] [--tab milestones|agents|tokens] [--agent <name>] [--no-color] -> the run as text, redrawn
+    when it changes (for a herdr pane or popup). Three tabs under the top lines: Milestones, Agents, Tokens ([tab],
+    [←→] or 1-3). [f] or [enter] on a milestone opens its changed files, [enter] on a file its diff; q goes back one
+    screen. [enter] on an agent (Agents or Tokens tab) opens its details; [j] there jumps to its pane, and in the
+    board popup (prefix+a) also closes the popup. --once --agent <name> prints one agent's details."""
     # live needs a keyboard and a screen: with stdin or stdout not a terminal, draw once (termios would fail)
     once = "--once" in args or not (sys.stdout.isatty() and sys.stdin.isatty())
     color = "--no-color" not in args and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
@@ -11154,8 +11256,14 @@ def cmd_board(args):
         tab = next((k for k, w in BOARD_TABS if want in (k, w.lower())), None) or \
             die("usage: orch board [--once] [--tab milestones|agents|tokens]")
     if once:
-        print("\n".join(render_board(view_model(), shutil.get_terminal_size((100, 40)).columns, color,
-                                      tab=tab if "--tab" in args else None)))
+        vm, cols = view_model(), shutil.get_terminal_size((100, 40)).columns
+        if "--agent" in args:
+            name = (args[args.index("--agent") + 1:] or [""])[0]
+            if name not in board_agent_names(vm, "a") + board_agent_names(vm, "t"):
+                die(f"no agent named {name or '?'} in this run (`orch board --once --tab agents` lists them)")
+            print("\n".join(render_agent(vm, name, cols, color)))
+            return
+        print("\n".join(render_board(vm, cols, color, tab=tab if "--tab" in args else None)))
         return
     import select
     import termios
@@ -11167,6 +11275,7 @@ def cmd_board(args):
     screen, vm, need, redraw = "run", {}, True, True   # need: read the run (and git) again; redraw: draw again
     mid, ch, fsel, ftop = None, None, 0, 0       # the changed-files screen: milestone, its changes, picked file, scroll
     dfile, dlines, derr, dtop = None, [], None, 0   # the diff screen
+    aname, back = None, "run"                    # the agent details screen; where q on the changed files goes
     try:
         # TCSANOW, not the default TCSAFLUSH: that throws away every key typed while the board was starting up
         tty.setcbreak(fd, termios.TCSANOW)
@@ -11183,7 +11292,7 @@ def cmd_board(args):
                     if need:
                         fetched = time.time()
                         vm = view_model()
-                        if screen != "run":
+                        if screen in ("files", "diff"):
                             st = _board_state()
                             ch = milestone_changes(st, mid)
                             if screen == "diff":
@@ -11191,6 +11300,8 @@ def cmd_board(args):
                     need = redraw = False
                     if screen == "run":
                         lines = render_board(vm, size.columns, color, sel, note, tab)
+                    elif screen == "agent":
+                        lines = render_agent(vm, aname, size.columns, color, note)
                     elif screen == "files":
                         fsel = min(fsel, max(0, len(ch["files"]) - 1))
                         lines, ftop = render_changes(ch, size.columns, size.lines, color, fsel, ftop)
@@ -11199,7 +11310,8 @@ def cmd_board(args):
                         lines, dtop = render_diff(ch, f, dlines, size.columns, size.lines, color, dtop, derr)
                 except Exception as e:  # noqa: BLE001 - a popup closes when its program ends: show it, keep going
                     need = redraw = False
-                    lines = board_error_lines(e, "this run" if screen == "run" else f"{mid}'s changes",
+                    lines = board_error_lines(e, "this run" if screen == "run" else f"{aname}'s details"
+                                              if screen == "agent" else f"{mid}'s changes",
                                               "[q] close" if screen == "run" else "[q] back")
                 sys.stdout.write("\x1b[H\x1b[2J" + "\n".join(fit_screen(lines, size.lines)))
                 sys.stdout.flush()
@@ -11231,7 +11343,7 @@ def cmd_board(args):
                 ids = [m["id"] for m in vm.get("milestones", [])]
                 n = len(ch["files"]) if ch else 0
                 if key in ("q", "Q", "\x1b"):
-                    screen, ch, need = "run", None, True
+                    screen, ch, need = back, None, True
                 elif key in (UP, "k") and n:
                     fsel = max(0, fsel - 1)
                 elif key in (DOWN, "j") and n:
@@ -11241,6 +11353,27 @@ def cmd_board(args):
                     mid, fsel, ftop, need = ids[(ids.index(mid) + step) % len(ids)], 0, 0, True
                 elif key in ("\r", "\n") and n:
                     dfile, dtop, screen, need = ch["files"][fsel], 0, "diff", True
+                redraw = True
+                continue
+            if screen == "agent":
+                if key in ("q", "Q", "\x1b", "\x7f", "\x08", LEFT, "h"):
+                    screen, note, back = "run", "", "run"
+                elif key in ("j", "J"):
+                    r2 = subprocess.run([HERDR, "agent", "focus", aname], text=True, capture_output=True)
+                    if r2.returncode == 0 and os.environ.get("HERDR_PLUGIN_ID") == VIEW_PLUGIN_ID:
+                        closed_by = f"j (jumped to {aname})"   # in the popup: get out of the way of the agent
+                        break
+                    rl = next((x.get("role") for x in (vm.get("agents") or []) + (vm.get("agent_tokens") or [])
+                               if x["name"] == aname), None)
+                    note = f"{'jumped to' if r2.returncode == 0 else 'herdr could not focus'} {_named(aname, rl)}"
+                elif key in ("f", "F"):
+                    a = next((x for x in vm.get("agents") or [] if x["name"] == aname), {})
+                    mine = [m["id"] for m in vm.get("milestones", []) if aname in (m.get("by_agent") or {})]
+                    mid = a.get("task") or (mine[-1] if mine else None)
+                    if mid:
+                        screen, back, ch, fsel, ftop, need = "files", "agent", None, 0, 0, True
+                    else:
+                        note = f"{aname} has no milestone yet"
                 redraw = True
                 continue
             rows = board_rows(vm, tab)
@@ -11267,13 +11400,10 @@ def cmd_board(args):
                     screen, ch, fsel, ftop, need = "files", None, 0, 0, True
                 else:
                     note = "no milestones in this run yet"
-            elif key in ("\r", "\n") and sel is not None and n:
-                a = vm["agents"][rows[sel][1]]
-                r2 = subprocess.run([HERDR, "agent", "focus", a["name"]], text=True, capture_output=True)
-                if r2.returncode == 0 and os.environ.get("HERDR_PLUGIN_ID") == VIEW_PLUGIN_ID:
-                    closed_by = f"enter (jumped to {a['name']})"   # in the popup: get out of the way of the agent
-                    break
-                note = f"jumped to {a['name']}" if r2.returncode == 0 else f"herdr could not focus {a['name']}"
+            elif key in ("\r", "\n") and sel is not None and sel < n:     # an agent (Agents or Tokens tab)
+                names = board_agent_names(vm, "t" if rows[sel][0] == "t" else "a")
+                if rows[sel][1] < len(names):
+                    aname, screen, note = names[rows[sel][1]], "agent", ""
             elif key in ("w", "W"):
                 r2 = subprocess.run([sys.executable, os.path.abspath(__file__), "view", "--bg"], text=True,
                                     capture_output=True, cwd=ROOT)
@@ -11396,9 +11526,10 @@ USAGE = """usage: orch <command> [args]
                            "needs you" alert, time and cost, replay. --lan: also from your phone, with a secret link
   view stop|status|herdr-config|plugin link|key|unlink|refresh|app link|unlink
                            stop it / show its link / sidebar lines for herdr's config / the optional herdr plugin
-  board [--once] [--tab milestones|agents|tokens]   the run as text, redrawn when it changes: for a herdr pane or
-                           popup (any terminal); tabs Milestones, Agents, Tokens ([tab], [←→] or 1-3);
-                           [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff
+  board [--once] [--tab milestones|agents|tokens] [--agent <name>]   the run as text, redrawn when it changes: for
+                           a herdr pane or popup (any terminal); tabs Milestones, Agents, Tokens ([tab], [←→] or 1-3);
+                           [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff;
+                           [enter] on an agent its details (tokens, milestones), [j] there jumps to its pane
   changes [Mn [file]] [--json]  what each milestone changed: files with +/- counts, or one file's diff
                            (live while a coder works, unsaved files included; landed = its commit). Read-only
   report [--json] [--no-tokens]  estimate vs actual time (why longer, who), tokens per milestone, rounds,

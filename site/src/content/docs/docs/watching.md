@@ -49,7 +49,7 @@ On a phone the graph becomes a list ("after M1" says what each milestone waits f
 
 ## orch board (terminal)
 
-`orch board` draws the same run as text and redraws when it changes: milestones as a tree with their descriptions, the agents, and the last events. `↑`/`↓` pick a milestone or an agent, `Enter` on an agent jumps to its Herdr pane, `w` starts the browser view, `q` closes. `orch board --once` prints it one time.
+`orch board` draws the same run as text and redraws when it changes: milestones as a tree with their descriptions, the agents, and the last events. `↑`/`↓` pick a milestone or an agent, `Enter` on an agent (Agents or Tokens tab) opens its details: tool, model, role, skills, what it does now, its tokens in total, now and per milestone, its milestones with the time on each, and its pane. There `j` jumps to its Herdr pane and `Esc` goes back. `w` starts the browser view, `q` closes. `orch board --once` prints it one time.
 
 **What a milestone changed.** Press `f` (or `Enter` on a milestone) to see its changed files, by folder, with `+177 −0` and a letter (A added, M changed, D deleted, R renamed, U new and not added to git yet). `Enter` on a file shows its diff in colour (`↑`/`↓` scroll, `space`/`u` page). `←`/`→` move to the next or previous milestone; `q` goes back one screen. `f` opens the milestone you picked, the picked agent's, or else the one being built.
 
@@ -118,7 +118,7 @@ Then in the app press Ctrl+Shift+P (Cmd+Shift+P on macOS) and pick **orch: run b
 "ctrl-shift-b": "mod.open:orch-board"
 ```
 
-The app runs its terminals on herdr-core (`hc`), so orch starts the board there. Every orch install updates the mod. Two things stay in Herdr in a terminal: `Enter` on an agent can't jump to its pane, and a full orch run (lead, coders, wake-ups) needs Herdr in a terminal. You can run `herdr` itself in one of the app's terminals. If the board doesn't start, the window says why. `orch board` in any app terminal works too.
+The app runs its terminals on herdr-core (`hc`), so orch starts the board there. Every orch install updates the mod. Two things stay in Herdr in a terminal: `j` in an agent's details can't jump to its pane, and a full orch run (lead, coders, wake-ups) needs Herdr in a terminal. You can run `herdr` itself in one of the app's terminals. If the board doesn't start, the window says why. `orch board` in any app terminal works too.
 
 ## When the view shows an old run
 

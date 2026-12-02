@@ -2,6 +2,44 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.48.3] - 2026-12-02
+
+`orch board` can now show one agent in detail. On the Agents tab or the Tokens tab, pick an agent with up/down and press Enter. You see its tool, model, role, skills and what it does right now; its tokens (in, cached, out) in total, for the job it runs now, and for each milestone it worked on; its milestones with the time it spent on each; and its pane. Esc or Backspace goes back to the list. The numbers come from the same agent logs the board already reads, so no agent spends a single extra token. Where a tool keeps no counts (OpenCode, an old agy), it says "n/a" and why, never a guess.
+
+Every agent name on the board now has its job in brackets: `codex-1 (coder)`, `rev-1 (reviewer)`, `lead-1 (lead)`, on the Milestones, Agents and Tokens tabs and in the details.
+
+Example (Enter on codex-1):
+```
+orch board · agent   18:47 · live
+
+● codex-1 (coder)
+  tool:      codex
+  model:     gpt-6.2-sol (medium)
+  state:     M2 · building
+  step role: senior frontend engineer
+  pane:      codex-1 · coder · M2
+
+TOKENS  read live from its own log
+                        in   cached     out
+  total               100k      76k      7k
+  now (M2)             40k      30k      4k
+  M2                   40k      30k      4k
+  M3                   60k      46k      3k
+
+MILESTONES  1 landed of 2
+  ● M2 Card        building  1m
+  ✔ M3 Codex step  landed    8m
+
+[j] jump to its pane  [f] changed files  [esc ⌫ q] back
+```
+
+### Changed
+- Enter on an agent (Agents tab) used to jump straight to its pane. It now opens the details, and `j` there jumps to the pane (in the board popup it still closes the popup too). The footer says so.
+
+### Added
+- `orch board`: agent details from the Agents and Tokens tabs (Enter; Esc, Backspace or q back; `j` jump; `f` its milestone's changed files). `orch board --once --agent <name>` prints them once.
+- Every agent name on the board shows its job in brackets.
+
 ## [6.48.2] - 2026-12-02
 
 `orch board` now has three tabs: Milestones, Agents and Tokens. The run's top lines (how many landed, time so far, total tokens, who needs you) stay on every tab, so nothing important is ever hidden. Switch with Tab, the left and right arrows, or the keys 1, 2 and 3. The board opens on Milestones. Every tab updates live, and the old keys still work: up/down to pick, Enter for a milestone's changed files (Milestones tab) or to jump to an agent (Agents tab), f, w and q. Agent names show in full, however long they are.
