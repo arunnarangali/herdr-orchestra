@@ -2475,8 +2475,31 @@ TOKEN_GLOBS = {"claude": "*/*.jsonl", "codex": "**/rollout-*.jsonl*", "pi": "*/*
                "agy": "*/.system_generated/logs/transcript_full.jsonl"}
 
 
+_TOK_TEXT = {}
+
+
 def _tok_text(path):
+    """A log's text. The live board reads the same logs every few seconds: a file that has not changed since the last
+    read is not read again (kept by size and change time, the last few files only)."""
     p = str(path)
+    try:
+        s = os.stat(p)
+        sig = (s.st_mtime_ns, s.st_size)
+    except OSError:
+        sig = None
+    hit = _TOK_TEXT.get(p)
+    if sig and hit and hit[0] == sig:
+        return hit[1]
+    text = _tok_text_read(p)
+    if sig:
+        _TOK_TEXT.pop(p, None)
+        _TOK_TEXT[p] = (sig, text)
+        while len(_TOK_TEXT) > 12:
+            _TOK_TEXT.pop(next(iter(_TOK_TEXT)))
+    return text
+
+
+def _tok_text_read(p):
     if p.endswith(".zst"):
         if not shutil.which("zstd"):
             raise TokenNA("the log is compressed (.zst) and the `zstd` tool is not installed")
@@ -2909,6 +2932,148 @@ def token_lines(acct):
                 "own chat read again, much cheaper), out = what it wrote."]
     if acct["partial"]:
         out.append("`+` = some jobs' tokens are not available (reason in the row), so the real number is higher.")
+    return out
+
+
+# ---- live tokens per agent, for the board and the browser view (6.48.1). The board process reads the logs, never
+# the lead: a running job's tokens are its log from the job's start to now, so they move after each reply the tool
+# writes. Read only, and a log is read again only when it changed.
+_LIVE_FIND, _LIVE_MISS, _LIVE_WIN = {}, {}, {}
+
+
+def _tok_sig(kind, path):
+    files = [Path(path)]
+    if kind == "claude":
+        files += sorted((Path(path).with_suffix("") / "subagents").glob("*.jsonl"))
+    sig = []
+    for f in files:
+        with contextlib.suppress(OSError):
+            s = f.stat()
+            sig.append((str(f), s.st_mtime_ns, s.st_size))
+    return tuple(sig)
+
+
+def token_live(st, agent, kind, marker, start, end=None):
+    """One job's tokens up to now (end None: still running) or up to its end: {"in", "cached", "out"}, {"na": why},
+    or None (no reply in the tool's log yet)."""
+    if not kind:
+        return {"na": "orch does not know which tool this agent runs"}
+    if kind not in TOKEN_KINDS:
+        return {"na": f"orch can't read {kind}'s logs yet"}
+    if not marker:
+        return {"na": "no job prompt to find the log by"}
+    path = _LIVE_FIND.get((kind, marker))
+    if not path or not Path(path).exists():
+        if time.time() - _LIVE_MISS.get((kind, marker), 0) < 10:      # not there 10s ago: don't search every redraw
+            return None
+        path = token_log_find(kind, marker, start, (st.get("token_logs") or {}).get(agent) or [])
+        if not path:
+            _LIVE_MISS[(kind, marker)] = time.time()
+            return None
+        _LIVE_FIND[(kind, marker)] = path
+    key, sig = (kind, path, start, end), _tok_sig(kind, path)
+    hit = _LIVE_WIN.get(key)
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        acc = token_window(kind, path, start, end + 1 if end else float("inf"))
+        r = {"in": acc["in"], "cached": acc["cached"], "out": acc["out"]} if acc["replies"] else None
+    except TokenNA as e:
+        r = {"na": str(e)}
+    _LIVE_WIN[key] = (sig, r)
+    if len(_LIVE_WIN) > 200:
+        _LIVE_WIN.pop(next(iter(_LIVE_WIN)))
+    return r
+
+
+def agent_tokens(st):
+    """Tokens per agent (lead, each coder, the reviewer): every finished job plus the one it runs now, read live.
+    [{name, role, kind, in, cached, out, known, jobs, na: [why], task: running milestone, now: its tokens so far}]"""
+    rows, t_now = {}, now()
+
+    def row(name, role, kind):
+        if name not in rows:
+            rows[name] = {"name": name, "role": role, "kind": kind, "in": 0, "cached": 0, "out": 0, "known": 0,
+                          "jobs": 0, "na": [], "task": None, "now": None}
+        return rows[name]
+
+    def add(r, u):
+        r["jobs"] += 1
+        if "na" in u:
+            r["na"].append(u["na"])
+            return
+        r["known"] += 1
+        for k in ("in", "cached", "out"):
+            r[k] += int(u.get(k) or 0)
+    ld, run = st.get("lead") or {}, st.get("run") or {}
+    if ld.get("name"):
+        r = row(ld["name"], "lead", ld.get("kind"))
+        if run.get("started"):
+            u = token_live(st, ld["name"], ld.get("kind"), f"in the run on {st.get('branch')} need the lead",
+                           run["started"], run.get("ended"))
+            saved = run.get("lead_tokens")
+            if (u is None or "na" in u) and isinstance(saved, dict) and "na" not in saved:
+                u = saved
+            add(r, u or {"na": "orch has not woken the lead in this run yet"})
+    for n, w in st.get("workers", {}).items():
+        row(n, "coder", w.get("kind"))
+    if st.get("reviewer"):
+        row(st["reviewer"], "reviewer", (st.get("reviewer_info") or {}).get("kind"))
+    for tid in st.get("order", []):
+        t = st["tasks"].get(tid) or {}
+        for a in t.get("attempts") or []:
+            if not isinstance(a, dict) or not a.get("agent") or not (a.get("tok_marker") or a.get("tokens")):
+                continue
+            r = row(a["agent"], "reviewer" if a.get("kind") == "reviewer" else "coder",
+                    a.get("tok_kind") or agent_kind_of(st, a["agent"]))
+            u = a.get("tokens")
+            if u is None:                                   # finished a moment ago: orch saves it after a short wait
+                u = token_live(st, a["agent"], r["kind"], a["tok_marker"], a.get("start", 0), a.get("end", t_now))
+                if u is None:
+                    if t_now - a.get("end", t_now) < TOKEN_GIVE_UP_S:
+                        continue
+                    u = {"na": f"no {r['kind']} log has this job's prompt"}
+            add(r, u if isinstance(u, dict) else {"na": "not read"})
+        w = t.get("wait") or {}
+        if w.get("agent") and w.get("prompt") and t.get("status") in ACTIVE:
+            r = row(w["agent"], "reviewer" if w.get("kind") == "reviewer" else "coder", agent_kind_of(st, w["agent"]))
+            u = token_live(st, w["agent"], r["kind"], token_marker(w["prompt"]), w.get("started", w.get("since", 0)))
+            r["task"], r["now"] = tid, u or {"in": 0, "cached": 0, "out": 0}
+            if u:
+                add(r, u)
+    return list(rows.values())
+
+
+def agent_steps(st):
+    """For each coder on a milestone now: the milestone's role and the skills the plan gave it, each with a note when
+    the coder's tool can't see that skill's folder. {agent: {"task", "role", "skills": [{"name", "note"}]}}"""
+    busy = {}
+    for n, w in st.get("workers", {}).items():
+        if w.get("task"):
+            busy[n] = (w["task"], w.get("kind"))
+    if not busy:
+        return {}
+    try:
+        secs, _ = plan_sections()
+    except OSError:
+        secs = {}
+    reg = registry(required=False) or {}
+    try:
+        skills = project_skills(ROOT, reg)
+    except OSError:
+        skills = []
+    names = {s["name"] for s in skills}
+    out = {}
+    for n, (tid, kind) in busy.items():
+        t = st["tasks"].get(tid) or {}
+        want = plan_skills(secs[tid]) if tid in secs else []
+        v = reg.get(kind) if kind else None
+        sees = ({s["name"] for s in agent_project_view(ROOT, kind, v, skills)["skills"]}
+                if v and v.get("project_skills_reads") else None)
+        out[n] = {"task": tid, "role": t.get("role") or "",
+                  "skills": [{"name": w_, "note": "not in this repo" if w_ not in names else
+                              f"{kind} can't see its folder" if sees is not None and w_ not in sees else ""}
+                             for w_ in want]}
     return out
 
 
@@ -9600,6 +9765,18 @@ def view_model(st=None, recent=40):
         agents.append({"name": st["reviewer"], "role": "reviewer", "kind": ri.get("kind"), "model": ri.get("model"),
                        "tier": ri.get("tier"), "task": busy, "state": "reviewing" if busy else
                        "compacting" if ri.get("compacting") else "free"})
+    try:
+        steps = agent_steps(st)
+    except Exception:                              # a broken plan or registry never stops the board
+        steps = {}
+    for a in agents:
+        sp = steps.get(a["name"])
+        if sp and sp["task"] == a.get("task"):
+            a["step_role"], a["skills"] = sp["role"], sp["skills"]
+    try:
+        atok = agent_tokens(st)
+    except Exception:
+        atok = []
     groups = [m["group"] for m in ms]
     run = st.get("run") or {}
     return {
@@ -9620,7 +9797,7 @@ def view_model(st=None, recent=40):
                     "cached": tacct["lead"]["cached"], "out": tacct["lead"]["out"]}},
         "usage": {"total": _usage_sum([u for v in by_model.values() for u in v]),
                   "by_model": {k: _usage_sum(v) for k, v in by_model.items()}},
-        "milestones": ms, "agents": agents,
+        "milestones": ms, "agents": agents, "agent_tokens": atok,
         "lead": ({"name": st["lead"]["name"], "unread": len(unread_events(st)),
                   "open": len([e for e in st.get("lead_events", []) if event_open(st, e)])} if st.get("lead") else None),
         "recent": view_events(recent)[::-1],
@@ -9726,13 +9903,15 @@ def serve_view(port, lan, token, opened):
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                last, beat = None, time.time()
+                last, beat, running = None, time.time(), False
                 try:
                     while True:
                         k = _view_snapshot_key()
-                        if k != last:
+                        if k != last or running and time.time() - beat > 10:     # live tokens: again every 10s
                             last = k
-                            self.wfile.write(f"event: state\ndata: {json.dumps(view_model())}\n\n".encode())
+                            vm_ = view_model()
+                            running = any(r.get("task") for r in vm_.get("agent_tokens") or [])
+                            self.wfile.write(f"event: state\ndata: {json.dumps(vm_)}\n\n".encode())
                             self.wfile.flush()
                             beat = time.time()
                         elif time.time() - beat > 15:
@@ -10530,7 +10709,11 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
            + (" · " + c("r", f"{cn['needs_you']} needs you") if cn["needs_you"] else "")
            + c("d", f" · {_fmt_min(vm['time']['driven_s'])} so far"
                     + (f" of ~{_fmt_min(vm['time']['estimate_s'])}" if vm["time"].get("estimate_s") else ""))]
-    tk = vm.get("tokens") or {}
+    tk = dict(vm.get("tokens") or {})
+    at = vm.get("agent_tokens") or []
+    if any(r["known"] for r in at):          # the live count: finished jobs and the jobs running now
+        tk["total"] = sum(r["in"] + r["out"] for r in at)
+        tk["partial"] = any(r["na"] for r in at)
     if tk.get("total") or tk.get("lead"):
         ld = tk.get("lead") or {}
         out.append(c("d", f"tokens {_tk(tk.get('total'))}{'+' if tk.get('partial') else ''} so far"
@@ -10541,6 +10724,7 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
     out += notes
     out += ["", c("d", "MILESTONES")]
     ms = {m["id"]: m for m in vm["milestones"]}
+    live_now = {r["task"]: r.get("now") for r in at if r.get("task")}
     rows = board_rows(vm)
     picked = rows[sel] if sel is not None and sel < len(rows) else None
     name_w = max(18, min(34, width - 52))
@@ -10555,6 +10739,9 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
         if mt:
             extra += ("  " if extra else "") + (f"{_tk(mt['total'])}{'+' if mt['partial'] else ''} tok"
                                                  if mt["total"] else "tokens n/a")
+        nw = live_now.get(m["id"])
+        if nw and "na" not in nw:
+            extra += ("  " if extra else "") + f"+{_tk(nw['in'] + nw['out'])} now"
         if g == "waiting" and m["deps"]:
             word = "waits for " + ",".join(d for d in m["deps"] if ms.get(d, {}).get("group") != "landed") \
                 if any(ms.get(d, {}).get("group") != "landed" for d in m["deps"]) else "ready"
@@ -10578,16 +10765,62 @@ def render_board(vm, width=100, color=True, sel=None, note=""):
         out.append(f"{mark}{c(col, '◆' if a['role'] == 'lead' else '●' if busy else '○')} "
                    f"{a['name']:<12} {str(a.get('kind') or ''):<8} {str(a.get('tier') or ''):<7} "
                    + c(col if busy else "d", (f"{a['task']} · " if a.get("task") else "") + a["state"]))
+        if a.get("step_role") or a.get("skills"):
+            sk = ", ".join(x["name"] + (f" ({x['note']})" if x.get("note") else "") for x in a.get("skills") or [])
+            if a.get("step_role"):
+                out.append(c("d", "    role: ") + cut(a["step_role"], width - 11))
+            out.append(c("d", "    skills: ") + (cut(sk, width - 13) if sk else c("d", "none for this step")))
+    if at:
+        out += ["", c("d", "TOKENS") + c("d", "  read live from each agent's own log"),
+                c("d", f"  {'':<12} {'':<8} {'in':>7} {'cached':>8} {'out':>7}")]
+        for r in at:
+            col = "a" if r["role"] == "lead" else "p" if r["role"] == "reviewer" else "b"
+            mark = c(col, "◆" if r["role"] == "lead" else "●" if r.get("task") else "○")
+            head = f"{mark} {r['name']:<12} {str(r.get('kind') or ''):<8} "
+            if r.get("kind") and r["kind"] not in TOKEN_KINDS:
+                out.append(head + c("d", f"n/a: orch can't read {r['kind']}'s logs yet"))
+                continue
+            if not r["known"] and r["na"]:
+                out.append(head + c("d", cut(f"n/a: {r['na'][0]}", width - 25)))
+                continue
+            if not r["known"] and not r.get("task"):
+                out.append(head + c("d", "no jobs yet"))
+                continue
+            tnote = []
+            if r.get("task"):
+                nw = r.get("now") or {}
+                tnote.append(f"{r['task']} now {_tk(nw.get('in', 0) + nw.get('out', 0))}" if "na" not in nw else
+                            f"{r['task']} now n/a")
+            if r["na"]:
+                tnote.append(f"+ {len(r['na'])} job(s) n/a")
+            out.append(head + f"{_tk(r['in']):>7} {_tk(r['cached']):>8} {_tk(r['out']):>7}"
+                       + (c("d", "   " + " · ".join(tnote)) if tnote else ""))
+        tot_in, tot_out = sum(r["in"] for r in at), sum(r["out"] for r in at)
+        out.append(c("B", f"  {'total':<21} {_tk(tot_in):>7} {_tk(sum(r['cached'] for r in at)):>8} {_tk(tot_out):>7}")
+                   + (c("d", "   + some jobs n/a") if any(r["na"] for r in at) else ""))
     if vm.get("recent"):
         out += ["", c("d", "LAST EVENTS")]
         for e in vm["recent"][:6]:
             out.append(c("d", time.strftime("%H:%M", time.localtime(e["ts"] or 0))) + f" {e['task']} {e['from']} → {e['to']}"
                        + (c("d", f"  {cut(e.get('why') or '', 50)}") if e.get("why") else ""))
-    if note:
-        out += ["", c("a", note)]
-    out += ["", c("d", "[↑↓] pick  [enter] a milestone's changed files / jump to an agent  [f] changed files  "
-                       "[w] web view  [q] close")]
-    return out
+    foot = (["", c("a", note)] if note else []) + ["", c("d", "[↑↓] pick  [enter] a milestone's changed files / jump "
+                                                             "to an agent  [f] changed files  [w] web view  [q] close")]
+    return BoardLines(out + foot, foot=len(foot))
+
+
+class BoardLines(list):
+    """The board's lines; `foot` = how many at the end (the note and the keys) must stay on a short screen."""
+    def __init__(self, lines, foot=0):
+        super().__init__(lines)
+        self.foot = foot
+
+
+def fit_screen(lines, height):
+    """The lines that fit the screen: on a short one the middle is cut, never the note and the keys at the end."""
+    foot = getattr(lines, "foot", 0)
+    if len(lines) <= height or not foot or height <= foot + 2:
+        return list(lines[:height])
+    return list(lines[:height - foot - 1]) + ["…"] + list(lines[-foot:])
 
 
 def board_tree(vm):
@@ -10850,7 +11083,8 @@ def cmd_board(args):
         while True:
             k = _view_snapshot_key()
             live = screen != "run" and ch is not None and ch["kind"] == "live"
-            if k != last or time.time() - fetched > (2 if live else 30):   # a coder's unsaved files: look every 2s
+            running = any(r.get("task") for r in vm.get("agent_tokens") or [])     # live tokens: look every 10s
+            if k != last or time.time() - fetched > (2 if live else 10 if running else 30):   # unsaved files: 2s
                 last, need = k, True
             if need or redraw:
                 size = shutil.get_terminal_size((100, 40))
@@ -10876,7 +11110,7 @@ def cmd_board(args):
                     need = redraw = False
                     lines = board_error_lines(e, "this run" if screen == "run" else f"{mid}'s changes",
                                               "[q] close" if screen == "run" else "[q] back")
-                sys.stdout.write("\x1b[H\x1b[2J" + "\n".join(lines[:size.lines]))
+                sys.stdout.write("\x1b[H\x1b[2J" + "\n".join(fit_screen(lines, size.lines)))
                 sys.stdout.flush()
             r, _, _ = select.select([sys.stdin], [], [], 0.5)
             if not r:
