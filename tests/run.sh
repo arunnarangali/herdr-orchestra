@@ -2879,9 +2879,45 @@ check "orch tokens: one row per milestone with coder, review, total; the lead; +
 check "the numbers are saved in state.json, so they stay after the tool deletes its old logs" 'mv "$TH" "$TH.gone" && ORCH_TOKEN_HOME="$TH" "$ORCH" tokens --json | python3 -c "import json,sys; r={x[\"task\"]: x for x in json.load(sys.stdin)[\"tasks\"]}; assert r[\"M3\"][\"coder\"][\"in\"] == 60000"; mv "$TH.gone" "$TH"'
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
 check "the board shows tokens per milestone and the run's total with the lead" 'grep -qE "M1 Goals .* 42k tok" <<<"$out" && grep -q "M6 old agy.*tokens n/a" <<<"$out" && grep -qE "^tokens [0-9.]+k\+ so far · lead 54k" <<<"$out"'
+check "the board's TOKENS part: lead, each coder and the reviewer with in, cached and out" 'grep -qE "^◆ lead-1 +codex +50k +30k +4k" <<<"$out" && grep -qE "^○ claude-1 +claude +36k +32k +3k .*1 job\(s\) n/a" <<<"$out" && grep -qE "^○ rev-1 +codex +8k +6k +1k" <<<"$out" && grep -qE "^○ agy-2 +agy +n/a: this agy version saves no token counts" <<<"$out" && grep -qE "^  total " <<<"$out"'
+# a job running now: codex-1 builds M2 again (a fix), with a role and two skills, one its tool can't see
+mkdir -p .claude/skills/frontend-developer && printf -- '---\nname: frontend-developer\ndescription: pages\n---\n' > .claude/skills/frontend-developer/SKILL.md
+python3 - "$TH" <<'PY2'
+import datetime, json, sys, time
+H = sys.argv[1]; T = int(time.time()) - 60
+iso = lambda s: datetime.datetime.fromtimestamp(T + s, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+prompt = "Read .orch-task/M2/fix-1.md and carry it out exactly. When completely finished, write .orch-task/M2/result-2.json ..."
+tc = lambda s, i, c, o: {"timestamp": iso(s), "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": i, "cached_input_tokens": c, "output_tokens": o}}}}
+open(f"{H}/codex/sessions/2027/01/15/rollout-live.jsonl", "w").write("".join(json.dumps(r) + "\n" for r in [
+    tc(-30, 1000, 0, 10),
+    {"timestamp": iso(0), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}},
+    tc(10, 13000, 8000, 2010)]))
+p = ".orchestrate/state.json"; s = json.load(open(p))
+t = s["tasks"]["M2"]; t["status"], t["worker"], t["role"] = "coding", "codex-1", "senior frontend engineer"
+t["wait"] = {"agent": "codex-1", "kind": "coder", "started": T, "since": T, "prompt": prompt, "file": "fix-1.md"}
+s["workers"]["codex-1"]["task"] = "M2"
+json.dump(s, open(p, "w"))
+pl = open(".orchestrate/plan.md").read().replace("## [x] M2: Card\n", "## [x] M2: Card\nSkills: frontend-developer, ghost-skill\n")
+open(".orchestrate/plan.md", "w").write(pl)
+PY2
+out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
+check "a running job's tokens show live: its log from the job's start to now (here 12k in, 2k out so far)" 'grep -qE "^● codex-1 +codex +72k +54k +5k +M2 now 14k" <<<"$out" && grep -qE "M2 Card .* \+14k now" <<<"$out"'
+check "each busy coder shows its step's role and skills; a skill its tool can't see or the repo lacks is marked" 'grep -q "^    role: senior frontend engineer" <<<"$out" && grep -qF "    skills: frontend-developer (codex can'"'"'t see its folder), ghost-skill (not in this repo)" <<<"$out"'
+python3 - "$TH" <<'PY2'
+import datetime, json, sys, time
+f = sys.argv[1] + "/codex/sessions/2027/01/15/rollout-live.jsonl"
+ts = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+open(f, "a").write(json.dumps({"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 41000, "cached_input_tokens": 30000, "output_tokens": 4010}}}}) + "\n")
+PY2
+J=$(ORCH_TOKEN_HOME="$TH" "$ORCH" status --json 2>&1)
+check "the next reply in the log moves the numbers (orch status --json carries the same agent_tokens)" 'python3 -c "import json,sys; r={x[\"name\"]: x for x in json.loads(sys.argv[1])[\"agent_tokens\"]}[\"codex-1\"]; assert r[\"task\"] == \"M2\" and (r[\"now\"][\"in\"], r[\"now\"][\"out\"]) == (40000, 4000), r" "$J"'
+python3 -c "import json; p='.orchestrate/state.json'; s=json.load(open(p)); s['workers']['oc-1']={'kind': 'opencode'}; json.dump(s, open(p, 'w'))"
+out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
+check "an agent whose tool orch can't read says so plainly (OpenCode), never a guessed number" 'grep -qE "^○ oc-1 +opencode +n/a: orch can.t read opencode.s logs yet" <<<"$out"'
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" report 2>&1)
 check "orch report prints the token table; the coder is no longer asked to report usage it can't see" 'grep -q "^Tokens per milestone" <<<"$out" && ! grep -q "\`usage\` if your tool shows tokens" "$ROOT/bin/orch" && ! grep -q "\"usage\": {\"input_tokens\"" "$ROOT/bin/orch"'
 check "the browser view shows tokens on each milestone card, its details and the time and tokens card" 'grep -q "tokShort(m.tokens)" "$ROOT/view/index.html" && grep -q "Time and tokens" "$ROOT/view/index.html" && grep -q "lead (whole run)" "$ROOT/view/index.html"'
+check "the browser view shows the same: tokens per agent (live), and each busy coder's role and skills" 'grep -q "Tokens per agent (live)" "$ROOT/view/index.html" && grep -q "a.step_role" "$ROOT/view/index.html" && python3 -c "import json,sys; v=json.loads(sys.argv[1]); a={x[\"name\"]: x for x in v[\"agents\"]}[\"codex-1\"]; assert a[\"step_role\"] == \"senior frontend engineer\" and [x[\"name\"] for x in a[\"skills\"]] == [\"frontend-developer\", \"ghost-skill\"], a" "$(ORCH_TOKEN_HOME="$TH" "$ORCH" status --json)"'
 cd "$WORK" || exit
 
 echo "66. Antigravity: orch asks agy for its models (plain list) and the lead picks per step, nothing fixed"

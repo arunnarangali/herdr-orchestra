@@ -2,6 +2,36 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.48.1] - 2026-12-02
+
+`orch board` gets a TOKENS part: one row per agent (the lead, each coder, the reviewer) with what it read (in, and the cached part of that) and what it wrote (out), counted live. Before, a job's tokens showed only after the job ended. Now the job an agent is running counts too, read from the agent's own log from the job's start to now, so the numbers move after each reply the tool writes. The board looks again every 10 seconds while a job runs. Each coder that is on a milestone also shows that milestone's role and the skills the plan gave it.
+
+Example:
+```
+AGENTS
+ ● codex-1      codex            M2 · building
+    role: senior frontend engineer
+    skills: frontend-developer (codex can't see its folder), ghost-skill (not in this repo)
+
+TOKENS  read live from each agent's own log
+                             in   cached     out
+◆ lead-1       codex        50k      30k      4k
+● codex-1      codex       100k      76k      7k   M2 now 44k
+○ rev-1        codex         8k       6k      1k
+○ oc-1         opencode n/a: orch can't read opencode's logs yet
+  total                    158k     112k     12k
+```
+
+Which agents can show live numbers: Claude Code, Codex and Pi save the token count after every reply, so they show live. Antigravity (agy) is read the same way, but it has not yet been checked on a real machine whether agy writes its log while it works or only at the end. OpenCode logs are not read yet, so OpenCode agents show "n/a" with that reason, never a guessed number.
+
+### Added
+- `orch board`: TOKENS part (in, cached, out per agent; "Mn now" for the running job; total), "+Nk now" on a building milestone, and a role and skills line under each busy coder. A skill the coder's tool can't see, or that is not in the repo, is marked.
+- `orch view`: "Tokens per agent (live)" in the Time and tokens card, the total includes running jobs, and each busy coder shows its role and skills. The page gets a fresh copy every 10 seconds while a job runs.
+- `orch status --json`: `agent_tokens`, plus `step_role` and `skills` on busy coders.
+
+### Changed
+- The board and the view read the logs themselves (read only). A log is read again only when its size or change time changed. The lead reads no new text and gets no new wake-ups.
+
 ## [6.48.0] - 2026-12-02
 
 The lead now follows a repository's own delivery standard. When `AGENTS.md` points to one (a doc, a checklist, a skill or a link that says what every change must deliver), the lead reads it while planning, writes the requirements that apply to this change into the plan, makes sure every coder's brief spells them out as plain instructions (so a coder that does not have that doc or skill can still follow them), and checks each one at the end. A repository whose `AGENTS.md` names no delivery standard gets exactly the same plan and run as before.
