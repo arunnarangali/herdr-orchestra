@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.48.0] - 2026-12-02
+
+The lead now follows a repository's own delivery standard. When `AGENTS.md` points to one (a doc, a checklist, a skill or a link that says what every change must deliver), the lead reads it while planning, writes the requirements that apply to this change into the plan, makes sure every coder's brief spells them out as plain instructions (so a coder that does not have that doc or skill can still follow them), and checks each one at the end. A repository whose `AGENTS.md` names no delivery standard gets exactly the same plan and run as before.
+
+Example: `AGENTS.md` says "follow docs/delivery.md", which asks for a changelog entry and a test for new behaviour. Before, the plan said `## Global instructions` `none` and nothing checked the changelog. Now it says `Delivery standard (from AGENTS.md: docs/delivery.md):` `- Every new behaviour gets a test in the same change`, the last milestone has the acceptance criterion `CHANGELOG.md has a line under [Unreleased] for this change` with CHANGELOG.md in its Likely files, and the summary gets a "Delivery standard" section with one checked line per requirement.
+
+### Changed
+- `playbooks/plan.md`: step 2 reads the delivery standard `AGENTS.md` points to (or asks the developer when it can't be opened); a new `Delivery standard` rule (also printed for quick runs) puts it at the top of `## Global instructions` as concrete instructions, gives once-per-change items to one milestone, and keeps PR requirements as `- PR:` lines; step 10 tells the developer about it.
+- `playbooks/run.md`: before the first dispatch the lead makes each requirement a concrete instruction in the brief; `orch answer` / `orch fix` texts name requirements in words; ALL_DONE adds a "Delivery standard" section with evidence, offers `orch fix` for a missed one, and adds PR requirements to summary.md (the PR description).
+- No change to orch commands, approval holds or event handling.
+
 ## [6.47.3] - 2026-12-02
 
 The shared lead playbooks no longer name any agent. Every lead (Claude Code, Codex, AGY, Pi, OpenCode or any other) reads the same `orch lead plan` and `orch lead run` text, and that text listed every agent's picker tool ("`AskUserQuestion` in Claude Code, `request_user_input` in Codex, `ask_question` in Antigravity…"), one agent's limit ("Claude Code takes 4 at a time"), one agent's error ("Codex's unavailable in Default mode") and "e.g. `ask_question` in Antigravity" for "Keep this team?". Now each agent's tool name and limits come only from the one `QUESTION PICKER` line orch prints for the agent that is running (unchanged since 6.29.0), and the shared text just says "use the picker that line names".
