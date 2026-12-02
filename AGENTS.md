@@ -2,9 +2,9 @@
 
 These rules apply to every agent and every person changing this repo, for every feature and every fix.
 
-## Token budget: never add lead token use without a reason
+## Token budget: never add token use without a reason, for any agent
 
-The lead reads the text that `orch` prints (`playbooks/*.md`, `skills/*/SKILL.md`, the prompts in `bin/orch`) at every plan, run and wake-up. Every extra line costs tokens on every run on every user's machine. 6.47.0 cut that cost, and new work must keep it down.
+The goal is low **total** token use in a run: the lead, every coder and the reviewer. The lead reads the text that `orch` prints (`playbooks/*.md`, `skills/*/SKILL.md`, the prompts in `bin/orch`) at every plan, run and wake-up. Coders and the reviewer read the task files, fix briefs and review prompts `orch` writes for them. Every extra line costs tokens on every run on every user's machine. 6.47.0 cut that cost, and new work must keep it down, without making runs work worse (a cut that makes agents miss steps or redo work costs more in the end).
 
 1. **Measure before you open a PR** that touches `playbooks/`, `skills/`, `claude-commands/`, `opencode-commands/`, `pi/` or any text `bin/orch` prints to an agent. Count the characters (about 4 characters = 1 token) of each part the lead reads, on `main` and on your branch, from an empty git repo:
 
@@ -16,10 +16,13 @@ The lead reads the text that `orch` prints (`playbooks/*.md`, `skills/*/SKILL.md
    done
    ```
 
-2. **Put the table (main, branch, difference) in the PR description**, in plain words.
+   When the change touches what coders or the reviewer get (task files, fix briefs, review prompts, `task_skill_lines` and the like in `bin/orch`), also count one of each on `main` and on your branch, for example the files `.orch-task/<Mn>/` holds after the same test run.
+
+2. **Put the table (main, branch, difference) in the PR description**, in plain words, for the lead and, when it changed, for coders and the reviewer. A change that sends no text to any agent (a view, a label, a fix in orch's own logic) says so in one line.
 3. **Wake-up text must never grow**: the short rules (`--section short`), the event rows and what `orch events` prints. These are read again and again in every run.
 4. **Text read once per run** (plan, `lead run` at go, ALL_DONE) may grow only when the feature needs it. Say why, and write it as short as it can be. When text matters only in some repos, prefer printing it only when it applies.
-5. **The size-budget tests in `tests/run.sh` must pass.** Never raise a budget to make a change fit without the maintainer's OK.
+5. **Coder and reviewer text follows the same rules:** text sent with every job or fix round must not grow without a reason; say why when it does, and keep it as short as it can be.
+6. **The size-budget tests in `tests/run.sh` must pass.** Never raise a budget to make a change fit without the maintainer's OK.
 
 ## Other rules
 

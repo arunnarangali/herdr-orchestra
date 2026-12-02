@@ -29,6 +29,7 @@ Each agent's pane now carries a label that says who it is and what it does: `agy
 
 ### Changed
 - The board no longer cuts or misaligns long agent names: the name column is as wide as the longest name.
+- AGENTS.md: the token rule now covers every agent, not only the lead. A change must not raise the total tokens of a run (lead, coders, reviewer) without a reason, and must not make runs work worse. PRs report coder and reviewer text sizes too when they change.
 - `orch view` (the browser page) has its own layout and is unchanged. The herdr desktop app's board runs `orch board`, so it gets the tabs too. The lead reads no new text.
 
 ## [6.48.1] - 2026-12-02
