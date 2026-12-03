@@ -1850,6 +1850,81 @@ def cmd_sync(args):
                 warns.append(f"{tid} Skills: {n} does orch's job in a run ({clash[n]}) — leave it out")
             elif n not in have:
                 warns.append(f"{tid} Skills: {n} is not a skill in this repo (`orch onboard skills` lists them)")
+    # agent profiles (.orchestrate/profiles.md): a milestone's `Profile:` must name one; warn on a profile that is
+    # set up wrong or repeats a rule AGENTS.md / CLAUDE.md / coding-standards.md already has
+    prof_path, profs = load_profiles({"workspace": workspace})
+    prof_of = {t["id"]: plan_profile(t) for t in tasks}
+    used = sorted({prof_of[tid] for tid in enabled if prof_of[tid]})
+    if any(prof_of[tid] for tid in enabled) and not prof_path:
+        errors += [f"{tid} has `Profile: {prof_of[tid]}`, but there is no .orchestrate/profiles.md — write it, or "
+                   f"use `Profile: none`" for tid in enabled if prof_of[tid]]
+    elif prof_path:
+        for tid in enabled:
+            pn = prof_of[tid]
+            if pn and pn not in profs:
+                errors.append(f"{tid} has `Profile: {pn}`, but "
+                              f"{'.orchestrate/profiles.md' if prof_path.parent == ORCH else short(prof_path)} has no `## {pn}` "
+                              f"(profiles: {', '.join(profs) or 'none'})")
+            elif pn == "reviewer":
+                warns.append(f"{tid} has `Profile: reviewer`: that profile is for the reviewer and goes into every "
+                             f"review by itself — give the milestone a coder profile or `Profile: none`")
+            elif pn:
+                pr = profs[pn]
+                outside = sorted(f for f in files[tid] if pr["owns"] and not path_allowed(f, pr["owns"])
+                                 and not any(path_allowed(o, [f]) for o in pr["owns"]))
+                if outside:
+                    warns.append(f"{tid}'s Likely files {outside} are outside profile {pn}'s folders "
+                                 f"({', '.join(pr['owns'])}) — another profile, or add the folder to its Owns")
+                rp = field(by_id[tid], "repo").split()
+                if pr["repo"] and rp and rp[0].lower() != pr["repo"].lower():
+                    warns.append(f"{tid} is `Repo: {rp[0]}` but profile {pn} is for repo {pr['repo']}")
+        house = None
+        two = {}
+        for pn in [*used, *(["reviewer"] if "reviewer" in profs and reviewer else [])]:
+            pr = profs.get(pn)
+            if not pr or pn in two:
+                continue
+            two[pn] = True
+            if pr["unknown"]:
+                warns.append(f"profile {pn}: unknown line(s) {', '.join(pr['unknown'])} — a profile has Role, Owns, "
+                             f"Check, Skills, Rules, Review, Repo")
+            if not (pr["rules"] or pr["owns"] or (pn == "reviewer" and pr["role"])):
+                warns.append(f"profile {pn} has no Rules and no Owns, so it adds nothing — give it this part's rules")
+            if pr["size"] > PROFILE_MAX_CHARS:
+                warns.append(f"profile {pn} is {pr['size']} characters (over {PROFILE_MAX_CHARS}): it goes into every "
+                             f"brief it is used for — keep only the rules for this part")
+            for o in pr["owns"]:
+                if not any(ROOT.glob(o.rstrip("/"))) and not (ROOT / o).exists():
+                    warns.append(f"profile {pn} owns {o}, which is not in this repo — renamed or moved?")
+            for n in pr["skills"]:
+                kind_, path_, _ = outside_skill(n)
+                if kind_ and not path_:
+                    warns.append(f"profile {pn} Skills: {n} is not on this machine")
+                elif not kind_:
+                    if sk_all is None:
+                        sk_all = project_skills(ROOT, registry(required=False) or {})
+                    have, clash = {x["name"] for x in sk_all}, clash_skills(sk_all)
+                    if n in clash:
+                        warns.append(f"profile {pn} Skills: {n} does orch's job in a run ({clash[n]}) — leave it out")
+                    elif n not in have:
+                        warns.append(f"profile {pn} Skills: {n} is not a skill in this repo (`orch onboard skills` "
+                                     f"lists them; a personal one is written `~/.claude/skills/{n}`)")
+            if house is None:
+                house = house_rule_lines(dst)
+            for r in pr["rules"] + pr["review"]:
+                if _norm_rule(r) in house:
+                    warns.append(f"profile {pn}: \"{r[:80]}\" is already in {house[_norm_rule(r)]} — remove it from "
+                                 f"the profile (coders read {house[_norm_rule(r)]} anyway)")
+        seen_rule = {}
+        for pn, pr in profs.items():
+            if pn == "reviewer":
+                continue
+            for r in pr["rules"]:
+                seen_rule.setdefault(_norm_rule(r), []).append(pn)
+        for r, names in seen_rule.items():
+            if len(names) > 1 and any(n in used for n in names):
+                warns.append(f"profiles {', '.join(names)} all have the rule \"{r[:80]}\": a rule for the whole repo "
+                             f"belongs in AGENTS.md (your call; orch never edits it)")
     max_tasks = int(os.environ.get("ORCH_MAX_TASKS", "0") or 0)     # no limit unless you set one
     if max_tasks and len(enabled) > max_tasks:
         warns.append(f"{len(enabled)} enabled milestones (> ORCH_MAX_TASKS={max_tasks}). Merge coupled milestones "
@@ -1967,7 +2042,8 @@ def cmd_sync(args):
             "wait": o.get("wait"),
             "files": sorted(files[tid]),
             "parallel": field(t, "parallel", "").lower().startswith("allow"),
-            "tier": tiers[tid], "needs": needs[tid], "model_why": field(t, "model why"), "role": field(t, "role"),
+            "tier": tiers[tid], "needs": needs[tid], "model_why": field(t, "model why"),
+            "role": field(t, "role") or (profs[prof_of[tid]]["role"] if prof_of.get(tid) in profs else ""),
             "model": locks.get(tid),          # locked by the developer: only coders on this model take it
             "estimate_s": estimates[tid],
             # for the developer (`orch plan show`): the milestone in plain words, and the plan's own reasons
@@ -1976,6 +2052,16 @@ def cmd_sync(args):
             "door": "one-way" if tid in doors else None, "door_why": doors.get(tid) or None,
             "side": side_of.get(tid), "ext_deps": ext_deps.get(tid) or [],
         }
+        if prof_of.get(tid) in profs:          # `Profile:`: only when the plan names one, so old state stays as it was
+            st["tasks"][tid]["profile"] = prof_of[tid]
+            pc = profs[prof_of[tid]]["check"]
+            if pc and pc.lower() not in ("none", "-") and not side_of.get(tid):
+                st["tasks"][tid]["pcheck"] = pc
+            else:
+                st["tasks"][tid].pop("pcheck", None)
+        else:
+            for k in ("profile", "pcheck"):
+                st["tasks"][tid].pop(k, None)
         if status != st["tasks"][tid]["status"]:
             move(st, tid, status, {"skipped": "unticked in plan.md", "needs-answer": "open questions in plan.md"}
                  .get(status, ""), force=True)
@@ -3271,9 +3357,10 @@ def review_findings(tid, k):
 
 
 def check_for(st, tid=None):
-    """The check command for milestone tid: its side's (`Side: frontend` + `Check frontend: ...`), else the plan's."""
-    side = (st.get("tasks", {}).get(tid) or {}).get("side") if tid else None
-    return (st.get("sides") or {}).get(side) or st.get("check") or ""
+    """The check command for milestone tid: its side's (`Side: frontend` + `Check frontend: ...`), else its profile's
+    `Check:`, else the plan's."""
+    t = (st.get("tasks", {}).get(tid) or {}) if tid else {}
+    return (st.get("sides") or {}).get(t.get("side")) or t.get("pcheck") or st.get("check") or ""
 
 
 def full_check(st, tid=None):
@@ -4107,6 +4194,10 @@ def cmd_review(args):
     except OSError:
         rules = project_rules(st, "")
     rules_txt = "\n".join(project_rules_lines(st, rules))
+    prof = task_profile(st, tid)
+    prof_rv = reviewer_profile_lines(st, prof)
+    if prof_rv:
+        rules_txt = (rules_txt + "\n" if rules_txt else "") + "\n".join(prof_rv) + "\n"
     scope = t.get("out_of_scope") or []
     (rd / f"review-task-{k}.md").write_text(
         f"# Review {tid}: {t['title']} (round {k})\n\n"
@@ -4130,7 +4221,9 @@ def cmd_review(args):
         "2. `rules`: does it follow the project's own written rules: "
         + (f"{rules['standards']}" if rules["standards"] else "AGENTS.md / CLAUDE.md when the repo has them")
         + (", the decisions listed above" if rules["adrs"] else "")
-        + (", the words listed above" if rules["glossary"] else "") +
+        + (", the words listed above" if rules["glossary"] else "")
+        + (f", the house rules of profile `{prof['name']}` in task.md" if prof and prof["rules"] else "")
+        + (", the reviewer profile above" if prof_rv else "") +
         "? A `rules` finding names the rule it breaks in `rule`. Only written rules count: a matter of taste is at "
         "most a suggestion.\n"
         f"The check command (`{check_for(st, tid)}`) runs on this work by itself: don't report what lint, type checks or "
@@ -5332,6 +5425,161 @@ def project_rules_lines(st, rules):
     return out + [""]
 
 
+# ---------------------------------------------------------------- agent profiles: one project's specialists (6.49.0)
+# .orchestrate/profiles.md (only on this machine, never committed): `## <name>` sections, each with Role, Owns, Check,
+# Skills, Rules and Review. A milestone's `Profile: <name>` brings that profile's role, house rules, folders, skills
+# and check; what the milestone writes itself wins. `## reviewer` is added to every review. No file = nothing changes.
+PROFILES_FILE = "profiles.md"
+PROFILE_MAX_CHARS = 1200                     # one profile's text; longer ones bloat every brief they go into
+PROFILE_LIST_FIELDS = ("owns", "skills", "rules", "review")
+PROFILE_FIELDS = ("role", "check", "repo", *PROFILE_LIST_FIELDS)
+PROFILE_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+
+
+def profiles_path(st=None):
+    """The profiles file of this run: .orchestrate/profiles.md, else (a repo of a workspace) the workspace's. None
+    when there is none."""
+    cands = [ORCH / PROFILES_FILE] if ORCH else []
+    ws = (st or {}).get("workspace")
+    if ws:
+        cands.append(Path(ws) / ".orchestrate" / PROFILES_FILE)
+    return next((p for p in cands if p.is_file()), None)
+
+
+def parse_profiles(text):
+    """profiles.md -> {name: {name, role, check, repo, owns, skills, rules, review, size, unknown}}. A field is
+    `Key: value`; Rules and Review take one item per following line (a bullet starts a new one)."""
+    out, cur, key = {}, None, None
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        m = re.match(r"^##\s+(.+?)\s*#*$", line)
+        if m:
+            name = m.group(1).strip().strip("`*").strip().lower()
+            cur = {"name": name, **{k: "" for k in ("role", "check", "repo")}, **{k: [] for k in PROFILE_LIST_FIELDS},
+                   "size": 0, "unknown": []}
+            out[name], key = cur, None
+            continue
+        if cur is None or not line.strip() or line.lstrip().startswith("<!--"):
+            continue
+        cur["size"] += len(line.strip()) + 1
+        fm = re.match(r"^([A-Za-z][A-Za-z ]*):\s*(.*)$", line)
+        if fm and not PROFILE_BULLET_RE.match(line) and not line.startswith((" ", "\t")):
+            k = fm.group(1).strip().lower()
+            if k not in PROFILE_FIELDS:
+                cur["unknown"].append(fm.group(1).strip())
+                key = None
+                continue
+            key, val = k, fm.group(2).strip()
+            if val:
+                _profile_add(cur, key, val, inline=True)
+            continue
+        if key:
+            _profile_add(cur, key, line.strip(), inline=False, bullet=bool(PROFILE_BULLET_RE.match(line)))
+    return out
+
+
+def _profile_add(p, key, val, inline, bullet=True):
+    if key in ("role", "check", "repo"):
+        p[key] = (p[key] + " " + val).strip()
+    elif key in ("owns", "skills"):
+        p[key] += [w.strip("`*") for w in re.split(r"[,\s]+", PROFILE_BULLET_RE.sub("", val)) if w.strip("`*")]
+    else:                                     # rules, review
+        items = [x.strip() for x in val.split(";")] if inline and key == "review" else [val]
+        for it in items:
+            it = PROFILE_BULLET_RE.sub("", it).strip()
+            if not it:
+                continue
+            if not bullet and not inline and p[key]:
+                p[key][-1] = p[key][-1] + " " + it          # a wrapped line belongs to the item above
+            else:
+                p[key].append(it)
+
+
+def load_profiles(st=None):
+    """(path, {name: profile}) of this run, or (None, {}) without a profiles file."""
+    p = profiles_path(st)
+    if not p:
+        return None, {}
+    try:
+        return p, parse_profiles(p.read_text(errors="replace"))
+    except OSError:
+        return None, {}
+
+
+def plan_profile(t):
+    """The profile name a plan milestone gives (`Profile: web`), None for none or no line."""
+    v = field(t, "profile").strip().strip("`").split()
+    return None if not v or v[0].lower() in ("none", "-", "n/a") else v[0].lower().strip("`")
+
+
+def task_profile(st, tid):
+    """The profile dict of milestone tid in this run, or None."""
+    name = (st["tasks"].get(tid) or {}).get("profile")
+    return load_profiles(st)[1].get(name) if name else None
+
+
+def profile_lines(p):
+    """The house rules block of a coder's task file for profile p ([] when it has no rules and no folders)."""
+    if not (p["rules"] or p["owns"]):
+        return []
+    out = [f"House rules for this part of the repo (profile `{p['name']}`; the review checks them)."
+           + (f" Your folders: {', '.join(p['owns'])} (ask before you change anything outside them)." if p["owns"] else "")]
+    return out + [f"- {r}" for r in p["rules"]]
+
+
+def reviewer_profile_lines(st, prof):
+    """What a review adds from the profiles: the `reviewer` profile (every review) and the milestone's own profile's
+    `Review:` points. [] when there is neither."""
+    rp = load_profiles(st)[1].get("reviewer")
+    out = []
+    if rp and (rp["role"] or rp["rules"]):
+        out.append("This project's reviewer profile" + (f": review as {rp['role']}" if rp["role"] else "")
+                   + (". Check these in every review:" if rp["rules"] else "."))
+        out += [f"- {r}" for r in rp["rules"]]
+    if prof and prof["review"]:
+        out.append(f"Also check for this part (profile `{prof['name']}`):")
+        out += [f"- {r}" for r in prof["review"]]
+    return out
+
+
+def _norm_rule(s):
+    """A rule line for comparing: lower case, no bullet, no markdown, single spaces, no end punctuation."""
+    s = PROFILE_BULLET_RE.sub("", s or "")
+    s = re.sub(r"[`*_]", "", s).lower()
+    return re.sub(r"\s+", " ", s).strip(" .;:!")
+
+
+def house_rule_lines(st=None):
+    """{normalized line: file} of AGENTS.md, CLAUDE.md and coding-standards.md, for finding rules a profile repeats."""
+    out = {}
+    files = [ROOT / "AGENTS.md", ROOT / "CLAUDE.md", docs_root(st)[0] / "coding-standards.md"]
+    for f in files:
+        try:
+            lines = f.read_text(errors="replace").splitlines() if f.is_file() else []
+        except OSError:
+            lines = []
+        for l in lines:
+            n = _norm_rule(l)
+            if len(n) >= 12 and not l.lstrip().startswith("#"):
+                out.setdefault(n, f.name)
+    return out
+
+
+def outside_skill(name):
+    """(kind, path or None, folder or None) of a skill named outside the repo: `~/...` or `/...` (a personal skill)
+    or `plugin:<plugin>:<skill>`. kind is None for an ordinary project skill name."""
+    if name.startswith(("~", "/")):
+        p = Path(os.path.expanduser(name))
+        f = p / "SKILL.md" if p.is_dir() or p.name != "SKILL.md" else p
+        return "path", (f if f.is_file() else None), f.parent.parent
+    m = re.fullmatch(r"plugin:([\w.-]+):([\w.-]+)", name)
+    if m:
+        base = Path.home() / ".claude" / "plugins"
+        hits = sorted(base.glob(f"**/{m.group(1)}/**/skills/{m.group(2)}/SKILL.md")) if base.is_dir() else []
+        return "plugin", (hits[-1] if hits else None), None
+    return None, None, None
+
+
 # ---------------------------------------------------------------- onboard: set a project up for its agents (6.33.0)
 # `orch onboard` looks at a repo (stack, commands, rule files, the skills each agent can see) with no AI. The lead then
 # proposes only what is missing (`orch lead onboard`), the developer ticks what they want, and `orch onboard done`
@@ -5623,6 +5871,7 @@ def onboard_scan(root, reg=None, everyone=False):
             gaps.append({"id": f"twice:{k}", "say": f"{k} sees these skills twice: {', '.join(a['twice'])}"})
     if clashes:
         gaps.append({"id": "clash", "say": f"{len(clashes)} skill(s) clash with orch in a run: {', '.join(clashes)}"})
+    prof_sugg = profile_suggestions(root, pm)
     st = onboard_state(root)
     if st.get("status") in ("done", "skipped"):
         decide = "quiet"
@@ -5634,7 +5883,91 @@ def onboard_scan(root, reg=None, everyone=False):
             "skills": [{k: s[k] for k in ("name", "description", "path")} for s in skills],
             "agents": {k: {"reads": a["reads"], "sees": len(a["skills"]), "twice": a["twice"]} for k, a in agents.items()},
             "clash": clashes, "gaps": gaps, "state": st.get("status") or "never", "when": st.get("when"),
-            "decide": decide, "team": sorted(installed) if left_out else None, "not_in_team": left_out}
+            "decide": decide, "team": sorted(installed) if left_out else None, "not_in_team": left_out,
+            "profiles": prof_sugg, "profiles_file": (root / ".orchestrate" / PROFILES_FILE).is_file(),
+            "part_lines": part_only_lines(root, prof_sugg)}
+
+
+APP_DIRS = ("frontend", "backend", "client", "server", "web", "api", "mobile", "admin")    # a part of the repo
+APP_PARENTS = ("apps", "services")                                                        # monorepo parts
+APP_MARKS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "src")
+DB_DIRS = ("supabase/migrations", "prisma/migrations", "db/migrations", "migrations", "alembic", "prisma")
+SKIP_WALK = {"node_modules", ".git", ".orchestrate", "dist", "build", ".next", "vendor", "target", ".venv", "venv"}
+
+
+def _find_dirs(root, rels, depth=3):
+    """The folders (relative, first found first) under root whose path ends with one of rels, at most depth deep."""
+    out, root = [], Path(root)
+    for cur, dirs, _ in os.walk(root):
+        rel = os.path.relpath(cur, root)
+        lvl = 0 if rel == "." else rel.count(os.sep) + 1
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_WALK) if lvl < depth else []
+        for d in dirs:
+            r = (d if rel == "." else f"{rel}/{d}").replace(os.sep, "/")
+            if any(r == x or r.endswith("/" + x) for x in rels) and not any(r.startswith(o + "/") for o in out):
+                out.append(r)
+    return out
+
+
+def profile_suggestions(root, pm=None):
+    """Profiles worth offering for this repo, from its real folders and manifests (no AI, no fixed list):
+    [{name, owns, check, why}]. Parts of the repo (apps/*, services/*, or frontend/ + backend/ ...) only when there
+    are two or more (one app needs no split); then a database, tests and infra profile when the repo has those.
+    The `reviewer` profile is always offered: it goes into every review."""
+    root = Path(root)
+    pm = pm or next((m for f, m in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"),
+                                     ("bun.lock", "bun")) if (root / f).exists()), None)
+    apps = []
+    for par in APP_PARENTS:
+        d = root / par
+        for c in sorted(d.iterdir(), key=lambda x: x.name) if d.is_dir() else []:
+            if c.is_dir() and any((c / m).exists() for m in APP_MARKS):
+                apps.append((c.name, f"{par}/{c.name}"))
+    for n in APP_DIRS:
+        if (root / n).is_dir() and any((root / n / m).exists() for m in APP_MARKS) and n not in {a for a, _ in apps}:
+            apps.append((n, n))
+    out = []
+    if len(apps) >= 2:
+        for name, rel in apps:
+            stk, cmds, apm = stack_of(root / rel)
+            test = next((c for c in cmds if c.split()[-1] == "test" or c in ("pytest", "go test ./...", "cargo test")), "")
+            if test and apm == "npm" and pm and pm != "npm" and not (root / rel / "package-lock.json").exists():
+                test = test.replace("npm", pm, 1)
+            out.append({"name": name, "owns": [rel + "/"], "check": f"cd {rel} && {test}" if test else "",
+                        "why": ", ".join(stk[:3]) or "a part of the repo"})
+        db = _find_dirs(root, DB_DIRS)
+        if db:
+            out.append({"name": "database", "owns": [db[0] + "/"], "check": "", "why": "migrations in " + db[0]})
+        e2e = _find_dirs(root, ("e2e", "tests/e2e", "cypress"), 2)
+        if e2e or any(root.glob("playwright.config.*")):
+            out.append({"name": "tests", "owns": [x + "/" for x in e2e[:2]] or ["playwright.config.*"], "check": "",
+                        "why": "end-to-end tests"})
+        infra = [x for x in (".github/workflows/", "Dockerfile", "docker-compose.yml", "infra/", "terraform/")
+                 if (root / x.rstrip("/")).exists()]
+        if infra:
+            out.append({"name": "infra", "owns": infra, "check": "", "why": "CI and deployment files"})
+    out.append({"name": "reviewer", "owns": [], "check": "", "why": "goes into every review"})
+    return out
+
+
+def part_only_lines(root, sugg):
+    """AGENTS.md / CLAUDE.md lines that name exactly one suggested part's folder: [(profile, file, line)]. Only a
+    suggestion to move them into that profile; orch never edits those files."""
+    parts = {s["name"]: [o.rstrip("/*") for o in s["owns"] if o.endswith("/")] for s in sugg if s["name"] != "reviewer"}
+    out = []
+    for f in ("AGENTS.md", "CLAUDE.md"):
+        try:
+            lines = (Path(root) / f).read_text(errors="replace").splitlines() if (Path(root) / f).is_file() else []
+        except OSError:
+            lines = []
+        for l in lines:
+            if l.lstrip().startswith("#") or len(l.strip()) < 12:
+                continue
+            hit = [n for n, os_ in parts.items() if any(re.search(r"(?<![\w/.-])" + re.escape(o) + r"(?![\w-])", l)
+                                                       for o in os_)]
+            if len(hit) == 1:
+                out.append((hit[0], f, l.strip()[:160]))
+    return out[:8]
 
 
 def onboard_report_lines(r):
@@ -5651,6 +5984,15 @@ def onboard_report_lines(r):
                    + (f", TWICE: {', '.join(a['twice'])}" if a["twice"] else ""))
     out.append("Gaps:" if r["gaps"] else "Gaps: none")
     out += [f"  - {g['say']}" for g in r["gaps"]]
+    if r.get("profiles"):
+        out.append("Profiles you could add (.orchestrate/profiles.md, only on this machine; " +
+                   ("profiles.md exists" if r.get("profiles_file") else "none yet") + "):")
+        out += [f"  - {p['name']}: " + (", ".join(p["owns"]) + "; " if p["owns"] else "") + p["why"]
+                + (f"; check `{p['check']}`" if p["check"] else "") for p in r["profiles"]]
+    if r.get("part_lines"):
+        out.append("AGENTS.md / CLAUDE.md lines about one part only (suggest moving each to that profile; orch never "
+                   "edits these files):")
+        out += [f"  - {n} ({f}): {l}" for n, f, l in r["part_lines"]]
     out.append(f"Set up before: {r['state']}" + (f" ({r['when']})" if r.get("when") else ""))
     return out
 
@@ -5682,6 +6024,29 @@ def onboard_plan_note(cwd=None):
         if r["clash"]:
             out.append(f"  Never give a milestone these (orch does their job in a run): {', '.join(r['clash'])}")
     return ("\n".join(out) + "\n\n") if out else ""
+
+
+def profiles_plan_note():
+    """What `orch lead plan` prints about the project's agent profiles, or "" when it has no profiles file."""
+    try:
+        ws = find_workspace(Path.cwd())
+        root = ws or onboard_root()           # `orch lead` runs before ROOT is set
+        p = (root / ".orchestrate" / PROFILES_FILE) if root else None
+        p = p if p and p.is_file() else None
+        profs = parse_profiles(p.read_text(errors="replace")) if p else {}
+    except Exception:                         # a problem here never stops the plan
+        return ""
+    coders = [x for n, x in profs.items() if n != "reviewer"]
+    if not coders and "reviewer" not in profs:
+        return ""
+    out = ["AGENT PROFILES (.orchestrate/profiles.md): " + (", ".join(
+        x["name"] + (f" ({', '.join(x['owns'][:3])})" if x["owns"] else "") for x in coders) or "none for coders")
+        + ("; `reviewer` goes into every review by itself" if "reviewer" in profs else "") + "."]
+    if coders:
+        out.append("  Give a milestone that fits one `Profile: <name>`: it brings that part's Role, Skills, Check and "
+                   "house rules to the coder, so leave those lines out unless this milestone needs other ones (its "
+                   "own line wins). No line or `Profile: none` = no profile.")
+    return "\n".join(out) + "\n\n"
 
 
 def exclude_file(root):
@@ -5957,18 +6322,32 @@ def plan_skills(section):
     return [w for w in names if w and w.lower() not in ("none", "n/a")]
 
 
-def task_skill_lines(section):
-    """The task file's skills blocks: the skills the plan gave this milestone (`Skills:`), and the skills the coder
-    must not use in a run because orch does their job."""
+def task_skill_lines(section, prof=None, kind=None):
+    """The task file's skills blocks: the skills the plan gave this milestone (`Skills:`, else its profile's), and
+    the skills the coder must not use in a run because orch does their job. A skill outside the repo (`~/...`,
+    `plugin:<plugin>:<skill>`) is named when the coder's tool reads it by itself, else given as a file to read."""
     root = ROOT
     reg = registry(required=False) or {}
     skills = project_skills(root, reg)
     by_name = {s["name"]: s for s in skills}
-    want = plan_skills(section)
+    want = plan_skills(section) or (list(prof["skills"]) if prof else [])
     out = []
     if want:
         out += ["## Skills for this step", "Use these skills while you work on this task (your tool lists them):"]
+        v = reg.get(kind) if kind else None
+        reads = {os.path.realpath(d) for d in agent_reads(v, "skills")} if v else set()
         for w in want:
+            okind, path, folder = outside_skill(w)
+            if okind:
+                nm, desc = skill_front(path) if path else (None, "")
+                label = w if okind == "plugin" else (nm or path.parent.name if path else w)
+                if not path:
+                    out.append(f"- {w} (not found on this machine)")
+                elif (okind == "path" and folder and os.path.realpath(folder) in reads) or (okind == "plugin" and kind == "claude"):
+                    out.append(f"- {label} (your tool lists it): {desc[:200]}")
+                else:
+                    out.append(f"- {label}: open {path} and follow it: {desc[:200]}")
+                continue
             s = by_name.get(w)
             out.append(f"- {w}" + (f" ({s['path']}): {s['description'][:200]}" if s else " (not found in this repo)"))
         out.append("")
@@ -6001,7 +6380,7 @@ WORKER_RULES = """## Rules for you (the coder)
 
 # plan.md lines that are for the lead and orch, not the coder: they stay in plan.md and task.json
 LEAD_ONLY_FIELDS = {"depends on", "why separate", "prefer", "model", "tier", "needs", "model why", "estimate", "role", "door", "skills",
-                    "review", "parallel", "plain", "side", "repo"}
+                    "review", "parallel", "plain", "side", "repo", "profile"}
 
 
 def coder_section(text, drop_criteria):
@@ -6031,12 +6410,17 @@ def cmd_write_task(args):
     if tid not in secs:
         die(f"{tid} not found in plan.md")
     parts = [f"# Task {tid}: {t['title']}", ""]
+    prof = task_profile(st, tid)
+    house = profile_lines(prof) if prof else []
     if t.get("role"):
         parts += ["## Your role", f"For this task you are: **{t['role']}**.",
                   "Work the way that person would. Before you write anything, read the code around the change and "
                   "the patterns it already follows. Then build it to the standard that specialist would put their "
                   "name on: \"the check passes\" is the floor, not the goal. Before you finish, look at your own "
-                  "result as that specialist reviewing someone else's work, and fix what they would send back.", ""]
+                  "result as that specialist reviewing someone else's work, and fix what they would send back.",
+                  *house, ""]
+    elif house:
+        parts += ["## House rules", *house, ""]
     contract = task_contract(st, tid)
     parts += [coder_section(secs[tid].replace(f"## [x] {tid}:", "Title:", 1),
                             drop_criteria=bool(contract["acceptance_criteria"])), ""]
@@ -6044,8 +6428,12 @@ def cmd_write_task(args):
         parts += ["## Global instructions", glob, ""]
     rules = project_rules(st, secs[tid] + "\n" + (glob or ""))
     parts += project_rules_lines(st, rules)
-    skill_lines, skill_names = task_skill_lines(secs[tid])
+    kind = (st["workers"].get(t.get("worker") or "") or {}).get("kind")
+    skill_lines, skill_names = task_skill_lines(secs[tid], prof, kind)
     parts += skill_lines
+    rv = reviewer_profile_lines(st, prof) if st.get("orch_mode") == "subagent" and t.get("review") else []
+    if rv:                                    # Pi's reviewer subagent reads only this file
+        parts += ["## For the reviewer (coder: you may skip this)", *rv, ""]
     if skill_names:
         contract["skills"] = skill_names
     if t.get("door") == "one-way":
@@ -12018,6 +12406,7 @@ def cmd_lead(args):
         if sub == "plan" and not part:
             print(picker_note(lead_kind()), end="")
             print(onboard_plan_note(), end="")      # a project never set up for its agents: set it up first
+            print(profiles_plan_note(), end="")     # the project's specialists (.orchestrate/profiles.md), if any
         if subagent and sub == "plan":
             print(SUBAGENT_PLAN_NOTE, end="")
         if sub == "plan":

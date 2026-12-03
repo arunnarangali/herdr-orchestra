@@ -2,6 +2,33 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.49.0] - 2026-12-03
+
+Agent profiles (beta): each project can now keep its own specialists in `.orchestrate/profiles.md`. This file stays on your machine and is never committed. A profile says which folders it owns, the house rules for that part of the repo, its skills and its check. When the lead writes `Profile: web` on a milestone, that coder gets the web profile's role, folders, rules, skills and check, and none of the backend rules. A project without the file works exactly as before.
+
+```markdown
+## web
+Role: senior frontend engineer with a designer's eye
+Owns: apps/web/
+Check: cd apps/web && pnpm test
+Skills: frontend-design, ~/.claude/skills/react-patterns
+Rules:
+- New screens go in apps/web/src/features/<feature>/, like the others
+Review: keyboard access
+
+## reviewer
+Rules:
+- Every new API route has a test that calls it
+```
+
+- **What the milestone says comes first.** Its own `Role:`, `Skills:` and `Side:` win, then the profile, then the plan's `Check command`. `Profile: none`, or no line, means no profile.
+- **Skills from outside the repo:** a personal skill (`~/.claude/skills/react-patterns`) or a plugin skill (`plugin:<plugin>:<skill>`). When the coder's tool reads that folder by itself, the task names the skill. When it doesn't (a Codex coder and a Claude skill), the task gives the file to open.
+- **The `reviewer` profile** goes into every review by itself (normal mode and Pi subagent mode), through the reviewer the run already has. No new agent. A coder profile's `Review:` points are added to that milestone's review.
+- **`orch sync`** stops on an unknown profile. It warns about a folder that is gone, a skill that isn't there, `Likely files` outside the profile's folders, an unknown line, a profile over 1,200 characters, a rule that `AGENTS.md`, `CLAUDE.md` or `coding-standards.md` already has, and a rule two profiles share (that one belongs in `AGENTS.md`). orch never edits `AGENTS.md`.
+- **`/orch-onboard`** offers only the profiles your repo's folders call for: one per part when there are two or more (`apps/web` and `apps/api`), a database, tests or infra profile when the repo has those folders, and always `reviewer`. You tick which ones to write. A repo with one app is offered only `reviewer`. It also points at an `AGENTS.md` line that is about one part only, so you can move it yourself.
+
+Tokens: wake-ups, `orch lead run` and the quick and full plan parts are unchanged. Without a profiles file, nothing any agent reads changes. With a file, `orch lead plan` prints one short AGENT PROFILES block (about 360 characters for 2 profiles plus `reviewer`), and the lead writes `Profile: web` instead of a long `Role:` and `Skills:` line. A coder brief with a profile is about 200 characters longer than one with the lead's own role line: those are the house rules. A review task is about 300 characters longer when a `reviewer` profile exists. `orch lead onboard`, read once per project, grew by about 860 characters, because it now explains how to offer profiles.
+
 ## [6.48.5] - 2026-12-03
 
 `orch team up` now puts the lead in the `team` tab too. Before, the coders and the reviewer opened in the `team` tab and the lead stayed alone in its own tab, so you could not watch the lead and its team at the same time. Now the lead's pane moves into the `team` tab, top left, and the team fills the rest. The lead keeps running: only its place changes, nothing is restarted or closed. Its pane is at least as big as any other (2 agents: the lead on top across the whole width, the 2 below; 3 agents: a 2×2 grid). A big team still spills into `team 2`, without the lead. `orch team tidy` does the same for panes that are already open.

@@ -24,6 +24,8 @@ Make one short list. Each item is a file you would write, and only when somethin
 - **A folder link** when an agent can't see the skills (the gap says `<agent> can't see ...`): `orch onboard link <its folder> <folder with the skills>`, for example `orch onboard link .agents/skills .agent/skills` when Codex is in the team and the skills are in `.agent/skills`. One copy, no files copied. No `can't see` gap: no link item.
 - **Skills that clash with orch** (the gap lists them): nothing to write. orch tells coders not to use them during a run; the skills stay as they are. Offer it as an item that is ticked by default.
 
+- **Agent profiles**: one item per profile under `Profiles you could add` (never another), each a `## <name>` section of `.orchestrate/profiles.md`: `Role:`, `Owns:` and `Check:` as listed, fitting `Skills:`, and `Rules:` (2 to 6, for THAT part only, from its code: where new files go, what to reuse). Never a line AGENTS.md, CLAUDE.md or coding-standards.md has. `reviewer`: `Rules:` every review should check. A `lines about one part only` line: offer moving it to that profile; the developer deletes it from the file.
+
 Where do the new skills go: in the skill folder the repo already uses (the `Project skills:` line above), else `.agents/skills`. If the team has an agent that doesn't read that folder, add the link item too.
 
 ## 3. Ask once, in the picker
@@ -45,7 +47,8 @@ Skip, or the picker closed without an answer: run `orch onboard skip` and say "S
   orch onboard done --mode shared AGENTS.md .agent/skills/supabase-changes
   ```
   Add `--no-clash-note` if the developer unticked the clash item. In local mode, a block you added to a TRACKED file moves to orch's own notes for the coders and the file goes back to how git has it: orch never changes a tracked file quietly. In shared mode orch commits on `orch/onboard`, pushes it and opens the PR (your current branch and folder stay as they are), and this run's coders still get the files.
+- Ticked profiles: add them to `.orchestrate/profiles.md`. It stays on this machine whatever the answer to question 2; not in `orch onboard done`.
 - `orch onboard check` must print no `TWICE` line.
 
 ## 5. Tell the developer, in three lines at most
-What was set up, where it lives (only on this machine, or the PR link), and that coders now get the matching skills per step. Then, if a plan sent you here, go straight back to it and plan the feature request; when you write milestones, give each one the skills that fit with a `Skills:` line (`Skills: supabase-changes, test-driven-development`).
+What was set up, where it lives (only on this machine, or the PR link), and that coders now get the matching skills per step. Then, if a plan sent you here, go straight back to it and plan the feature request; when you write milestones, give each one the skills that fit with a `Skills:` line (`Skills: supabase-changes, test-driven-development`), or `Profile: <name>`.
