@@ -50,8 +50,9 @@ case "$1 $2" in
                 echo "$cwd" > "$FH/pane-w1:p$n.cwd"
                 echo "{\"result\":{\"type\":\"tab_created\",\"tab\":{\"tab_id\":\"w1:t$t\"},\"root_pane\":{\"pane_id\":\"w1:p$n\",\"tab_id\":\"w1:t$t\"}}}";;
   "pane layout") [ -f "$FH/area" ] && read -r W H < "$FH/area" || { W=190; H=48; }   # the tab's size in cells
-                 echo "{\"result\":{\"type\":\"pane_layout\",\"layout\":{\"workspace_id\":\"w1\",\"tab_id\":\"w1:t1\",\"zoomed\":false,\"area\":{\"x\":0,\"y\":0,\"width\":$W,\"height\":$H},\"focused_pane_id\":\"w1:p1\",\"panes\":[],\"splits\":[]}}}";;
-  "pane move")  echo "move ${*:3}" >> "$FH/team.log"
+                 echo "{\"result\":{\"type\":\"pane_layout\",\"layout\":{\"workspace_id\":\"w1\",\"tab_id\":\"w1:t1\",\"zoomed\":false,\"area\":{\"x\":0,\"y\":0,\"width\":$W,\"height\":$H},\"focused_pane_id\":\"w1:p1\",\"panes\":[$(cat "$FH/tab-panes" 2>/dev/null)],\"splits\":[]}}}";;   # $FH/tab-panes: {"pane_id":..} items
+  "pane move")  { [ -f "$FH/notabs" ] || [ -f "$FH/nomove" ]; } && { echo "pane move failed" >&2; exit 1; }
+                echo "move ${*:3}" >> "$FH/team.log"
                 t=w1:t9; [ "$4" = --tab ] && t=$5
                 echo "{\"result\":{\"type\":\"pane_moved\",\"move_result\":{\"changed\":true,\"previous_pane_id\":\"$3\",\"pane\":{\"pane_id\":\"$3\",\"tab_id\":\"$t\"}}}}";;
   "pane run")   [ -f "$FH/pane-$3.cwd" ] || { echo "pane $3 not found" >&2; exit 1; }
