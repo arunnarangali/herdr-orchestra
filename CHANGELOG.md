@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.48.5] - 2026-12-03
+
+`orch team up` now puts the lead in the `team` tab too. Before, the coders and the reviewer opened in the `team` tab and the lead stayed alone in its own tab, so you could not watch the lead and its team at the same time. Now the lead's pane moves into the `team` tab, top left, and the team fills the rest. The lead keeps running: only its place changes, nothing is restarted or closed. Its pane is at least as big as any other (2 agents: the lead on top across the whole width, the 2 below; 3 agents: a 2×2 grid). A big team still spills into `team 2`, without the lead. `orch team tidy` does the same for panes that are already open.
+
+The lead stays where it is, and orch says why in one `NOTE` line, when herdr can't find the lead's pane, when herdr can't move it, when the screen is so small it fits only one agent a tab, or when the lead already sits beside agents of this run. `orch team up --here` works as before.
+
+Example (`orch team up` with codex-1, codex-2 and the reviewer):
+```
+OPENED  codex-1: pane w1:p3 in app-wt/codex-1 ...
+TAB     the lead and the team are in the herdr tab "team", the lead top left (`orch team tidy` moves panes opened by hand there too)
+```
+
+No agent gets any new text to read: the lead's playbooks, wake-ups, task files and review prompts are unchanged. The one line `orch team up` prints at the end got shorter.
+
 ## [6.48.4] - 2026-12-03
 
 The board's Tokens tab has a new **fresh** column: in minus cached, the part the agent read new. A coder can show "10.8M in" and look very costly, but most of that is its own chat read again from the cache, which costs much less. Fresh shows the part that really costs. It is in each agent's row, the total row, the top line (`tokens 257k so far · fresh 57k`), the agent details (total, now and each milestone) and the browser view's tokens per agent. The numbers are the ones the board already reads from each agent's own log, so no agent spends a single extra token. A tool whose log gives no cached number shows fresh as "n/a", and the total fresh then reads "at least" (`57k+`).

@@ -9080,16 +9080,18 @@ def herdr_screen(pane=None):
     return ws, (w if isinstance(w, int) and w > 0 else None), (h if isinstance(h, int) and h > 0 else None)
 
 
-def team_grid(n, width, height):
+def team_grid(n, width, height, lead=False):
     """How many panes go in one team tab, and the rows for n of them: [panes in row 1, row 2, ...]. Every pane gets
     at least PANE_MIN_COLS x PANE_MIN_ROWS of a screen this size (2 across when the size is unknown), at most
-    TEAM_MAX_PER_TAB per tab, rows as even as they can be (3 -> [2, 1], 4 -> [2, 2])."""
+    TEAM_MAX_PER_TAB per tab, rows as even as they can be (3 -> [2, 1], 4 -> [2, 2]). lead: n counts the lead too,
+    who takes one more place and sits first in the row with the fewest panes, so it is as big as any (3 -> [1, 2])."""
     cols = max(1, width // PANE_MIN_COLS) if width else 2
     rows = max(1, height // PANE_MIN_ROWS) if height else 2
-    cap = max(1, min(TEAM_MAX_PER_TAB, cols * rows))
+    cap = max(1, min(TEAM_MAX_PER_TAB + (1 if lead else 0), cols * rows))
     n = min(n, cap)
     r = max(1, -(-n // min(cols, n))) if n else 0
-    return cap, [n // r + (1 if i < n % r else 0) for i in range(r)]
+    out = [n // r + (1 if i < n % r else 0) for i in range(r)]
+    return cap, out[::-1] if lead else out
 
 
 def build_grid(rows, first, split):
@@ -9127,22 +9129,61 @@ def _new_pane_id(ok, data, out, key="pane"):
     return pid or (re.search(r'"pane_id"\s*:\s*"([\w:.-]+)"', out or "") or [None, None])[1]
 
 
-def team_tab_panes(new, dry=False, lead_pane=None, st=None):
+def herdr_tab_panes(pane):
+    """The pane ids in the tab `pane` sits in, from `herdr pane layout` (empty when herdr can't tell)."""
+    ok, data, _ = _herdr_json([HERDR, "pane", "layout", "--pane", pane])
+    return {d["pane_id"] for d, _ in (_dicts_with(data, "pane_id") if ok and data is not None else [])}
+
+
+def lead_to_team_tab(lead_pane, ws, label, dry, q):
+    """Move the lead's pane into a new tab `label`, focused: the lead keeps running, only its place changes. Returns
+    (pane id, tab id) once moved; (None, None) after a NOTE that it stays where it is. dry: prints the command."""
+    cmd = [HERDR, "pane", "move", lead_pane, "--new-tab"] + (["--workspace", ws] if ws else []) + ["--label", label]
+    if dry:
+        print(f"WOULD   lead: {q(cmd)}")
+        return lead_pane, f"<tab {label}>"
+    ok, data, out = _herdr_json(cmd)
+    res = ((data or {}).get("result") or {}).get("move_result") if ok and isinstance(data, dict) else None
+    pane = (res or {}).get("pane") if isinstance(res, dict) else None
+    pid, tab = _find_key(pane, "pane_id"), _find_key(pane, "tab_id")
+    if pid and tab:
+        return pid, tab
+    print(f"NOTE    the lead stays in its own tab: herdr could not move pane {lead_pane} "
+          f"({out.splitlines()[-1] if out else 'no output'})")
+    return None, None
+
+
+def team_tab_panes(new, dry=False, lead_pane=None, st=None, with_lead=False):
     """Open one pane per (name, folder) in `new`, in new herdr tabs ("team", "team 2", ...) laid out by team_grid.
+    with_lead: the lead's pane moves into the first tab, top left (lead_to_team_tab), the team beside and below it.
     Returns ({name: pane id, None when herdr refused; dry: the command it would run}, {name: why it failed},
-    [tab labels]). When herdr can't make the first tab (an older herdr), returns ({}, {}, []) after a NOTE, and
-    team up opens the panes next to this one as before."""
+    [tab labels], lead moved). When herdr can't make the first tab (an older herdr), returns ({}, {}, [], False)
+    after a NOTE, and team up opens the panes next to this one as before."""
     ws, w, h = herdr_screen(lead_pane)
     cap, _ = team_grid(len(new), w, h)
     placed, errs, labels = {}, {}, []
     q = lambda c: " ".join(shlex.quote(str(x)) for x in c)
-    for c, i in enumerate(range(0, len(new), cap)):
-        chunk, label = new[i:i + cap], team_tab_label(c, st)
-        _, rows = team_grid(len(chunk), w, h)
+    lead_tab = None
+    if with_lead and lead_pane:
+        if team_grid(len(new) + 1, w, h, lead=True)[0] < 2:
+            print(f"NOTE    the lead stays in its own tab: this screen ({w}x{h}) fits one agent a tab")
+        else:
+            lead_pane, lead_tab = lead_to_team_tab(lead_pane, ws, team_tab_label(0, st), dry, q)
+    chunks, i = [], 0
+    while i < len(new):
+        k = team_grid(len(new) + 1, w, h, lead=True)[0] - 1 if lead_tab and not chunks else cap
+        chunks.append(new[i:i + k])
+        i += k
+    for c, chunk in enumerate(chunks):
+        label, lead_here = team_tab_label(c, st), bool(lead_tab) and c == 0
+        rows = team_grid(len(chunk) + 1, w, h, lead=True)[1] if lead_here else team_grid(len(chunk), w, h)[1]
+        slots = ([("lead", None)] if lead_here else []) + chunk
         tab_cmd = [HERDR, "tab", "create"] + (["--workspace", ws] if ws else []) + \
                   ["--cwd", chunk[0][1], "--label", label, "--no-focus"]
 
         def first():
+            if lead_here:
+                return lead_pane
             if dry:
                 placed[chunk[0][0]] = f"new tab: {q(tab_cmd)}"
                 return f"<{chunk[0][0]}>"
@@ -9153,7 +9194,7 @@ def team_tab_panes(new, dry=False, lead_pane=None, st=None):
             return pid
 
         def split(cur, direction, ratio, slot):
-            name, d = chunk[slot]
+            name, d = slots[slot]
             cmd = [HERDR, "pane", "split", cur, "--direction", direction, "--ratio", f"{ratio:.3f}",
                    "--cwd", d, "--no-focus"]
             if dry:
@@ -9165,24 +9206,24 @@ def team_tab_panes(new, dry=False, lead_pane=None, st=None):
                 errs[name] = out.splitlines()[-1] if out else "no output"
             return pid
 
-        pids = build_grid(rows, first, split)
-        if c == 0 and not pids[0] and not dry:
+        pids = build_grid(rows, first, split)[1 if lead_here else 0:]
+        if c == 0 and not lead_here and not pids[0] and not dry:
             print(f"NOTE    herdr could not open a tab for the team ({errs.get(chunk[0][0])}), so the panes open "
                   f"next to this one")
-            return {}, {}, []
+            return {}, {}, [], False
         if not dry:
             placed.update({n: p for (n, _), p in zip(chunk, pids)})
             for (n, _), p in zip(chunk, pids):
                 if not p and n not in errs:
                     errs[n] = "the pane it splits from was not opened"
         labels.append(label)
-    return placed, errs, labels
+    return placed, errs, labels, bool(lead_tab)
 
 
 def team_tidy(args):
     """Move the coders' and the reviewer's panes that are open now (opened by hand, or by an older orch next to the
-    lead) into team tabs, as a grid of equal panes, the same layout `orch team up` opens. The agents keep running
-    and keep their names. Never moves the lead's pane or the pane this runs in."""
+    lead) into team tabs, as a grid of equal panes, the same layout `orch team up` opens: the lead's pane joins the
+    first, top left. The agents and the lead keep running and keep their names."""
     usage = "usage: orch team tidy [--dry-run]"
     if any(a != "--dry-run" for a in args):
         die(usage)
@@ -9212,10 +9253,23 @@ def team_tidy(args):
     ws, w, h = herdr_screen(lead_pane)
     cap, _ = team_grid(len(panes), w, h)
     q = lambda c: " ".join(shlex.quote(str(x)) for x in c)
-    failed, labels = 0, []
-    for c, i in enumerate(range(0, len(panes), cap)):
-        chunk, label, tab = panes[i:i + cap], team_tab_label(c, st), [None]
-        _, rows = team_grid(len(chunk), w, h)
+    failed, labels, lead_tab = 0, [], None
+    if not lead_pane:
+        print("NOTE    the lead stays in its own tab: herdr can't find the lead's pane")
+    elif team_grid(len(panes) + 1, w, h, lead=True)[0] < 2:
+        print(f"NOTE    the lead stays in its own tab: this screen ({w}x{h}) fits one agent a tab")
+    else:
+        lead_pane, lead_tab = lead_to_team_tab(lead_pane, ws, team_tab_label(0, st), dry, q)
+    chunks, i = [], 0
+    while i < len(panes):
+        k = team_grid(len(panes) + 1, w, h, lead=True)[0] - 1 if lead_tab and not chunks else cap
+        chunks.append(panes[i:i + k])
+        i += k
+    for c, chunk in enumerate(chunks):
+        label, lead_here = team_tab_label(c, st), bool(lead_tab) and c == 0
+        tab = [lead_tab if lead_here else None]
+        rows = team_grid(len(chunk) + 1, w, h, lead=True)[1] if lead_here else team_grid(len(chunk), w, h)[1]
+        slots = ([("lead", lead_pane)] if lead_here else []) + chunk
 
         def move(cmd, name, old):
             if dry:
@@ -9232,12 +9286,14 @@ def team_tidy(args):
             return pid
 
         def first():
-            n, p = chunk[0]
+            n, p = slots[0]
+            if lead_here:
+                return p
             return move([HERDR, "pane", "move", p, "--new-tab"] + (["--workspace", ws] if ws else []) +
                         ["--label", label, "--no-focus"], n, p)
 
         def split(cur, direction, ratio, slot):
-            n, p = chunk[slot]
+            n, p = slots[slot]
             if not dry and not tab[0]:
                 print(f"FAILED  {n}: herdr did not say which tab \"{label}\" is, so pane {p} stays where it is")
                 return None
@@ -9248,8 +9304,9 @@ def team_tidy(args):
         labels.append(label)
     if dry:
         return
-    print(f"TEAM TIDY: {'done' if not failed else f'{failed} pane(s) not moved — see above'}; the team is in the "
-          f"herdr tab{'s' if len(labels) > 1 else ''} " + ", ".join(f'"{t}"' for t in labels))
+    print(f"TEAM TIDY: {'done' if not failed else f'{failed} pane(s) not moved — see above'}; the "
+          f"{'lead and the team are' if lead_tab else 'team is'} in the herdr tab{'s' if len(labels) > 1 else ''} "
+          + ", ".join(f'"{t}"' for t in labels))
     if failed:
         sys.exit(3)
 
@@ -9277,18 +9334,21 @@ def team_up(args):
         die(f"run `orch start` first: it makes each coder's folder ({', '.join(missing_dirs)} have none yet)")
     # after a restart: panes that only lost their name get it back, and a coder's own pane that came back as a
     # plain shell gets its agent started again, instead of a second pane next to it
-    lead_pane = agent_pane(st["lead"]["name"]) if (st.get("lead") or {}).get("name") else None
+    lead_pane = (st.get("lead") or {}).get("pane") or \
+        (agent_pane(st["lead"]["name"]) if (st.get("lead") or {}).get("name") else None)
     empty = {} if dry else rename_lost(dict(st, lead=None), hints=False, keep_out=[lead_pane] if lead_pane else [])
-    todo = []
+    todo, running = [], []
     for name, w, d in agents:
         if w.get("pane"):
             ok, _, _ = _herdr_json([HERDR, "pane", "get", w["pane"]])
             print(f"ok      {name}: pane {w['pane']}" if ok else
                   f"STALE   {name}: pane {w['pane']} is gone — remove `@pane:` from plan.md, `orch sync`, then "
                   f"`orch team up` again")
+            running.append(w["pane"] if ok else None)
             continue
         if herdr_state(name) is not None:
             print(f"ok      {name}: already running")
+            running.append(agent_pane(name))
             continue
         todo.append((name, w, d))
     if not todo:
@@ -9305,12 +9365,16 @@ def team_up(args):
             failed += 1
             continue
         runnable.append((name, w, d, v))
-    # new panes go in a herdr tab of their own ("team"), as a grid of equal panes, so the lead keeps its whole
-    # screen and every agent stays readable; --here (or a herdr that can't make tabs) splits next to this pane
+    # new panes go in a herdr tab of their own ("team"), as a grid of equal panes, the lead's pane moved in top left
+    # so the developer sees them all; --here (or a herdr that can't make tabs) splits next to this pane
     new = [(n, d) for n, w, d, v in runnable if not empty.get(n)]
-    placed, errs, tabs = {}, {}, []
+    placed, errs, tabs, lead_moved = {}, {}, [], False
     if new and "--here" not in args:
-        placed, errs, tabs = team_tab_panes(new, dry, lead_pane, st)
+        # the lead joins the team's tab, unless it already sits with agents of this run (it has its team in view)
+        with_lead = bool(lead_pane) and not (set(running + list(empty.values())) - {None}) & herdr_tab_panes(lead_pane)
+        if not lead_pane:
+            print("NOTE    the lead stays in its own tab: herdr can't find the lead's pane")
+        placed, errs, tabs, lead_moved = team_tab_panes(new, dry, lead_pane, st, with_lead)
     for name, w, d, v in runnable:
         kind, model = w.get("kind"), w.get("model")
         cmd = launch_cmd(kind, v, model, strict=False, role="reviewer" if name == st.get("reviewer") else None, cwd=d)
@@ -9384,9 +9448,9 @@ def team_up(args):
                      f"in pane {pid}")
     pane_labels(st, force=True)   # each pane says who it is: "agy-2 · coder", "rev-1 · reviewer", "lead"
     if tabs and not dry:
-        print(f"TAB     the team is in the herdr tab{'s' if len(tabs) > 1 else ''} " + ", ".join(f'"{t}"' for t in tabs)
-              + ", so the lead keeps its whole screen — switch tabs to watch them (`orch team tidy` moves panes "
-              "opened by hand there too)")
+        print(f"TAB     the {'lead and the team are' if lead_moved else 'team is'} in the herdr tab"
+              f"{'s' if len(tabs) > 1 else ''} " + ", ".join(f'"{t}"' for t in tabs)
+              + (", the lead top left" if lead_moved else "") + " (`orch team tidy` moves panes opened by hand there too)")
     print("TEAM UP: done — run `orch start` again; every agent should show herdr=found" if not failed else
           f"TEAM UP: {failed} agent(s) not ready — see above, then `orch team up` again")
     if failed:
@@ -11507,10 +11571,10 @@ USAGE = """usage: orch <command> [args]
   team up [--dry-run] [--here] [--mode panes|subagent]
                            open a herdr pane for every agent in the plan herdr can't find, in its folder, and name it,
                            in a herdr tab of their own ("team") as a grid of equal panes (at most 4 a tab, fewer on a
-                           small screen; more go to "team 2"), so the lead keeps its whole screen. --here: split
+                           small screen; more go to "team 2"); the lead's pane moves in, top left. --here: split
                            next to this pane instead (subagent mode: no panes; sets up the Pi subagents instead)
   team tidy [--dry-run]    move the coder and reviewer panes already open (by hand, or next to the lead) into that
-                           team tab grid; they keep running and keep their names. Never moves the lead's pane
+                           team tab grid, the lead top left; all keep running and keep their names
   mode [panes|subagent] [--agent <kind>]   this agent's mode, or save one: panes (herdr panes, the default for
                            every agent) or subagent (one Pi window; Pi only). Saved per agent in
                            ~/.config/herdr-orchestra/config.json ("modes": {"pi": "subagent"}); ORCH_MODE=panes|subagent
