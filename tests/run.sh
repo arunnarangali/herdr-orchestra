@@ -3402,5 +3402,78 @@ check "a repo with one app: only the reviewer profile is offered" 'python3 -c "i
 check "the onboard playbook: one item per suggested profile, never a line AGENTS.md has, only on this machine" 'grep -q "one item per profile under .Profiles you could add. (never another)" "$ROOT/playbooks/onboard.md" && grep -q "Never a line AGENTS.md, CLAUDE.md or coding-standards.md has" "$ROOT/playbooks/onboard.md" && grep -q "It stays on this machine whatever the answer to question 2" "$ROOT/playbooks/onboard.md"'
 cd "$WORK" || exit
 
+echo "74. agent profiles, after review: orch fix keeps the profile, outside skills get the clash check and the installed plugin copy, profiles.md never reaches git, Owns checked against the real diff"
+newrepo prof2
+PH2="$WORK/prof2-home"; mkdir -p "$PH2/.claude/skills/using-git-worktrees" "$PH2/.claude/skills/rp"
+printf -- '---\nname: using-git-worktrees\ndescription: creates isolated git worktrees\n---\nx\n' > "$PH2/.claude/skills/using-git-worktrees/SKILL.md"
+printf -- '---\nname: rp\ndescription: React patterns\n---\nx\n' > "$PH2/.claude/skills/rp/SKILL.md"
+PB="$PH2/.claude/plugins"
+for v in 1.9.0 1.10.0; do mkdir -p "$PB/cache/mkt/design/$v/skills/ui"; printf -- "---\nname: ui\ndescription: cache $v\n---\n" > "$PB/cache/mkt/design/$v/skills/ui/SKILL.md"; done
+mkdir -p "$PB/marketplaces/mkt/plugins/design/skills/ui"; printf -- '---\nname: ui\ndescription: marketplace copy\n---\n' > "$PB/marketplaces/mkt/plugins/design/skills/ui/SKILL.md"
+P2(){ HOME="$PH2" "$ORCH" "$@"; }
+mkdir -p apps/web apps/api; echo w > apps/web/a.ts; echo a > apps/api/x.ts; git add -A; git commit -qm parts
+cat > .orchestrate/profiles.md <<'PEOF'
+## web
+Role: senior frontend engineer
+Owns: apps/*/web-only-glob/, apps/web/
+Check: echo PROFILECHECK
+Skills: ~/.claude/skills/rp, ~/.claude/skills/rp/SKILL.md, ~/.claude/skills/using-git-worktrees, plugin:design:ui
+Rules:
+- New screens go in apps/web/src/features
+Note: shared hooks live in apps/web/src/hooks
+- Reuse the Button component
+Review: keyboard access works
+
+## reviewer
+Rules:
+- Every new API route has a test that calls it
+PEOF
+P2PLAN='# Plan: t\nBranch: feature/prof2\nCheck command: echo PLANCHECK\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: reviewer (agy)\n\n## [x] M1: Screen\nDepends on: none\nProfile: web\nLikely files: apps/web/a.ts\nGoal: g\nAcceptance criteria:\n- it shows\nOpen questions:\n- none\n'
+printf "$P2PLAN" > .orchestrate/plan.md; out=$(P2 sync 2>&1); code=$?
+check "a personal skill that does orch's job gets the same clash warning as a repo skill; a Rules line like \"Note: ...\" stays a rule" '[ $code -eq 0 ] && grep -q "profile web Skills: ~/.claude/skills/using-git-worktrees does orch.s job in a run" <<<"$out" && ! grep -q "unknown line" <<<"$out" && ! grep -q "Likely files .* are outside" <<<"$out"'
+p2_task(){ stpy "st['tasks']['$1']['worker'] = 'claude-1'; st['tasks']['$1']['dir'] = '$APP'; st['workers']['claude-1']['kind'] = '${2:-claude}'" && P2 write-task "$1" >/dev/null && cat .orch-task/"$1"/task.md; }
+T=$(p2_task M1 codex)
+check "coder brief: the clashing personal skill is under don't use, never use; the same skill named twice shows once; Note line kept" 'grep -q "^- using-git-worktrees: it makes its own git worktree" <<<"$T" && ! grep -q "^- using-git-worktrees (your tool" <<<"$T" && ! grep -q "using-git-worktrees/SKILL.md and follow" <<<"$T" && [ "$(grep -c "^- rp: open" <<<"$T")" = 1 ] && grep -q "^- Note: shared hooks live in apps/web/src/hooks$" <<<"$T" && grep -q "^- Reuse the Button component$" <<<"$T"'
+check "plugin skill: with no installed list, the newest installed version in the cache, never the marketplace copy" 'grep -q "^- plugin:design:ui: open $PB/cache/mkt/design/1.10.0/skills/ui/SKILL.md and follow it: cache 1.10.0$" <<<"$T"'
+printf '{"version":2,"plugins":{"design@mkt":[{"scope":"user","installPath":"%s","version":"1.9.0"}]}}' "$PB/cache/mkt/design/1.9.0" > "$PB/installed_plugins.json"
+T=$(p2_task M1 claude)
+check "plugin skill: installed_plugins.json decides the copy; Claude is only told it has it when the plugin is turned on" 'grep -q "^- plugin:design:ui: open $PB/cache/mkt/design/1.9.0/skills/ui/SKILL.md and follow it" <<<"$T"'
+echo '{"enabledPlugins":{"design@mkt":true}}' > "$PH2/.claude/settings.json"; T=$(p2_task M1 claude)
+check "…turned on: named the way Claude lists it (design:ui)" 'grep -q "^- design:ui (your tool lists it): cache 1.9.0$" <<<"$T"'
+stpy "st['tasks']['M1']['status'] = 'merged'"
+out=$(P2 fix M1 "make the button blue" 2>&1)
+check "orch fix: the follow-up milestone keeps the Profile line" 'grep -q "^FIX M2" <<<"$out" && sed -n "/^## \[x\] M2/,\$p" .orchestrate/plan.md | qgrep -q "^Profile: web$" && python3 -c "
+import json; t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"][\"M2\"]
+assert t[\"profile\"]==\"web\" and t[\"pcheck\"]==\"echo PROFILECHECK\" and t[\"role\"]==\"senior frontend engineer\", t"'
+P2 sync >/dev/null 2>&1; T=$(p2_task M2 claude)
+check "…its coder gets the profile's role, folders, house rules and check" 'grep -q "^For this task you are: \*\*senior frontend engineer\*\*\.$" <<<"$T" && grep -q "Your folders: apps/\*/web-only-glob/, apps/web/" <<<"$T" && grep -q "^- New screens go in apps/web/src/features$" <<<"$T" && grep -q "^.echo PROFILECHECK.$" <<<"$T" && ! grep -q "PLANCHECK" <<<"$T"'
+echo changed >> apps/web/a.ts; echo changed >> apps/api/x.ts
+rm -rf .orchestrate/review; stpy "st['tasks']['M2']['status'] = 'awaiting-review'; st['tasks']['M2']['review_round'] = 0; st['reviewer_busy'] = None"; P2 review M2 >/dev/null 2>&1; R=$(cat .orchestrate/review/M2/review-task-1.md)
+check "…its review gets the profile's Review points and the reviewer profile, and names the changed file outside the profile's folders" 'grep -q "^- keyboard access works$" <<<"$R" && grep -q "^- Every new API route has a test that calls it$" <<<"$R" && grep -q "It also changed files outside profile .web..s folders (apps/\*/web-only-glob/, apps/web/): apps/api/x.ts\. Say whether each one was needed\." <<<"$R" && grep -q "check command (.echo PROFILECHECK.)" <<<"$R"'
+git checkout -q -- apps
+for bad in "/etc/" "/" "../outside/"; do
+  sed -i "s|^Owns: .*|Owns: $bad|" .orchestrate/profiles.md; out=$(P2 sync 2>&1); code=$?
+  check "Owns: $bad is a clear error, never a crash" '[ $code -ne 0 ] && grep -q "^ERROR: profile web Owns: $bad " <<<"$out" && ! grep -q "Traceback" <<<"$out"'
+done
+printf '## web\nRole: first\nOwns: `apps/my web/`\nRules:\n- r one is long enough\n## web\nRole: second\nOwns: `apps/my web/`, apps/web/\nRules:\n- r two is long enough\n## reviewer\nRules:\n- x is checked always\n' > .orchestrate/profiles.md
+mkdir -p "apps/my web"; out=$(P2 sync 2>&1)
+check "two sections with one name: a warning; a folder with a space in backticks is one folder" 'grep -q "profiles.md has two .## web. sections: only the last one counts" <<<"$out" && ! grep -q "owns apps/my" <<<"$out" && python3 -c "import json; assert json.load(open(\".orchestrate/state.json\"))[\"tasks\"][\"M1\"][\"role\"]==\"second\""'
+printf "$P2PLAN" | sed 's/^Profile: web$/Profile: reviewer/' > .orchestrate/plan.md; out=$(P2 sync 2>&1); code=$?
+check "Profile: reviewer on a milestone is an error (that profile is only for reviews)" '[ $code -ne 0 ] && grep -q "M1 has .Profile: reviewer." <<<"$out"'
+APP="$WORK/prof3/app"; mkdir -p "$APP"; cd "$APP" && git init -q -b main && git config user.email t@t && git config user.name t && echo b > b && git add . && git commit -qm init
+git init -q --bare "$WORK/prof3/origin.git"; git remote add origin "$WORK/prof3/origin.git"; git push -q origin main 2>/dev/null
+P2 onboard >/dev/null 2>&1
+check "orch onboard (it suggests profiles) hides .orchestrate/ from git at once" 'grep -qx ".orchestrate/" "$(git rev-parse --git-common-dir)/info/exclude"'
+mkdir -p .orchestrate; printf '## web\nRules:\n- a house rule here\n' > .orchestrate/profiles.md; git add -A
+check "…so git add -A never picks up profiles.md" '[ -z "$(git diff --cached --name-only)" ] && [ -z "$(git status --porcelain)" ]'
+for m in shared local; do out=$(P2 onboard "done" --mode $m .orchestrate/profiles.md 2>&1); code=$?
+  check "orch onboard done --mode $m refuses a path under .orchestrate/: nothing committed or pushed" '[ $code -ne 0 ] && grep -q "stays on this machine — never committed, never pushed" <<<"$out" && ! git rev-parse -q --verify refs/heads/orch/onboard >/dev/null && ! git --git-dir="$WORK/prof3/origin.git" rev-parse -q --verify orch/onboard >/dev/null'
+done
+APP="$WORK/prof4/app"; mkdir -p "$APP/.orchestrate"; cd "$APP" && git init -q -b main && git config user.email t@t && git config user.name t && echo b > b && git add . && git commit -qm init
+printf '## web\nRules:\n- a house rule here\n' > .orchestrate/profiles.md
+ORCH_ONBOARD=0 P2 lead plan >/dev/null 2>&1
+check "a profiles file written by hand is hidden the first time orch reads it (orch lead plan)" 'grep -qx ".orchestrate/" "$(git rev-parse --git-common-dir)/info/exclude" && [ -z "$(git status --porcelain)" ]'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

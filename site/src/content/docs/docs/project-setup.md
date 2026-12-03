@@ -100,16 +100,19 @@ Rules:
 
 - **Which profiles:** none is built in. `/orch-onboard` looks at the repo's real folders and offers only what it finds: one profile per part when the repo has two or more (`apps/web` and `apps/api`, or `frontend/` and `backend/`), a database profile when there is a migrations folder, tests and infra profiles when there are end-to-end tests or CI files, and always `reviewer`. You tick the ones you want.
 - **In a plan:** the lead writes `Profile: web` on a milestone. The coder's task then gets that profile's role, folders, house rules, skills and check, and nothing from the other profiles. What the milestone itself says comes first (its own `Role:`, `Skills:`, `Side:`), then the profile, then the plan's defaults. `Profile: none`, or no line, means no profile.
-- **Skills outside the repo:** `~/.claude/skills/react-patterns` (a personal skill) or `plugin:<plugin>:<skill>`. When the coder's tool reads that folder by itself, the task names the skill; when it doesn't (Codex and a Claude skill), the task gives the file to open.
+- **Skills outside the repo:** `~/.claude/skills/react-patterns` (a personal skill) or `plugin:<plugin>:<skill>`. When the coder's tool reads that folder by itself, the task names the skill; when it doesn't (Codex and a Claude skill), the task gives the file to open. A plugin skill is taken from the installed plugin (Claude Code's `installed_plugins.json`, else the newest version in its cache), never a marketplace copy, and a Claude coder is told it has it only when the plugin is turned on. A skill that does orch's job (like `using-git-worktrees`) is never given to a coder, wherever it lives.
+- **Folders (`Owns:`):** written from the repo's top folder, separated by commas (`apps/web/, packages/ui/`); a glob works (`apps/*/`); put a folder with a space in backticks (`` `apps/my web/` ``). An absolute path or `..` stops the plan. Each review lists the files the milestone changed outside its profile's folders.
+- **`orch fix`** keeps the milestone's profile: the follow-up gets the same rules, folders, check and `Review:` points.
 - **The `reviewer` profile** goes into every review by itself, through the one reviewer the run already has (normal mode and Pi subagent mode). A coder profile's `Review:` points are added to the review of that milestone.
 - **Where a rule goes:** a rule for the whole repo stays in `AGENTS.md`; a rule for one part goes in that profile. `orch sync` warns when a profile repeats a line of `AGENTS.md`, `CLAUDE.md` or `coding-standards.md`, and when two profiles share a rule. orch never edits `AGENTS.md`; onboard only points at a line that is about one part.
-- **`orch sync` checks:** an unknown profile stops the plan; a folder that is gone, a skill that isn't there, `Likely files` outside the profile's folders, an unknown line, a profile over 1,200 characters or one with no rules are warnings.
+- **Never committed:** orch hides `.orchestrate/` from git (`.git/info/exclude`, this machine only) as soon as it reads or suggests profiles, and `orch onboard done` refuses any path under `.orchestrate/`.
+- **`orch sync` checks:** an unknown profile, `Profile: reviewer` on a milestone, or a bad `Owns:` path stops the plan; two sections with the same name are a warning; a folder that is gone, a skill that isn't there, `Likely files` outside the profile's folders, an unknown line, a profile over 1,200 characters or one with no rules are warnings.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `orch onboard [--json]` | What the project has for its agents and what is missing. No AI, changes nothing |
+| `orch onboard [--json]` | What the project has for its agents and what is missing. No AI; it changes nothing but hiding `.orchestrate/` from git |
 | `orch onboard skills` | The project's skills and what each is for (the names for `Skills:`) |
 | `orch onboard check` | Any skill an agent sees twice (exit 1) |
 | `orch onboard link <folder> <to>` | One folder link so another agent sees the same skills |

@@ -1846,7 +1846,14 @@ def cmd_sync(args):
             sk_all = project_skills(ROOT, registry(required=False) or {})
         have, clash = {x["name"] for x in sk_all}, clash_skills(sk_all)
         for n in names:
-            if n in clash:
+            okind, opath, _ = outside_skill(n)
+            if okind:                          # `~/...` or `plugin:<p>:<s>`: a skill on this machine, not in the repo
+                why = outside_clash(n, opath)
+                if why:
+                    warns.append(f"{tid} Skills: {n} does orch's job in a run ({why}) — leave it out")
+                elif not opath:
+                    warns.append(f"{tid} Skills: {n} is not on this machine")
+            elif n in clash:
                 warns.append(f"{tid} Skills: {n} does orch's job in a run ({clash[n]}) — leave it out")
             elif n not in have:
                 warns.append(f"{tid} Skills: {n} is not a skill in this repo (`orch onboard skills` lists them)")
@@ -1866,12 +1873,13 @@ def cmd_sync(args):
                               f"{'.orchestrate/profiles.md' if prof_path.parent == ORCH else short(prof_path)} has no `## {pn}` "
                               f"(profiles: {', '.join(profs) or 'none'})")
             elif pn == "reviewer":
-                warns.append(f"{tid} has `Profile: reviewer`: that profile is for the reviewer and goes into every "
-                             f"review by itself — give the milestone a coder profile or `Profile: none`")
+                errors.append(f"{tid} has `Profile: reviewer`: that profile is for the reviewer and goes into every "
+                              f"review by itself — give the milestone a coder profile or `Profile: none`")
             elif pn:
                 pr = profs[pn]
-                outside = sorted(f for f in files[tid] if pr["owns"] and not path_allowed(f, pr["owns"])
-                                 and not any(path_allowed(o, [f]) for o in pr["owns"]))
+                ok_owns = [o for o in pr["owns"] if not owns_problem(o)]
+                outside = sorted(f for f in files[tid] if ok_owns and not owns_match(f, ok_owns)
+                                 and not any(path_allowed(o, [f]) for o in ok_owns))
                 if outside:
                     warns.append(f"{tid}'s Likely files {outside} are outside profile {pn}'s folders "
                                  f"({', '.join(pr['owns'])}) — another profile, or add the folder to its Owns")
@@ -1894,12 +1902,23 @@ def cmd_sync(args):
                 warns.append(f"profile {pn} is {pr['size']} characters (over {PROFILE_MAX_CHARS}): it goes into every "
                              f"brief it is used for — keep only the rules for this part")
             for o in pr["owns"]:
-                if not any(ROOT.glob(o.rstrip("/"))) and not (ROOT / o).exists():
+                bad = owns_problem(o)
+                if bad:
+                    errors.append(f"profile {pn} Owns: {o} {bad}")
+                    continue
+                try:
+                    there = (ROOT / o).exists() or any(ROOT.glob(o.rstrip("/")))
+                except (ValueError, NotImplementedError, OSError):
+                    there = False
+                if not there:
                     warns.append(f"profile {pn} owns {o}, which is not in this repo — renamed or moved?")
             for n in pr["skills"]:
                 kind_, path_, _ = outside_skill(n)
                 if kind_ and not path_:
                     warns.append(f"profile {pn} Skills: {n} is not on this machine")
+                elif kind_ and outside_clash(n, path_):
+                    warns.append(f"profile {pn} Skills: {n} does orch's job in a run ({outside_clash(n, path_)}) — "
+                                 f"leave it out")
                 elif not kind_:
                     if sk_all is None:
                         sk_all = project_skills(ROOT, registry(required=False) or {})
@@ -1915,6 +1934,8 @@ def cmd_sync(args):
                 if _norm_rule(r) in house:
                     warns.append(f"profile {pn}: \"{r[:80]}\" is already in {house[_norm_rule(r)]} — remove it from "
                                  f"the profile (coders read {house[_norm_rule(r)]} anyway)")
+        warns += [f"profiles.md has two `## {pn}` sections: only the last one counts — merge them into one"
+                  for pn, pr in profs.items() if pr.get("dup")]
         seen_rule = {}
         for pn, pr in profs.items():
             if pn == "reviewer":
@@ -4199,6 +4220,13 @@ def cmd_review(args):
     if prof_rv:
         rules_txt = (rules_txt + "\n" if rules_txt else "") + "\n".join(prof_rv) + "\n"
     scope = t.get("out_of_scope") or []
+    oo = []                                   # the milestone's real diff against its profile's folders (`Owns:`)
+    ok_ = [o for o in (prof or {}).get("owns", []) if not owns_problem(o)]
+    if ok_:
+        oo = [f for f in sorted(set(re.findall(r"^diff --git a/.+ b/(.+)$", diff, re.M)))
+              if not _skip_path(f) and not owns_match(f, ok_)]
+    owns_txt = (f" It also changed files outside profile `{prof['name']}`'s folders ({', '.join(prof['owns'])}): "
+                f"{', '.join(oo)}. Say whether each one was needed." if oo else "")
     (rd / f"review-task-{k}.md").write_text(
         f"# Review {tid}: {t['title']} (round {k})\n\n"
         f"Spec and acceptance criteria: {rel}/task.md (criteria ids AC1, AC2… in {rel}/task.json)\n"
@@ -4217,7 +4245,7 @@ def cmd_review(args):
         "database query, a shell command, a file path, HTML or a redirect (injection, path traversal, XSS).\n"
         "   When one does not apply (e.g. no new endpoint), there is nothing to report for it."
         + (f" orch saw changes outside the milestone's Likely files: {', '.join(scope)}. Say whether each one was "
-           "needed." if scope else "") + "\n"
+           "needed." if scope else "") + owns_txt + "\n"
         "2. `rules`: does it follow the project's own written rules: "
         + (f"{rules['standards']}" if rules["standards"] else "AGENTS.md / CLAUDE.md when the repo has them")
         + (", the decisions listed above" if rules["adrs"] else "")
@@ -5456,7 +5484,7 @@ def parse_profiles(text):
         if m:
             name = m.group(1).strip().strip("`*").strip().lower()
             cur = {"name": name, **{k: "" for k in ("role", "check", "repo")}, **{k: [] for k in PROFILE_LIST_FIELDS},
-                   "size": 0, "unknown": []}
+                   "size": 0, "unknown": [], "dup": name in out}      # a second `## web` replaces the first
             out[name], key = cur, None
             continue
         if cur is None or not line.strip() or line.lstrip().startswith("<!--"):
@@ -5465,6 +5493,9 @@ def parse_profiles(text):
         fm = re.match(r"^([A-Za-z][A-Za-z ]*):\s*(.*)$", line)
         if fm and not PROFILE_BULLET_RE.match(line) and not line.startswith((" ", "\t")):
             k = fm.group(1).strip().lower()
+            if k not in PROFILE_FIELDS and key in ("rules", "review"):
+                _profile_add(cur, key, line.strip(), inline=False)   # "Note: ..." or a URL is a rule, not a field
+                continue
             if k not in PROFILE_FIELDS:
                 cur["unknown"].append(fm.group(1).strip())
                 key = None
@@ -5482,7 +5513,9 @@ def _profile_add(p, key, val, inline, bullet=True):
     if key in ("role", "check", "repo"):
         p[key] = (p[key] + " " + val).strip()
     elif key in ("owns", "skills"):
-        p[key] += [w.strip("`*") for w in re.split(r"[,\s]+", PROFILE_BULLET_RE.sub("", val)) if w.strip("`*")]
+        # comma or space separated; `apps/my web/` in backticks keeps its space
+        toks = re.findall(r"`([^`]+)`|([^,\s`]+)", PROFILE_BULLET_RE.sub("", val))
+        p[key] += [w for w in ((a or b).strip().strip("*") for a, b in toks) if w]
     else:                                     # rules, review
         items = [x.strip() for x in val.split(";")] if inline and key == "review" else [val]
         for it in items:
@@ -5500,10 +5533,50 @@ def load_profiles(st=None):
     p = profiles_path(st)
     if not p:
         return None, {}
+    hide_orch_dir(p.parent.parent)
     try:
         return p, parse_profiles(p.read_text(errors="replace"))
     except OSError:
         return None, {}
+
+
+def hide_orch_dir(root):
+    """Hide .orchestrate/ (and so profiles.md) from git on this machine (.git/info/exclude), the way `orch start`
+    does, so `git add -A` never picks it up. Nothing happens outside a git repo or when it is hidden already."""
+    with contextlib.suppress(Exception):
+        gd = git_common_dir(root)
+        if not gd or Path(gd).resolve().parent != Path(root).resolve():
+            return                            # a workspace folder that is not itself a repo
+        ex = Path(gd) / "info" / "exclude"
+        lines = ex.read_text().splitlines() if ex.exists() else []
+        if not {".orchestrate/", "/.orchestrate/", ".orchestrate", "/.orchestrate"} & set(lines):
+            ex.parent.mkdir(parents=True, exist_ok=True)
+            ex.write_text("\n".join(lines + [".orchestrate/"]) + "\n")
+
+
+def owns_problem(o):
+    """Why an `Owns:` entry can't be used (an absolute path, or one that leaves the repo), else None."""
+    if o.startswith(("/", "~", "\\")) or re.match(r"^[A-Za-z]:[\\/]", o):
+        return "is an absolute path: write it from the repo's top folder, like apps/web/"
+    if ".." in re.split(r"[\\/]", o):
+        return "leaves the repo (..): write a folder inside it, like apps/web/"
+    return None
+
+
+def owns_match(path, owns):
+    """True when repo path `path` is inside one of the profile's folders. A folder may be a glob: `apps/*/` holds
+    apps/web/a.ts. Entries owns_problem refuses never match."""
+    parts = path.strip("/").split("/")
+    for o in owns:
+        o2 = o.strip().rstrip("/")
+        if not o2 or owns_problem(o):
+            continue
+        if path == o2 or path.startswith(o2 + "/"):
+            return True
+        if any(c in o2 for c in "*?["):
+            if any(fnmatch.fnmatchcase("/".join(parts[:i]), o2) for i in range(1, len(parts) + 1)):
+                return True
+    return False
 
 
 def plan_profile(t):
@@ -5574,10 +5647,62 @@ def outside_skill(name):
         return "path", (f if f.is_file() else None), f.parent.parent
     m = re.fullmatch(r"plugin:([\w.-]+):([\w.-]+)", name)
     if m:
-        base = Path.home() / ".claude" / "plugins"
-        hits = sorted(base.glob(f"**/{m.group(1)}/**/skills/{m.group(2)}/SKILL.md")) if base.is_dir() else []
-        return "plugin", (hits[-1] if hits else None), None
+        return "plugin", plugin_skill(m.group(1), m.group(2))[0], None
     return None, None, None
+
+
+def _plugin_version_key(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))) or (0,)
+
+
+def plugin_skill(plugin, skill):
+    """(SKILL.md path or None, plugin id `<plugin>@<marketplace>` or None) of a skill in an INSTALLED Claude Code
+    plugin: from installed_plugins.json (its installPath), else the newest version in the plugin cache
+    (cache/<marketplace>/<plugin>/<version>/). A marketplace's own copy is not an install and is never used."""
+    base = Path(os.environ.get("CLAUDE_CODE_PLUGIN_CACHE_DIR") or Path.home() / ".claude" / "plugins")
+    found = []                                # (version key, path, id)
+    with contextlib.suppress(Exception):
+        data = json.loads((base / "installed_plugins.json").read_text())
+        for pid, ents in (data.get("plugins") or {}).items():
+            if pid.split("@")[0] != plugin:
+                continue
+            for e in ents if isinstance(ents, list) else [ents]:
+                f = Path(os.path.expanduser(str((e or {}).get("installPath") or ""))) / "skills" / skill / "SKILL.md"
+                if (e or {}).get("installPath") and f.is_file():
+                    found.append((_plugin_version_key(e.get("version")), f, pid))
+    if not found:
+        with contextlib.suppress(Exception):
+            for f in (base / "cache").glob(f"*/{plugin}/*/skills/{skill}/SKILL.md"):
+                found.append((_plugin_version_key(f.parents[2].name), f, f"{plugin}@{f.parents[4].name}"))
+    if not found:
+        return None, None
+    _, f, pid = max(found, key=lambda x: x[0])
+    return f, pid
+
+
+def plugin_enabled(pid):
+    """True / False when a Claude Code settings file turns plugin `pid` on or off (the most specific file wins:
+    the repo's .claude/settings.local.json, then .claude/settings.json, then ~/.claude/settings.json); None when
+    none says."""
+    val = None
+    for f in (Path.home() / ".claude" / "settings.json", ROOT / ".claude" / "settings.json",
+              ROOT / ".claude" / "settings.local.json"):
+        with contextlib.suppress(Exception):
+            ep = json.loads(f.read_text()).get("enabledPlugins") or {}
+            if pid in ep:
+                val = bool(ep[pid])
+    return val
+
+
+def outside_clash(name, path):
+    """Why a skill outside the repo (`~/...`, `plugin:`) does orch's job in a run, like clash_skills does for the
+    repo's own skills; None when it doesn't."""
+    nm, desc = skill_front(path) if path else (None, "")
+    n = nm or (Path(path).parent.name if path else name.rsplit(":", 1)[-1].rstrip("/").rsplit("/", 1)[-1])
+    why = CLASH_SKILLS.get(n)
+    if not why and CLASH_RE.search(desc or ""):
+        why = "it runs the work itself (its own branch, worktree or helper agents); orch does that in a run"
+    return why
 
 
 # ---------------------------------------------------------------- onboard: set a project up for its agents (6.33.0)
@@ -5933,7 +6058,7 @@ def profile_suggestions(root, pm=None):
             test = next((c for c in cmds if c.split()[-1] == "test" or c in ("pytest", "go test ./...", "cargo test")), "")
             if test and apm == "npm" and pm and pm != "npm" and not (root / rel / "package-lock.json").exists():
                 test = test.replace("npm", pm, 1)
-            out.append({"name": name, "owns": [rel + "/"], "check": f"cd {rel} && {test}" if test else "",
+            out.append({"name": name, "owns": [rel + "/"], "check": f"cd {shlex.quote(rel)} && {test}" if test else "",
                         "why": ", ".join(stk[:3]) or "a part of the repo"})
         db = _find_dirs(root, DB_DIRS)
         if db:
@@ -5987,7 +6112,8 @@ def onboard_report_lines(r):
     if r.get("profiles"):
         out.append("Profiles you could add (.orchestrate/profiles.md, only on this machine; " +
                    ("profiles.md exists" if r.get("profiles_file") else "none yet") + "):")
-        out += [f"  - {p['name']}: " + (", ".join(p["owns"]) + "; " if p["owns"] else "") + p["why"]
+        out += [f"  - {p['name']}: " + (", ".join(f"`{o}`" if " " in o else o for o in p["owns"]) + "; "
+                                         if p["owns"] else "") + p["why"]
                 + (f"; check `{p['check']}`" if p["check"] else "") for p in r["profiles"]]
     if r.get("part_lines"):
         out.append("AGENTS.md / CLAUDE.md lines about one part only (suggest moving each to that profile; orch never "
@@ -6033,6 +6159,8 @@ def profiles_plan_note():
         root = ws or onboard_root()           # `orch lead` runs before ROOT is set
         p = (root / ".orchestrate" / PROFILES_FILE) if root else None
         p = p if p and p.is_file() else None
+        if p:
+            hide_orch_dir(root)               # a profiles file written by hand: never committed
         profs = parse_profiles(p.read_text(errors="replace")) if p else {}
     except Exception:                         # a problem here never stops the plan
         return ""
@@ -6097,6 +6225,7 @@ def cmd_onboard(args):
     rest = args[1:] if args and not args[0].startswith("-") else args
     reg = registry(required=False) or {}
     if sub == "scan":
+        hide_orch_dir(root)                    # it suggests profiles: .orchestrate/profiles.md is never committed
         r = onboard_scan(root, reg, everyone="--all" in rest)
         if "--json" in rest:
             print(json.dumps(r, indent=2))
@@ -6183,6 +6312,11 @@ def cmd_onboard_done(root, args):
     paths = [a.strip("/") for a in args if not a.startswith("--")]
     if mode not in ("local", "shared"):
         die("usage: orch onboard done --mode local|shared [--no-push] [--no-clash-note] <path>...")
+    orchd = (root / ".orchestrate").resolve()
+    own = [p for p in paths if (root / p).resolve() == orchd or orchd in (root / p).resolve().parents]
+    if own:                                   # profiles.md and the rest of .orchestrate/ stay on this machine
+        die(f"{', '.join(own)}: .orchestrate/ is orch's own folder (profiles.md included) and stays on this machine "
+            f"— never committed, never pushed. Leave it out of `orch onboard done`")
     d = onboard_state(root)
     links = [x["path"] for x in onboard_links(root, d)]
     missing = [p for p in paths if not (root / p).exists() and not (root / p).is_symlink()]
@@ -6331,28 +6465,45 @@ def task_skill_lines(section, prof=None, kind=None):
     skills = project_skills(root, reg)
     by_name = {s["name"]: s for s in skills}
     want = plan_skills(section) or (list(prof["skills"]) if prof else [])
-    out = []
+    out, use, seen, oclash = [], [], set(), {}
     if want:
-        out += ["## Skills for this step", "Use these skills while you work on this task (your tool lists them):"]
         v = reg.get(kind) if kind else None
         reads = {os.path.realpath(d) for d in agent_reads(v, "skills")} if v else set()
         for w in want:
             okind, path, folder = outside_skill(w)
             if okind:
+                key = os.path.realpath(path) if path else w
+                if key in seen:                   # the same skill named twice (its folder and its SKILL.md)
+                    continue
+                seen.add(key)
                 nm, desc = skill_front(path) if path else (None, "")
-                label = w if okind == "plugin" else (nm or path.parent.name if path else w)
+                why = outside_clash(w, path)
+                if why:                           # a personal or plugin skill that does orch's job: never "use it"
+                    oclash[nm or w] = why
+                    continue
+                label = (nm or path.parent.name) if okind == "path" and path else w
+                if okind == "plugin" and path:
+                    pid = plugin_skill(*w.split(":")[1:3])[1]
+                    if kind == "claude" and pid and plugin_enabled(pid):
+                        use.append(f"- {w.split(':', 1)[1]} (your tool lists it): {desc[:200]}")
+                        continue
                 if not path:
-                    out.append(f"- {w} (not found on this machine)")
-                elif (okind == "path" and folder and os.path.realpath(folder) in reads) or (okind == "plugin" and kind == "claude"):
-                    out.append(f"- {label} (your tool lists it): {desc[:200]}")
+                    use.append(f"- {w} (not found on this machine)")
+                elif okind == "path" and folder and os.path.realpath(folder) in reads:
+                    use.append(f"- {label} (your tool lists it): {desc[:200]}")
                 else:
-                    out.append(f"- {label}: open {path} and follow it: {desc[:200]}")
+                    use.append(f"- {label}: open {path} and follow it: {desc[:200]}")
                 continue
+            if w in seen:
+                continue
+            seen.add(w)
             s = by_name.get(w)
-            out.append(f"- {w}" + (f" ({s['path']}): {s['description'][:200]}" if s else " (not found in this repo)"))
-        out.append("")
-    clashes = clash_skills(skills)
-    if clashes and onboard_state(root).get("clash_note", True):
+            use.append(f"- {w}" + (f" ({s['path']}): {s['description'][:200]}" if s else " (not found in this repo)"))
+    if use:
+        out += ["## Skills for this step", "Use these skills while you work on this task (your tool lists them):"
+                if not any(": open " in u for u in use) else "Use these skills while you work on this task:", *use, ""]
+    clashes = {**(clash_skills(skills) if onboard_state(root).get("clash_note", True) else {}), **oclash}
+    if clashes:
         out += ["## Skills orch does for you",
                 "orch handles your folder, the branch, merging and splitting the work. In this task don't use:"]
         out += [f"- {n}: {why}" for n, why in clashes.items()]
@@ -6803,6 +6954,8 @@ def cmd_fix(args):
                "Estimate: none"]
         if field(src, "role"):
             sec.append(f"Role: {field(src, 'role')}")
+        if field(src, "profile"):              # the same profile: its house rules, folders, check and Review points
+            sec.append(f"Profile: {field(src, 'profile')}")
         if field(src, "likely files"):
             sec.append(f"Likely files: {field(src, 'likely files')}")
         if t.get("tier"):
@@ -6819,8 +6972,11 @@ def cmd_fix(args):
             "status": "pending", "reason": f"fix for {tid}", "worker": None, "dir": None, "attempt": 0, "fix": 0,
             "review_round": 0, "wait": None, "files": list(t.get("files") or []), "parallel": False,
             "tier": t.get("tier"), "needs": [], "model_why": f"a fix to {tid}, for the coder who built it." if t.get("tier") else "",
-            "go": True, "fix_of": tid, "role": field(src, "role"),
+            "go": True, "fix_of": tid, "role": field(src, "role") or (t.get("role") if t.get("profile") else ""),
         }
+        for k in ("profile", "pcheck"):          # what `orch sync` gives it from the Profile: line
+            if t.get(k):
+                st["tasks"][new][k] = t[k]
         if who:
             st["tasks"][new]["assign"] = who
         story_note(st, f"{new} added: a follow-up to {tid} (\"{text[:200]}\"), sent to {who or 'the next free coder'}")
@@ -12423,6 +12579,7 @@ def cmd_lead(args):
         root = onboard_root() or die("not inside a git repository: run it in the repo to set up")
         if find_workspace(Path.cwd()) is not None:
             die("this folder is a workspace of several repos: run `orch lead onboard` inside each repo")
+        hide_orch_dir(root)                    # the lead may write .orchestrate/profiles.md: never committed
         r = onboard_scan(root)
         print(f"herdr-orchestra {installed_version()} — lead playbook: onboard\n")
         print(picker_note(lead_kind()), end="")
