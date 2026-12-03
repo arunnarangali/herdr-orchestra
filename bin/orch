@@ -2652,6 +2652,16 @@ def token_log_find(kind, marker, since, known=()):
     return None
 
 
+def _nc(u):
+    return {"nocache": True} if u.get("nocache") else {}
+
+
+def _fresh(u):
+    """Fresh = in minus cached: what the agent read new (the cached part is its own chat read again, much cheaper).
+    None when the tool's log gives no cached number."""
+    return None if u.get("nocache") else max(0, int(u.get("in") or 0) - int(u.get("cached") or 0))
+
+
 def _tok_add(acc, ts, start, end, inp, cached, out):
     if ts is None or ts < start or ts > end:
         return
@@ -2666,7 +2676,7 @@ def token_window(kind, path, start, end):
     Raises TokenNA when the log has no token counts at all."""
     acc = {"in": 0, "cached": 0, "out": 0, "replies": 0}
     text = _tok_text(path)
-    seen_counts = False
+    seen_counts = seen_cache = False
     if kind == "claude":
         files = [text] + [_tok_text(s) for s in sorted((Path(path).with_suffix("") / "subagents").glob("*.jsonl"))]
         for tx in files:
@@ -2677,6 +2687,7 @@ def token_window(kind, path, start, end):
                 if d.get("type") != "assistant" or not isinstance(u, dict):
                     continue
                 seen_counts = True
+                seen_cache |= "cache_read_input_tokens" in u
                 key = (m.get("id"), d.get("requestId")) if m.get("id") else d.get("uuid") or id(d)
                 ts = _tok_ts(d.get("timestamp"))
                 row = (int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
@@ -2696,6 +2707,7 @@ def token_window(kind, path, start, end):
             if not isinstance(tot, dict):
                 continue
             seen_counts = True
+            seen_cache |= "cached_input_tokens" in tot
             ts = _tok_ts(d.get("timestamp"))
             if ts is None:
                 continue
@@ -2719,6 +2731,7 @@ def token_window(kind, path, start, end):
             if not isinstance(u, dict) or d.get("type") == "message" and m.get("role") != "assistant":
                 continue
             seen_counts = True
+            seen_cache |= "cacheRead" in u
             _tok_add(acc, _tok_ts(d.get("timestamp")) or _tok_ts(m.get("timestamp")), start, end,
                      int(u.get("input") or 0) + int(u.get("cacheRead") or 0) + int(u.get("cacheWrite") or 0),
                      u.get("cacheRead"), u.get("output"))
@@ -2730,6 +2743,7 @@ def token_window(kind, path, start, end):
             if not any(k in d for k in ("input_tokens", "output_tokens")):
                 continue
             seen_counts = True
+            seen_cache |= "cache_read_tokens" in d
             _tok_add(acc, _tok_ts(d.get("created_at")), start, end,
                      int(d.get("input_tokens") or 0) + int(d.get("cache_read_tokens") or 0),
                      d.get("cache_read_tokens"), d.get("output_tokens"))
@@ -2739,6 +2753,8 @@ def token_window(kind, path, start, end):
         raise TokenNA(f"orch can't read {kind}'s logs")
     if not seen_counts:
         raise TokenNA(f"{kind}'s log has no token counts")
+    if not seen_cache:
+        acc["nocache"] = True             # the log gives no cached number: "fresh" (in minus cached) shows n/a
     return acc
 
 
@@ -2779,7 +2795,7 @@ def token_measure(st, agent, kind, marker, start, end, cap=None):
         logs[agent] = (known + [path])[-6:]
     if not acc["replies"]:
         return None if now() - end < TOKEN_GIVE_UP_S else {"na": "no replies in the log during this job"}
-    return {"in": acc["in"], "cached": acc["cached"], "out": acc["out"], "log": kind}
+    return {"in": acc["in"], "cached": acc["cached"], "out": acc["out"], "log": kind, **_nc(acc)}
 
 
 def token_fill(st, force=False):
@@ -2878,6 +2894,7 @@ def _tok_merge(rows):
             acc["na"].append((u or {}).get("na") if isinstance(u, dict) else "not read yet")
             continue
         acc["known"] += 1
+        acc.update(_nc(u))
         for k in ("in", "cached", "out"):
             acc[k] += int(u.get(k) or 0)
     return acc
@@ -2940,6 +2957,11 @@ def token_account(st, live=False):
 def _tk(n):
     n = int(n or 0)
     return f"{n / 1e6:.1f}M" if n >= 1_000_000 else f"{round(n / 1000)}k" if n >= 1000 else str(n)
+
+
+def _tkf(u):
+    f = _fresh(u)
+    return "n/a" if f is None else _tk(f)
 
 
 def _tok_cell(u, who=""):
@@ -3021,7 +3043,7 @@ def token_live(st, agent, kind, marker, start, end=None):
         return hit[1]
     try:
         acc = token_window(kind, path, start, end + 1 if end else float("inf"))
-        r = {"in": acc["in"], "cached": acc["cached"], "out": acc["out"]} if acc["replies"] else None
+        r = {"in": acc["in"], "cached": acc["cached"], "out": acc["out"], **_nc(acc)} if acc["replies"] else None
     except TokenNA as e:
         r = {"na": str(e)}
     _LIVE_WIN[key] = (sig, r)
@@ -3050,6 +3072,7 @@ def agent_tokens(st):
                 x["na"].append(u["na"])
                 continue
             x["known"] += 1
+            x.update(_nc(u))
             for k in ("in", "cached", "out"):
                 x[k] += int(u.get(k) or 0)
     ld, run = st.get("lead") or {}, st.get("run") or {}
@@ -10784,7 +10807,11 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
         tk["partial"] = any(r["na"] for r in at)
     if tk.get("total") or tk.get("lead"):
         ld = tk.get("lead") or {}
-        out.append(c("d", f"tokens {_tk(tk.get('total'))}{'+' if tk.get('partial') else ''} so far"
+        kn = [r for r in at if r["known"]]
+        fr = ("" if not kn else " · fresh n/a" if all(r.get("nocache") for r in kn) else
+              f" · fresh {_tk(sum(_fresh(r) or 0 for r in kn))}"
+              f"{'+' if tk.get('partial') or any(r.get('nocache') for r in kn) else ''}")
+        out.append(c("d", f"tokens {_tk(tk.get('total'))}{'+' if tk.get('partial') else ''} so far{fr}"
                           + (f" · lead {_tk(ld['total'])}" if ld.get("total") else
                              " · lead: not available" if ld.get("na") else "")))
     if vm.get("all_done"):
@@ -10850,7 +10877,7 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
         pk = " " if tab == "t" and sel is not None else ""      # picking a row: a column for the › mark
         out.extend(([c("d", "TOKENS") + c("d", "  read live from each agent's own log")] if tab is None else
                     [c("d", "read live from each agent's own log")])
-                   + [c("d", f"{pk}  {'':<{nw_}} {'':<8} {'in':>7} {'cached':>8} {'out':>7}")])
+                   + [c("d", f"{pk}  {'':<{nw_}} {'':<8} {'in':>7} {'cached':>8} {'fresh':>7} {'out':>7}")])
         for i, r in enumerate(at):
             col = "a" if r["role"] == "lead" else "p" if r["role"] == "reviewer" else "b"
             mark = (("›" if picked == ("t", i) else " ") if pk else "") \
@@ -10872,12 +10899,17 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
                             f"{r['task']} now n/a")
             if r["na"]:
                 tnote.append(f"+ {len(r['na'])} job(s) n/a")
-            out.append(head + f"{_tk(r['in']):>7} {_tk(r['cached']):>8} {_tk(r['out']):>7}"
+            out.append(head + f"{_tk(r['in']):>7} {_tk(r['cached']):>8} {_tkf(r):>7} {_tk(r['out']):>7}"
                        + (c("d", "   " + " · ".join(tnote)) if tnote else ""))
         tot_in, tot_out = sum(r["in"] for r in at), sum(r["out"] for r in at)
-        out.append(c("B", f"{pk}  {'total':<{nw_ + 9}} {_tk(tot_in):>7} {_tk(sum(r['cached'] for r in at)):>8} {_tk(tot_out):>7}")
+        kn = [r for r in at if r["known"]]
+        tfr = "n/a" if kn and all(r.get("nocache") for r in kn) else \
+            _tk(sum(_fresh(r) or 0 for r in kn)) + ("+" if any(r.get("nocache") for r in kn) else "")
+        out.append(c("B", f"{pk}  {'total':<{nw_ + 9}} {_tk(tot_in):>7} {_tk(sum(r['cached'] for r in at)):>8} {tfr:>7} {_tk(tot_out):>7}")
                    + (c("d", "   + some jobs n/a") if any(r["na"] for r in at) else ""))
         if tab == "t":
+            out.append(c("d", "fresh = in minus cached: what the agent read new. Cached is its own chat read again, "
+                              "much cheaper."))
             per = [f"{m['id']} " + (f"{_tk(m['tokens']['total'])}{'+' if m['tokens']['partial'] else ''}"
                                     if m.get("tokens") and m["tokens"]["total"] else "–") for m in vm["milestones"]]
             if per:
@@ -11014,8 +11046,8 @@ def render_agent(vm, name, width=100, color=True, note=""):
     rows.append(("pane", (a.get("label") or name) + (f"  (herdr pane {a['pane']})" if a.get("pane") else "")))
     out += [c("d", f"  {k + ':':<11}") + cut(str(v), width - 14) for k, v in rows]
 
-    out += ["", c("d", "TOKENS") + c("d", "  read live from its own log")]
-    nums = lambda u: f"{_tk(u['in']):>7} {_tk(u['cached']):>8} {_tk(u['out']):>7}"
+    out += ["", c("d", "TOKENS") + c("d", "  read live from its own log · fresh = in minus cached (read new)")]
+    nums = lambda u: f"{_tk(u['in']):>7} {_tk(u['cached']):>8} {_tkf(u):>7} {_tk(u['out']):>7}"
     if not kind:
         out.append("  n/a: orch does not know which tool this agent runs")
     elif kind not in TOKEN_KINDS:
@@ -11023,7 +11055,7 @@ def render_agent(vm, name, width=100, color=True, note=""):
     elif not r or (not r["jobs"] and not r.get("task")):
         out.append(c("d", "  no jobs yet"))
     else:
-        out.append(c("d", f"  {'':<16} {'in':>7} {'cached':>8} {'out':>7}"))
+        out.append(c("d", f"  {'':<16} {'in':>7} {'cached':>8} {'fresh':>7} {'out':>7}"))
         tot = "whole run" if role == "lead" else "total"
         out.append(f"  {tot:<16} " + (nums(r) if r["known"] else c("d", cut(f"n/a: {r['na'][0]}", width - 20)) if r["na"]
                                      else nums(r)) + (c("d", f"   + {len(r['na'])} job(s) n/a") if r["known"] and r["na"] else ""))

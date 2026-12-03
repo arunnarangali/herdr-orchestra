@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.48.4] - 2026-12-03
+
+The board's Tokens tab has a new **fresh** column: in minus cached, the part the agent read new. A coder can show "10.8M in" and look very costly, but most of that is its own chat read again from the cache, which costs much less. Fresh shows the part that really costs. It is in each agent's row, the total row, the top line (`tokens 257k so far · fresh 57k`), the agent details (total, now and each milestone) and the browser view's tokens per agent. The numbers are the ones the board already reads from each agent's own log, so no agent spends a single extra token. A tool whose log gives no cached number shows fresh as "n/a", and the total fresh then reads "at least" (`57k+`).
+
+Example (Tokens tab):
+```
+                                 in   cached   fresh     out
+◆ lead-1 (lead)    codex        50k      30k     20k      4k
+○ claude-1 (coder) claude       36k      32k      4k      3k
+○ agy-3 (coder)    agy           4k        0     n/a     300
+  total                         90k      62k    24k+      7k
+fresh = in minus cached: what the agent read new. Cached is its own chat read again, much cheaper.
+```
+
 ## [6.48.3] - 2026-12-02
 
 `orch board` can now show one agent in detail. On the Agents tab or the Tokens tab, pick an agent with up/down and press Enter. You see its tool, model, role, skills and what it does right now; its tokens (in, cached, out) in total, for the job it runs now, and for each milestone it worked on; its milestones with the time it spent on each; and its pane. Esc or Backspace goes back to the list. The numbers come from the same agent logs the board already reads, so no agent spends a single extra token. Where a tool keeps no counts (OpenCode, an old agy), it says "n/a" and why, never a guess.
