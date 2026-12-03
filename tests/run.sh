@@ -2838,7 +2838,7 @@ check "orch-onboard: a fresh install puts it next to the others once per agent; 
 echo "65. tokens per milestone, read from each agent's own log (Claude Code, Codex, Pi, agy)"
 newrepo tk
 TH="$WORK/tk/logs"
-printf '# Plan: t\nBranch: feature/tk\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: Goals\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: Card\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M3: Codex step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M4: Pi step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M5: agy step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M6: old agy\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M7: lost log\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n' > .orchestrate/plan.md
+printf '# Plan: t\nBranch: feature/tk\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: Goals\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: Card\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M3: Codex step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M4: Pi step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M5: agy step\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M6: old agy\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M7: lost log\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n\n## [x] M8: agy no cache\nDepends on: none\nWhy separate: parallel\nOpen questions:\n- none\n' > .orchestrate/plan.md
 "$ORCH" sync >/dev/null 2>&1
 ORCH_TOKEN_HOME="$TH" python3 - "$TH" <<'PY'
 import datetime, json, os, sys
@@ -2889,9 +2889,12 @@ w(f"{H}/agy/brain/c1/.system_generated/logs/transcript_full.jsonl", [
 w(f"{H}/agy/brain/c2/.system_generated/logs/transcript_full.jsonl", [
     {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": iso(0), "content": f"<USER_REQUEST>{P('M6', 1)}</USER_REQUEST>"},
     {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": iso(30)}])
+w(f"{H}/agy/brain/c3/.system_generated/logs/transcript_full.jsonl", [     # counts, but no cached number
+    {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "created_at": iso(0), "content": f"<USER_REQUEST>{P('M8', 1)}</USER_REQUEST>"},
+    {"step_index": 20, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": iso(20), "input_tokens": 4000, "output_tokens": 300}])
 p = ".orchestrate/state.json"; s = json.load(open(p))
 s["run"] = {"started": T, "ended": T + 3600}
-s["workers"] = {n: {"kind": k} for n, k in (("claude-1", "claude"), ("codex-1", "codex"), ("pi-1", "pi"), ("agy-1", "agy"), ("agy-2", "agy"))}
+s["workers"] = {n: {"kind": k} for n, k in (("claude-1", "claude"), ("codex-1", "codex"), ("pi-1", "pi"), ("agy-1", "agy"), ("agy-2", "agy"), ("agy-3", "agy"))}
 s["reviewer"], s["reviewer_info"] = "rev-1", {"kind": "codex"}
 s["lead"] = {"name": "lead-1", "kind": "codex"}
 a = lambda agent, st_, en, mk, kind="coder", f="task.md": {"kind": kind, "agent": agent, "file": f, "start": T + st_, "end": T + en, "secs": en - st_, "outcome": "done", "tok_marker": mk}
@@ -2902,6 +2905,7 @@ s["tasks"]["M4"]["attempts"] = [a("pi-1", 0, 100, ".orch-task/M4/result-1.json")
 s["tasks"]["M5"]["attempts"] = [a("agy-1", 0, 100, ".orch-task/M5/result-1.json")]
 s["tasks"]["M6"]["attempts"] = [a("agy-2", 0, 100, ".orch-task/M6/result-1.json")]
 s["tasks"]["M7"]["attempts"] = [a("claude-1", 900, 950, ".orch-task/M7/result-1.json")]
+s["tasks"]["M8"]["attempts"] = [a("agy-3", 0, 100, ".orch-task/M8/result-1.json")]
 for t in s["tasks"].values():
     t["status"] = "merged"
 json.dump(s, open(p, "w"))
@@ -2922,8 +2926,9 @@ out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" tokens 2>&1)
 check "orch tokens: one row per milestone with coder, review, total; the lead; + when some jobs are not available" 'grep -qF "| M1 Goals | claude-1 | 33k (in 31k, of which 28k cached; out 2k) | 9k (in 8k, of which 6k cached; out 1k) (rev-1) | 42k |" <<<"$out" && grep -q "| Lead (whole run) | | 54k" <<<"$out" && grep -q "not available (this agy version saves no token counts" <<<"$out" && grep -qE "\*\*[0-9.]+k\+\*\*" <<<"$out" && grep -q "Between jobs" <<<"$out"'
 check "the numbers are saved in state.json, so they stay after the tool deletes its old logs" 'mv "$TH" "$TH.gone" && ORCH_TOKEN_HOME="$TH" "$ORCH" tokens --json | python3 -c "import json,sys; r={x[\"task\"]: x for x in json.load(sys.stdin)[\"tasks\"]}; assert r[\"M3\"][\"coder\"][\"in\"] == 60000"; mv "$TH.gone" "$TH"'
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
-check "the board shows tokens per milestone and the run's total with the lead" 'grep -qE "M1 Goals .* 42k tok" <<<"$out" && grep -q "M6 old agy.*tokens n/a" <<<"$out" && grep -qE "^tokens [0-9.]+k\+ so far · lead 54k" <<<"$out"'
-check "the board's TOKENS part: lead, each coder and the reviewer with in, cached and out" 'grep -qE "^◆ lead-1 \(lead\) +codex +50k +30k +4k" <<<"$out" && grep -qE "^○ claude-1 \(coder\) +claude +36k +32k +3k .*1 job\(s\) n/a" <<<"$out" && grep -qE "^○ rev-1 \(reviewer\) +codex +8k +6k +1k" <<<"$out" && grep -qE "^○ agy-2 \(coder\) +agy +n/a: this agy version saves no token counts" <<<"$out" && grep -qE "^  total " <<<"$out"'
+check "the board shows tokens per milestone and the run's total with the lead" 'grep -qE "M1 Goals .* 42k tok" <<<"$out" && grep -q "M6 old agy.*tokens n/a" <<<"$out" && grep -qE "^tokens [0-9.]+k\+ so far · fresh [0-9.]+k\+ · lead 54k" <<<"$out"'
+check "the board's TOKENS part: lead, each coder and the reviewer with in, cached, fresh (in minus cached) and out" 'grep -qE "^ +in +cached +fresh +out$" <<<"$out" && grep -qE "^◆ lead-1 \(lead\) +codex +50k +30k +20k +4k" <<<"$out" && grep -qE "^○ claude-1 \(coder\) +claude +36k +32k +4k +3k .*1 job\(s\) n/a" <<<"$out" && grep -qE "^○ rev-1 \(reviewer\) +codex +8k +6k +2k +1k" <<<"$out" && grep -qE "^○ agy-2 \(coder\) +agy +n/a: this agy version saves no token counts" <<<"$out" && grep -qE "^  total +[0-9.]+k +[0-9.]+k +[0-9.]+k\+ +[0-9.]+k" <<<"$out"'
+check "…a tool log with no cached number: fresh is n/a (never a guess), and the total fresh reads \"at least\"" 'grep -qE "^○ agy-3 \(coder\) +agy +4k +0 +n/a +300" <<<"$out" && ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color --agent agy-3 2>&1 | qgrep -qE "^  M8 +4k +0 +n/a +300"'
 # a job running now: codex-1 builds M2 again (a fix), with a role and two skills, one its tool can't see
 mkdir -p .claude/skills/frontend-developer && printf -- '---\nname: frontend-developer\ndescription: pages\n---\n' > .claude/skills/frontend-developer/SKILL.md
 python3 - "$TH" <<'PY2'
@@ -2945,7 +2950,7 @@ pl = open(".orchestrate/plan.md").read().replace("## [x] M2: Card\n", "## [x] M2
 open(".orchestrate/plan.md", "w").write(pl)
 PY2
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
-check "a running job's tokens show live: its log from the job's start to now (here 12k in, 2k out so far)" 'grep -qE "^● codex-1 \(coder\) +codex +72k +54k +5k +M2 now 14k" <<<"$out" && grep -qE "M2 Card .* \+14k now" <<<"$out"'
+check "a running job's tokens show live: its log from the job's start to now (here 12k in, 2k out so far)" 'grep -qE "^● codex-1 \(coder\) +codex +72k +54k +18k +5k +M2 now 14k" <<<"$out" && grep -qE "M2 Card .* \+14k now" <<<"$out"'
 check "each busy coder shows its step's role and skills; a skill its tool can't see or the repo lacks is marked" 'grep -q "^    role: senior frontend engineer" <<<"$out" && grep -qF "    skills: frontend-developer (codex can'"'"'t see its folder), ghost-skill (not in this repo)" <<<"$out"'
 python3 - "$TH" <<'PY2'
 import datetime, json, sys, time
@@ -2960,16 +2965,16 @@ out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
 check "an agent whose tool orch can't read says so plainly (OpenCode), never a guessed number" 'grep -qE "^○ oc-1 \(coder\) +opencode +n/a: orch can.t read opencode.s logs yet" <<<"$out"'
 AD(){ ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color --agent "$1" 2>&1; }
 out=$(AD claude-1)
-check "agent details (Claude Code): tool, its total, and its tokens per milestone; a job with no log is n/a with why" 'grep -qE "^  tool: +claude" <<<"$out" && grep -qE "^  total +36k +32k +3k +\+ 1 job\(s\) n/a" <<<"$out" && grep -qE "^  M1 +31k +28k +2k" <<<"$out" && grep -qE "^  M2 +5k " <<<"$out" && grep -qE "^  M7 +n/a: no claude log has this job" <<<"$out"'
+check "agent details (Claude Code): tool, its total, and its tokens per milestone; a job with no log is n/a with why" 'grep -qE "^  tool: +claude" <<<"$out" && grep -qE "^  +in +cached +fresh +out$" <<<"$out" && grep -qE "^  total +36k +32k +4k +3k +\+ 1 job\(s\) n/a" <<<"$out" && grep -qE "^  M1 +31k +28k +3k +2k" <<<"$out" && grep -qE "^  M2 +5k " <<<"$out" && grep -qE "^  M7 +n/a: no claude log has this job" <<<"$out"'
 check "…its milestones with the time on each, how many landed, and its pane" 'grep -qE "^  ✔ M1 Goals +landed +10m" <<<"$out" && grep -qE "^  ✔ M7 .* landed +0m" <<<"$out" && grep -q "^MILESTONES  [0-9]* landed of 3" <<<"$out" && grep -qE "^  pane: +claude-1 · coder" <<<"$out" && grep -qF "[j] jump to its pane" <<<"$out"'
 out=$(AD codex-1)
-check "…a coder at work (Codex): what it builds, its step role and skills, and what it uses right now" 'grep -qE "^  state: +M2 · building" <<<"$out" && grep -qE "^  step role: +senior frontend engineer" <<<"$out" && grep -q "^  skills: .*ghost-skill (not in this repo)" <<<"$out" && grep -qE "^  now \(M2\) +40k +30k +4k" <<<"$out" && grep -qE "^  M3 +60k +46k +3k" <<<"$out"'
+check "…a coder at work (Codex): what it builds, its step role and skills, and what it uses right now" 'grep -qE "^  state: +M2 · building" <<<"$out" && grep -qE "^  step role: +senior frontend engineer" <<<"$out" && grep -q "^  skills: .*ghost-skill (not in this repo)" <<<"$out" && grep -qE "^  now \(M2\) +40k +30k +10k +4k" <<<"$out" && grep -qE "^  M3 +60k +46k +14k +3k" <<<"$out"'
 out=$(AD pi-1); o2=$(AD agy-1)
-check "…Pi and agy: their numbers per milestone" 'grep -qE "^  M4 +1[01]k +7k +750" <<<"$out" && grep -qE "^  M5 +31k +27k +1k" <<<"$o2"'
+check "…Pi and agy: their numbers per milestone" 'grep -qE "^  M4 +1[01]k +7k +4k +750" <<<"$out" && grep -qE "^  M5 +31k +27k +4k +1k" <<<"$o2"'
 out=$(AD agy-2); o2=$(AD oc-1)
 check "…an old agy with no counts and OpenCode: n/a and why, never a guessed number" 'grep -qE "^  total +n/a: this agy version saves no token counts" <<<"$out" && grep -qE "^  M6 +n/a: this agy version" <<<"$out" && grep -q "^  n/a: orch can.t read opencode.s logs yet" <<<"$o2" && grep -q "^  none yet" <<<"$o2"'
 out=$(AD lead-1); o2=$(AD rev-1)
-check "…the lead: its whole run, no count per milestone; the reviewer: the milestones it reviewed" 'grep -qE "^  whole run +50k +30k +4k" <<<"$out" && grep -q "no count per milestone" <<<"$out" && grep -qE "^  ✔ M1 Goals +landed +0m · reviewed" <<<"$o2" && grep -qE "^  M1 +8k +6k +1k" <<<"$o2"'
+check "…the lead: its whole run, no count per milestone; the reviewer: the milestones it reviewed" 'grep -qE "^  whole run +50k +30k +20k +4k" <<<"$out" && grep -q "no count per milestone" <<<"$out" && grep -qE "^  ✔ M1 Goals +landed +0m · reviewed" <<<"$o2" && grep -qE "^  M1 +8k +6k +2k +1k" <<<"$o2"'
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color 2>&1)
 check "every agent name on the board has its job in brackets: milestones, agents, tokens and the details" 'grep -qE "M2 Card .*codex-1 \(coder\)" <<<"$out" && grep -qE "^ ◆ lead-1 \(lead\) +codex" <<<"$out" && grep -qE "^○ rev-1 \(reviewer\) " <<<"$out" && AD rev-1 | qgrep -q "^○ rev-1 (reviewer)$"'
 out=$(AD nobody); code=$?
@@ -2980,6 +2985,7 @@ out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" report 2>&1)
 check "orch report prints the token table; the coder is no longer asked to report usage it can't see" 'grep -q "^Tokens per milestone" <<<"$out" && ! grep -q "\`usage\` if your tool shows tokens" "$ROOT/bin/orch" && ! grep -q "\"usage\": {\"input_tokens\"" "$ROOT/bin/orch"'
 check "the browser view shows tokens on each milestone card, its details and the time and tokens card" 'grep -q "tokShort(m.tokens)" "$ROOT/view/index.html" && grep -q "Time and tokens" "$ROOT/view/index.html" && grep -q "lead (whole run)" "$ROOT/view/index.html"'
 check "the browser view shows the same: tokens per agent (live), and each busy coder's role and skills" 'grep -q "Tokens per agent (live)" "$ROOT/view/index.html" && grep -q "a.step_role" "$ROOT/view/index.html" && python3 -c "import json,sys; v=json.loads(sys.argv[1]); a={x[\"name\"]: x for x in v[\"agents\"]}[\"codex-1\"]; assert a[\"step_role\"] == \"senior frontend engineer\" and [x[\"name\"] for x in a[\"skills\"]] == [\"frontend-developer\", \"ghost-skill\"], a" "$(ORCH_TOKEN_HOME="$TH" "$ORCH" status --json)"'
+check "…and the fresh part (in minus cached), n/a for a log with no cached number" 'grep -q "cached, \" + (r.nocache ? \"n/a\" : tk(r.in - r.cached)) + \" fresh" "$ROOT/view/index.html" && python3 -c "import json,sys; a={x[\"name\"]: x for x in json.loads(sys.argv[1])[\"agent_tokens\"]}; assert a[\"agy-3\"].get(\"nocache\") and not a[\"agy-1\"].get(\"nocache\"), a" "$(ORCH_TOKEN_HOME="$TH" "$ORCH" status --json)"'
 cd "$WORK" || exit
 
 echo "66. Antigravity: orch asks agy for its models (plain list) and the lead picks per step, nothing fixed"
