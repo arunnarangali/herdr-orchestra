@@ -3310,5 +3310,97 @@ sed -i 's/^Reviewer: none$/Reviewer: reviewer (agy)/' .orchestrate/plan.md; out=
 check "a quick run with a reviewer reviews only with Review: yes (quick review:)" '[ $code -eq 0 ] && python3 -c "import json;t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"];assert not t[\"M1\"][\"review\"]"'
 cd "$WORK" || exit
 
+echo "73. agent profiles (.orchestrate/profiles.md): a milestone's Profile brings its role, house rules, skills and check; reviewer profile in every review; sync warnings; onboard suggests only what the repo has"
+newrepo prof
+PH="$WORK/prof-home"; mkdir -p "$PH/.claude/skills/react-patterns"
+printf -- '---\nname: react-patterns\ndescription: Use when writing React components\n---\nx\n' > "$PH/.claude/skills/react-patterns/SKILL.md"
+PO(){ HOME="$PH" "$ORCH" "$@"; }
+mkdir -p apps/web apps/api supabase/migrations .github/workflows
+printf '{"scripts":{"test":"vitest"},"dependencies":{"react":"18"}}\n' > apps/web/package.json
+printf '{"scripts":{"test":"vitest"},"dependencies":{"hono":"4"}}\n' > apps/api/package.json
+touch pnpm-lock.yaml
+printf '# Agents\n- Use pnpm, not npm\n- In apps/web, every page uses the Layout component\n' > AGENTS.md
+git add -A && git commit -qm parts
+PRP='# Plan: t\nBranch: feature/prof\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: reviewer (agy)\n\n## [x] M1: Screen\nDepends on: none\nPROFILE1\nLikely files: apps/web/a.ts\nGoal: g\nAcceptance criteria:\n- it shows\nOpen questions:\n- none\n\n## [x] M2: Api\nDepends on: none\nWhy separate: x\nProfile: api\nRole: api person who writes tests\nSkills: react-patterns-none\nLikely files: apps/api/x.ts, apps/web/y.ts\nGoal: g\nAcceptance criteria:\n- ok\nOpen questions:\n- none\n\n## [x] M3: Other\nDepends on: M1 (x)\nWhy separate: x\nProfile: none\nLikely files: z.ts\nGoal: g\nAcceptance criteria:\n- ok\nOpen questions:\n- none\n'
+printf "${PRP/PROFILE1/Profile: none}" | sed 's/^Profile: api$/Profile: none/' > .orchestrate/plan.md
+prof_task(){ stpy "
+for k in ('M1','M2','M3'):
+    st['tasks'][k]['worker'] = 'claude-1'; st['tasks'][k]['dir'] = '$APP'" && PO write-task "$1" >/dev/null && cat .orch-task/"$1"/task.md; }
+PO sync >/dev/null 2>&1; base1=$(prof_task M1); base3=$(prof_task M3)
+stpy "st['tasks']['M1']['status'] = 'awaiting-review'"; PO review M1 >/dev/null 2>&1; baser=$(cat .orchestrate/review/M1/review-task-1.md)
+baselp=$(ORCH_ONBOARD=0 PO lead plan 2>&1)
+out=$(printf "${PRP/PROFILE1/Profile: web}" > .orchestrate/plan.md; PO sync 2>&1); code=$?
+check "a Profile: with no profiles file is an error that says to write it or use Profile: none" '[ $code -ne 0 ] && grep -q "M1 has .Profile: web., but there is no .orchestrate/profiles.md" <<<"$out"'
+cat > .orchestrate/profiles.md <<'PEOF'
+# Agent profiles
+
+## web
+Role: senior frontend engineer with a designer's eye
+Owns: apps/web/
+Check: cd apps/web && true
+Skills: ~/.claude/skills/react-patterns
+Rules:
+- New screens go in apps/web/src/features/<feature>/, like the others
+- Reuse components from packages/ui
+- Use pnpm, not npm
+Review: keyboard access; no hard-coded colours
+
+## api
+Owns: apps/api/, apps/gone/
+Skills: ghost-skill
+Colour: blue
+Rules:
+- Reuse components from packages/ui
+
+## empty
+Role: nobody
+
+## reviewer
+Role: strict reviewer
+Rules:
+- Every new API route has a test that calls it
+PEOF
+printf "${PRP/PROFILE1/Profile: none}" | sed 's/^Profile: api$/Profile: none/' > .orchestrate/plan.md; PO sync >/dev/null 2>&1
+check "no profile used (Profile: none or no line): the coder's task file is exactly as before" '[ "$(prof_task M1)" = "$base1" ] && [ "$(prof_task M3)" = "$base3" ]'
+printf "${PRP/PROFILE1/Profile: ghost}" > .orchestrate/plan.md; out=$(PO sync 2>&1); code=$?
+check "an unknown profile is an error that lists the profiles there are" '[ $code -ne 0 ] && grep -q "M1 has .Profile: ghost., but .orchestrate/profiles.md has no .## ghost. (profiles: web, api, empty, reviewer)" <<<"$out"'
+printf "${PRP/PROFILE1/Profile: web}" > .orchestrate/plan.md; out=$(PO sync 2>&1); code=$?
+check "sync: a good plan with profiles goes through" '[ $code -eq 0 ]'
+check "sync warns: Likely files outside the profile's folders, a folder that is gone, an unknown line, a skill not in the repo" 'grep -q "M2.s Likely files \[.apps/web/y.ts.\] are outside profile api.s folders (apps/api/, apps/gone/)" <<<"$out" && grep -q "profile api owns apps/gone/, which is not in this repo" <<<"$out" && grep -q "profile api: unknown line(s) Colour" <<<"$out" && grep -q "profile api Skills: ghost-skill is not a skill in this repo" <<<"$out"'
+check "sync warns: a profile rule AGENTS.md already has, and a rule two profiles share (AGENTS.md is never changed)" 'grep -q "profile web: \"Use pnpm, not npm\" is already in AGENTS.md — remove it from the profile" <<<"$out" && grep -q "profiles web, api all have the rule \"reuse components from packages/ui\": a rule for the whole repo belongs in AGENTS.md (your call; orch never edits it)" <<<"$out" && [ -z "$(git status --porcelain AGENTS.md)" ]'
+check "sync: a profile nobody uses is not checked (no noise)" '! grep -q "profile empty" <<<"$out"'
+check "state: the profile's role and check fill in what the milestone left empty; the milestone's own Role wins" 'python3 -c "
+import json; t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"]
+assert t[\"M1\"][\"profile\"]==\"web\" and t[\"M1\"][\"role\"].startswith(\"senior frontend\") and t[\"M1\"][\"pcheck\"]==\"cd apps/web && true\", t[\"M1\"]
+assert t[\"M2\"][\"profile\"]==\"api\" and t[\"M2\"][\"role\"]==\"api person who writes tests\" and \"pcheck\" not in t[\"M2\"]
+assert \"profile\" not in t[\"M3\"] and t[\"M3\"][\"role\"]==\"\"
+"'
+T=$(prof_task M1)
+check "coder brief: the role, the profile's folders and house rules, its personal skill (Claude reads it itself), its check" 'grep -q "^For this task you are: \*\*senior frontend engineer with a designer.s eye\*\*\.$" <<<"$T" && grep -q "^House rules for this part of the repo (profile .web.; the review checks them). Your folders: apps/web/ (ask before you change anything outside them)." <<<"$T" && grep -q "^- New screens go in apps/web/src/features/<feature>/, like the others$" <<<"$T" && grep -q "^- react-patterns (your tool lists it): Use when writing React components$" <<<"$T" && grep -q "^.cd apps/web && true.$" <<<"$T" && ! grep -q "^Profile:" <<<"$T" && ! grep -q "profile .api." <<<"$T" && ! grep -q "For the reviewer" <<<"$T"'
+stpy "st['workers']['claude-1']['kind'] = 'codex'"; T=$(prof_task M1); stpy "st['workers']['claude-1']['kind'] = 'claude'"
+check "a coder whose tool doesn't read that folder (Codex) is given the file to open" 'grep -q "^- react-patterns: open $PH/.claude/skills/react-patterns/SKILL.md and follow it: Use when writing React components$" <<<"$T"'
+T=$(prof_task M2)
+check "the milestone's own Role and Skills win over the profile's; its house rules still come" 'grep -q "^For this task you are: \*\*api person who writes tests\*\*\.$" <<<"$T" && grep -q "^- react-patterns-none (not found in this repo)$" <<<"$T" && ! grep -q "ghost-skill" <<<"$T" && grep -q "^- Reuse components from packages/ui$" <<<"$T"'
+check "Profile: none skips the profile: the brief is the one from before" '[ "$(prof_task M3)" = "$base3" ]'
+rm -rf .orchestrate/review; stpy "st['tasks']['M1']['status'] = 'awaiting-review'; st['tasks']['M1']['review_round'] = 0; st['reviewer_busy'] = None"; PO review M1 >/dev/null 2>&1; R=$(cat .orchestrate/review/M1/review-task-1.md)
+check "every review gets the reviewer profile and the milestone profile's Review points, through the one reviewer" 'grep -q "^This project.s reviewer profile: review as strict reviewer. Check these in every review:$" <<<"$R" && grep -q "^- Every new API route has a test that calls it$" <<<"$R" && grep -q "^Also check for this part (profile .web.):$" <<<"$R" && grep -q "^- keyboard access$" <<<"$R" && grep -q "the house rules of profile .web. in task.md, the reviewer profile above?" <<<"$R"'
+rm -rf .orchestrate/review; stpy "st['tasks']['M3']['status'] = 'awaiting-review'; st['tasks']['M3']['review_round'] = 0; st['reviewer_busy'] = None"; PO review M3 >/dev/null 2>&1; R=$(cat .orchestrate/review/M3/review-task-1.md)
+check "…also for a milestone with Profile: none (the reviewer profile is for every review)" 'grep -q "^- Every new API route has a test that calls it$" <<<"$R" && ! grep -q "Also check for this part" <<<"$R"'
+stpy "st['orch_mode'] = 'subagent'; st['tasks']['M1']['review'] = True"; T=$(prof_task M1); stpy "st['orch_mode'] = 'panes'"
+check "Pi subagent mode: the reviewer reads only the task file, so the reviewer profile goes there" 'grep -q "^## For the reviewer (coder: you may skip this)$" <<<"$T" && grep -q "^- Every new API route has a test that calls it$" <<<"$T"'
+out=$(ORCH_ONBOARD=0 PO lead plan 2>&1)
+check "orch lead plan lists the profiles and how to use them (only in the first part)" 'grep -q "^AGENT PROFILES (.orchestrate/profiles.md): web (apps/web/), api (apps/api/, apps/gone/), empty; .reviewer. goes into every review by itself.$" <<<"$out" && grep -q "No line or .Profile: none. = no profile." <<<"$out" && ! ORCH_ONBOARD=0 PO lead plan full 2>&1 | qgrep -q "AGENT PROFILES"'
+mv .orchestrate/profiles.md "$WORK/profiles.keep"
+check "no profiles file: orch lead plan and the review are exactly as before" '[ "$(ORCH_ONBOARD=0 PO lead plan 2>&1)" = "$baselp" ] && printf "${PRP/PROFILE1/Profile: none}" | sed "s/^Profile: api$/Profile: none/" > .orchestrate/plan.md && PO sync >/dev/null 2>&1 && rm -rf .orchestrate/review && stpy "st[\"tasks\"][\"M1\"][\"status\"] = \"awaiting-review\"; st[\"tasks\"][\"M1\"][\"review_round\"] = 0; st[\"reviewer_busy\"] = None" && { PO review M1 >/dev/null 2>&1; true; } && [ "$(cat .orchestrate/review/M1/review-task-1.md)" = "$baser" ]'
+out=$(PO onboard 2>&1)
+check "onboard suggests only the parts this repo has, with folder and check, plus reviewer; nothing written" 'grep -q "^Profiles you could add (.orchestrate/profiles.md, only on this machine; none yet):" <<<"$out" && grep -q "^  - api: apps/api/; Hono; check .cd apps/api && pnpm test.$" <<<"$out" && grep -q "^  - web: apps/web/; React; check .cd apps/web && pnpm test.$" <<<"$out" && grep -q "^  - database: supabase/migrations/; migrations in supabase/migrations$" <<<"$out" && grep -q "^  - infra: .github/workflows/; CI and deployment files$" <<<"$out" && grep -q "^  - reviewer: goes into every review$" <<<"$out" && ! grep -q "^  - tests:" <<<"$out" && [ ! -e .orchestrate/profiles.md ]'
+check "onboard points at an AGENTS.md line about one part only, and leaves AGENTS.md alone" 'grep -q "^  - web (AGENTS.md): - In apps/web, every page uses the Layout component$" <<<"$out" && ! grep -q "Use pnpm, not npm" <<<"$out" && [ -z "$(git status --porcelain AGENTS.md)" ]'
+newrepo prof1
+printf '{"scripts":{"test":"vitest"},"dependencies":{"react":"18"}}\n' > package.json; mkdir -p src .github/workflows; git add -A; git commit -qm one
+out=$(PO onboard --json)
+check "a repo with one app: only the reviewer profile is offered" 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); assert [p[\"name\"] for p in r[\"profiles\"]]==[\"reviewer\"], r[\"profiles\"]" "$out"'
+check "the onboard playbook: one item per suggested profile, never a line AGENTS.md has, only on this machine" 'grep -q "one item per profile under .Profiles you could add. (never another)" "$ROOT/playbooks/onboard.md" && grep -q "Never a line AGENTS.md, CLAUDE.md or coding-standards.md has" "$ROOT/playbooks/onboard.md" && grep -q "It stays on this machine whatever the answer to question 2" "$ROOT/playbooks/onboard.md"'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

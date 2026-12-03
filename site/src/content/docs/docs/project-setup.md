@@ -77,6 +77,34 @@ So the skills in `.agent/skills` are invisible to Codex. orch fixes that with on
 - Some skills do orch's job: `using-git-worktrees` makes its own folder, `finishing-a-development-branch` merges or pushes, and `dispatching-parallel-agents` or `subagent-driven-development` start helper agents. In a run the coder's task says not to use them, because orch already does that. Outside orch they work as before. `orch onboard done --no-clash-note` turns this note off.
 - `orch sync` warns about a `Skills:` name the repo doesn't have, or one that clashes.
 
+## Agent profiles (beta)
+
+A profile is one specialist of this project: the folders it owns, the rules for that part of the repo, its skills and its check. They live in `.orchestrate/profiles.md`, which stays on your machine and is never committed. A project without the file works exactly as before.
+
+```markdown
+## web
+Role: senior frontend engineer with a designer's eye
+Owns: apps/web/
+Check: cd apps/web && pnpm test
+Skills: frontend-design, ~/.claude/skills/react-patterns
+Rules:
+- New screens go in apps/web/src/features/<feature>/, like the others
+- Reuse components from packages/ui; a new shared one goes there
+Review: keyboard access; no hard-coded colours
+
+## reviewer
+Role: strict reviewer
+Rules:
+- Every new API route has a test that calls it
+```
+
+- **Which profiles:** none is built in. `/orch-onboard` looks at the repo's real folders and offers only what it finds: one profile per part when the repo has two or more (`apps/web` and `apps/api`, or `frontend/` and `backend/`), a database profile when there is a migrations folder, tests and infra profiles when there are end-to-end tests or CI files, and always `reviewer`. You tick the ones you want.
+- **In a plan:** the lead writes `Profile: web` on a milestone. The coder's task then gets that profile's role, folders, house rules, skills and check, and nothing from the other profiles. What the milestone itself says comes first (its own `Role:`, `Skills:`, `Side:`), then the profile, then the plan's defaults. `Profile: none`, or no line, means no profile.
+- **Skills outside the repo:** `~/.claude/skills/react-patterns` (a personal skill) or `plugin:<plugin>:<skill>`. When the coder's tool reads that folder by itself, the task names the skill; when it doesn't (Codex and a Claude skill), the task gives the file to open.
+- **The `reviewer` profile** goes into every review by itself, through the one reviewer the run already has (normal mode and Pi subagent mode). A coder profile's `Review:` points are added to the review of that milestone.
+- **Where a rule goes:** a rule for the whole repo stays in `AGENTS.md`; a rule for one part goes in that profile. `orch sync` warns when a profile repeats a line of `AGENTS.md`, `CLAUDE.md` or `coding-standards.md`, and when two profiles share a rule. orch never edits `AGENTS.md`; onboard only points at a line that is about one part.
+- **`orch sync` checks:** an unknown profile stops the plan; a folder that is gone, a skill that isn't there, `Likely files` outside the profile's folders, an unknown line, a profile over 1,200 characters or one with no rules are warnings.
+
 ## Commands
 
 | Command | What it does |
