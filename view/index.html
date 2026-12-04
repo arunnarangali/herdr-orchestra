@@ -147,7 +147,7 @@ function render() {
     `<span class="chip">${mins(v.time.driven_s)} so far${v.time.estimate_s ? " · est. ~" + mins(v.time.estimate_s) : ""}</span>` +
     (v.all_done ? `<span class="chip g">ALL DONE · run orch finish</span>` : "");
   if (!$("graph")) build();
-  ring(v); graph(v); list(v); agents(v); detail(v); cost(v); timeline(v);
+  ring(v); graph(v); list(v); agents(v); detail(v); cost(v); skillsCard(v); timeline(v);
 }
 
 function build() {
@@ -161,7 +161,7 @@ function build() {
       <div id="tl"></div></div>
   </div><div class="right">
     <div class="sec" id="agentsec"><div class="h">Agents</div><div id="agents"></div></div>
-    <div id="detail"></div><div id="cost"></div>
+    <div id="detail"></div><div id="cost"></div><div id="skillsv"></div>
   </div></div>`;
   $("rp").onclick = () => startReplay();
   $("golive").onclick = () => { replayAt = null; render(); };
@@ -360,6 +360,16 @@ function cost(v) {
     <div style="margin-bottom:8px">${mins(so)} so far${est ? ` of ~${mins(est)} planned` : ""}</div>
     <table>${rows}${lead}<tr><td><b>Total tokens</b></td><td><b>${liveTot ? tk(liveTot) + (AT.some((r) => r.na.length) ? "+" : "") : T.total ? tk(T.total) + (T.partial ? "+" : "") : "none yet"}</b></td></tr></table>${agTok}
     <div class="faint" style="font-size:11px;margin-top:6px">Read from each agent's own log. In = what it read (cached = its own chat read again, much cheaper; fresh = in minus cached, what it read new), out = what it wrote. + = some jobs not available.</div></div>`;
+}
+
+// this repo's skills: relevant (a milestone uses it) or available, and what is missing (6.52.0)
+function skillsCard(v) {
+  const S = v.skills || {}, L = S.list || [];
+  if (!L.length && !(S.missing || []).length && !(S.gaps || []).length) { $("skillsv").innerHTML = ""; return; }
+  const row = (r) => `<tr><td style="white-space:nowrap"><b>${esc(r.name)}</b> <span class="${r.status === "relevant" ? "" : "faint"}">${esc(r.status)}</span>${r.empty ? ' <span class="warn">empty</span>' : r.general ? ' <span class="faint">general</span>' : ""}${r.clash ? ' <span class="warn">clashes with orch</span>' : ""}</td><td>${esc(r.purpose || "")}${r.covers.length ? `<div class="faint" style="font-size:11px">covers: ${esc(r.covers.join(", "))}</div>` : ""}${r.used.length ? `<div style="font-size:11px">used by: ${esc(r.used.map((u) => u.task + " (" + u.from + (u.why ? ": " + u.why : "") + ")").join(", "))}</div>` : ""}<div class="faint" style="font-size:11px">${esc(r.path)}${(S.agents || []).length ? " · loads by itself: " + esc(r.sees.join(", ") || "none") : ""}</div></td></tr>`;
+  const miss = (S.missing || []).map((m) => `<div class="warn">✗ ${esc(m.task)} ${esc(m.name)}: ${esc(m.why)} (the milestone waits)</div>`).join("") +
+    (S.gaps || []).map((g) => `<div class="faint">? ${esc(g.task)}: ${esc(g.what)} (\`orch lead onboard\` can propose a skill, only with your OK)</div>`).join("");
+  $("skillsv").innerHTML = `<div class="card"><div class="h" style="margin-bottom:6px">Skills in this repo</div><table>${L.sort((a, b) => (a.status !== "relevant") - (b.status !== "relevant") || a.name.localeCompare(b.name)).map(row).join("")}</table>${miss ? `<div style="margin-top:8px">${miss}</div>` : ""}${S.outside ? `<div class="faint" style="font-size:11px">${S.outside} skill(s) linked from outside this repo are not listed.</div>` : ""}</div>`;
 }
 
 function timeline(v) {
