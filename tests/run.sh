@@ -3728,7 +3728,7 @@ check "a profile without the skill whose SKILL.md names its folder is a gap; an 
 check "parts no skill covers, and parts with no test command, are gaps" 'J8 "s={x[\"id\"]: x[\"say\"] for x in r[\"gaps\"]}; assert \"core (core/)\" in s[\"uncovered\"] and \"worker (worker/)\" in s[\"no-check\"] and \"frontend\" not in s[\"no-check\"], s"'
 out=$(cd "$APP" && HOME="$OH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" ORCH_AGENT=codex "$ORCH" lead plan 2>&1)
 check "orch lead plan brings setup back with only what is new, in short" 'grep -q "^PROJECT SETUP: new since the last project setup: .*profile(s) the code needs are missing" <<<"$out" && grep -q "no skill covers .* part(s)" <<<"$out"'
-O8 onboard done --mode local >/dev/null 2>&1
+O8 onboard "done" --mode local >/dev/null 2>&1
 check "after onboard done, what was offered and not ticked is not asked again" 'J8 "assert r[\"decide\"]==\"quiet\", r[\"gaps\"]"'
 mk8 api/package.json '{"dependencies":{"hono":"4"},"scripts":{"test":"vitest"}}\n'
 check "…but a new part in the code brings it back" 'J8 "assert r[\"decide\"]==\"gaps\" and \"api (api/)\" in [x for x in r[\"gaps\"] if x[\"id\"]==\"profiles\"][0][\"say\"], r[\"gaps\"]"'
