@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.50.0] - 2026-12-04
+
+No-cost testing: a project can tell every coder that tests never spend money on outside services, and orch makes its own checks run without the paid keys.
+
+- **`## all` profile:** a profile named `all` goes into every coder's task, whatever the milestone's profile (`Profile: none` too, `orch fix` follow-ups and Pi subagent mode included), and every review checks it. `Profile: all` on a milestone is an error, since it already reaches everyone.
+- **Onboard offers it** with four short rules: tests never call a paid outside service (AI, payments, SMS, email) in any kind of test; mock the backend too, since a Playwright mock alone still lets the backend call the real API; a missing mock fails the test; a live test runs only after the developer says so. A UI part's profile (or `all` in a one-app repo) gets one Playwright line: a chat message gets a mocked AI reply.
+- **`Hide keys:`** Example: `Hide keys: OPENAI_API_KEY, GEMINI_API_KEY`. Every check orch runs (the coder's check, the merge check, `orch check`, `orch finish`) goes without those keys, so a forgotten mock fails instead of spending money. The check line coders are told to run hides them too: `env -u GEMINI_API_KEY -u OPENAI_API_KEY sh -c '<check>'`. Onboard fills the list from the repo's packages and the names in `.env.example` (never `.env`, never a value).
+
+Tokens: without a profiles file nothing any agent reads changes; wake-ups, `orch lead plan` and `orch lead run` are byte-identical. A coder task gets about 460 characters when `## all` exists, and its check line about 25 more per hidden key. `orch lead onboard`, read once per project, grows by 636 characters (the `all` suggestion).
+
 ## [6.49.0] - 2026-12-03
 
 Agent profiles (beta): each project can now keep its own specialists in `.orchestrate/profiles.md`. This file stays on your machine and is never committed. A profile says which folders it owns, the house rules for that part of the repo, its skills and its check. When the lead writes `Profile: web` on a milestone, that coder gets the web profile's role, folders, rules, skills and check, and none of the backend rules. A project without the file works exactly as before.

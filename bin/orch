@@ -1872,9 +1872,10 @@ def cmd_sync(args):
                 errors.append(f"{tid} has `Profile: {pn}`, but "
                               f"{'.orchestrate/profiles.md' if prof_path.parent == ORCH else short(prof_path)} has no `## {pn}` "
                               f"(profiles: {', '.join(profs) or 'none'})")
-            elif pn == "reviewer":
-                errors.append(f"{tid} has `Profile: reviewer`: that profile is for the reviewer and goes into every "
-                              f"review by itself — give the milestone a coder profile or `Profile: none`")
+            elif pn in ("reviewer", "all"):
+                errors.append(f"{tid} has `Profile: {pn}`: that profile goes into every "
+                              f"{'review' if pn == 'reviewer' else 'coder task'} by itself — give the milestone a coder "
+                              f"profile or `Profile: none`")
             elif pn:
                 pr = profs[pn]
                 ok_owns = [o for o in pr["owns"] if not owns_problem(o)]
@@ -1888,15 +1889,17 @@ def cmd_sync(args):
                     warns.append(f"{tid} is `Repo: {rp[0]}` but profile {pn} is for repo {pr['repo']}")
         house = None
         two = {}
-        for pn in [*used, *(["reviewer"] if "reviewer" in profs and reviewer else [])]:
+        for pn in [*used, *(["reviewer"] if "reviewer" in profs and reviewer else []), *(["all"] if "all" in profs else [])]:
             pr = profs.get(pn)
             if not pr or pn in two:
                 continue
             two[pn] = True
             if pr["unknown"]:
                 warns.append(f"profile {pn}: unknown line(s) {', '.join(pr['unknown'])} — a profile has Role, Owns, "
-                             f"Check, Skills, Rules, Review, Repo")
-            if not (pr["rules"] or pr["owns"] or (pn == "reviewer" and pr["role"])):
+                             f"Check, Skills, Rules, Review, Repo" + (", Hide keys" if pn == "all" else ""))
+            if pr["hide keys"] and pn != "all":
+                warns.append(f"profile {pn}: `Hide keys:` only works in `## all` (it applies to every check)")
+            if not (pr["rules"] or pr["owns"] or (pn == "reviewer" and pr["role"]) or (pn == "all" and pr["hide keys"])):
                 warns.append(f"profile {pn} has no Rules and no Owns, so it adds nothing — give it this part's rules")
             if pr["size"] > PROFILE_MAX_CHARS:
                 warns.append(f"profile {pn} is {pr['size']} characters (over {PROFILE_MAX_CHARS}): it goes into every "
@@ -1936,9 +1939,14 @@ def cmd_sync(args):
                                  f"the profile (coders read {house[_norm_rule(r)]} anyway)")
         warns += [f"profiles.md has two `## {pn}` sections: only the last one counts — merge them into one"
                   for pn, pr in profs.items() if pr.get("dup")]
+        all_r = {_norm_rule(r) for r in (profs.get("all") or {}).get("rules", [])}
+        for pn in used:
+            for r in (profs.get(pn) or {}).get("rules", []):
+                if pn != "all" and _norm_rule(r) in all_r:
+                    warns.append(f"profile {pn}: \"{r[:80]}\" is already in `## all`, which every coder gets — remove it")
         seen_rule = {}
         for pn, pr in profs.items():
-            if pn == "reviewer":
+            if pn in ("reviewer", "all"):
                 continue
             for r in pr["rules"]:
                 seen_rule.setdefault(_norm_rule(r), []).append(pn)
@@ -3396,7 +3404,8 @@ def run_check(st, cwd, tid=None):
         return True, "", 0
     t0 = time.time()
     try:
-        r = subprocess.run(cmd, shell=True, cwd=cwd, text=True, capture_output=True, timeout=CHECK_TIMEOUT_S)
+        r = subprocess.run(cmd, shell=True, cwd=cwd, text=True, capture_output=True, timeout=CHECK_TIMEOUT_S,
+                           env=check_env(st))
         ok, tail = r.returncode == 0, "\n".join((r.stdout + r.stderr).splitlines()[-60:])
     except subprocess.TimeoutExpired:
         ok, tail = False, f"check command timed out after {CHECK_TIMEOUT_S // 60} min"
@@ -4139,7 +4148,7 @@ def cmd_needs_fix(args):
     t["job"] = {"file": f"review-fix-{k}.md", "body":
                 f"# Review findings for {tid}: {t['title']} (round {k})\n\n"
                 "The reviewer found the problems below. You own the fix: investigate each one and decide how to "
-                f"solve it. Keep every acceptance criterion in {TASK_DIR}/{tid}/task.md, then run `{check_for(st, tid)}`.\n"
+                f"solve it. Keep every acceptance criterion in {TASK_DIR}/{tid}/task.md, then run `{run_line(st, tid)}`.\n"
                 "If you think a finding is wrong, explain why in your report instead of changing code for it.\n\n"
                 + "\n".join(blockers) + "\n"}
     move(st, tid, "needs-fix")
@@ -4251,6 +4260,7 @@ def cmd_review(args):
         + (", the decisions listed above" if rules["adrs"] else "")
         + (", the words listed above" if rules["glossary"] else "")
         + (f", the house rules of profile `{prof['name']}` in task.md" if prof and prof["rules"] else "")
+        + (", the rules for every coder in task.md" if all_profile_lines(st) else "")
         + (", the reviewer profile above" if prof_rv else "") +
         "? A `rules` finding names the rule it breaks in `rule`. Only written rules count: a matter of taste is at "
         "most a suggestion.\n"
@@ -4623,7 +4633,7 @@ def _merge_start(tid):
                     f"Other milestones landed on `{st['branch']}` while you worked, and they conflict with "
                     f"yours in: {', '.join(files) or 'see git status'}.\n"
                     f"In this folder run `git merge --no-commit {st['branch']}`, resolve every conflict so BOTH "
-                    f"sides keep working (you own the resolution), then run `{check_for(st, tid)}`. Do not commit.\n"}
+                    f"sides keep working (you own the resolution), then run `{run_line(st, tid)}`. Do not commit.\n"}
         save(st)
         who = t["worker"] if holds(st, tid) else "any free coder"
         print(f"CONFLICT {tid} files={','.join(files)} -> conflict job queued for {who} (`orch send-job {tid}`)")
@@ -4692,7 +4702,7 @@ def _integration_failed(st, tid, tail):
                 f"# {tid} fails the check once merged onto `{st['branch']}` (round {n})\n\n"
                 f"Your milestone passes `{check_for(st, tid)}` on its own, but fails once it is merged with what landed on "
                 f"`{st['branch']}` since you started. In this folder run `git merge --no-commit {st['branch']}`, find "
-                f"the cause and fix it (you decide how, and keep both sides working), then run `{check_for(st, tid)}`. "
+                f"the cause and fix it (you decide how, and keep both sides working), then run `{run_line(st, tid)}`. "
                 f"Don't commit, and don't weaken or skip tests.\n\n```\n{tail}\n```\n"}
     move(st, tid, "needs-fix", f"fails the check on {st['branch']} once merged (round {n})")
     t["wait"] = None
@@ -5268,7 +5278,7 @@ def cmd_finish(args):
     if "--recheck" not in args and green_still(st, ROOT):
         print(f"CHECK reused: it already passed on exactly these files ({st['green_tree'][:10]}), not run again")
     elif st.get("check"):
-        r = subprocess.run(st["check"], shell=True, cwd=ROOT, text=True, capture_output=True)
+        r = subprocess.run(st["check"], shell=True, cwd=ROOT, text=True, capture_output=True, env=check_env(st))
         if r.returncode != 0:
             die(f"the check fails on {st['branch']} — fix it before finishing:\n"
                 + "\n".join((r.stdout + r.stderr).splitlines()[-30:]))
@@ -5459,7 +5469,7 @@ def project_rules_lines(st, rules):
 # and check; what the milestone writes itself wins. `## reviewer` is added to every review. No file = nothing changes.
 PROFILES_FILE = "profiles.md"
 PROFILE_MAX_CHARS = 1200                     # one profile's text; longer ones bloat every brief they go into
-PROFILE_LIST_FIELDS = ("owns", "skills", "rules", "review")
+PROFILE_LIST_FIELDS = ("owns", "skills", "rules", "review", "hide keys")
 PROFILE_FIELDS = ("role", "check", "repo", *PROFILE_LIST_FIELDS)
 PROFILE_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
@@ -5512,7 +5522,7 @@ def parse_profiles(text):
 def _profile_add(p, key, val, inline, bullet=True):
     if key in ("role", "check", "repo"):
         p[key] = (p[key] + " " + val).strip()
-    elif key in ("owns", "skills"):
+    elif key in ("owns", "skills", "hide keys"):
         # comma or space separated; `apps/my web/` in backticks keeps its space
         toks = re.findall(r"`([^`]+)`|([^,\s`]+)", PROFILE_BULLET_RE.sub("", val))
         p[key] += [w for w in ((a or b).strip().strip("*") for a, b in toks) if w]
@@ -5552,6 +5562,30 @@ def hide_orch_dir(root):
         if not {".orchestrate/", "/.orchestrate/", ".orchestrate", "/.orchestrate"} & set(lines):
             ex.parent.mkdir(parents=True, exist_ok=True)
             ex.write_text("\n".join(lines + [".orchestrate/"]) + "\n")
+
+
+def check_env(st=None):
+    """The environment for a check orch runs: this one without the keys the `## all` profile lists under `Hide
+    keys:` (OPENAI_API_KEY, ...), so a test that forgot its mock fails instead of calling a paid service. None
+    (this environment, unchanged) when no profile lists any."""
+    keys = set(((load_profiles(st)[1].get("all") or {}).get("hide keys")) or [])
+    return {k: v for k, v in os.environ.items() if k not in keys} if keys else None
+
+
+def run_line(st, tid=None):
+    """The check command as coders are told to run it: when the `## all` profile hides keys, wrapped so their own run
+    goes without them too (`env -u OPENAI_API_KEY sh -c '<check>'`); otherwise the check command unchanged."""
+    cmd = check_for(st, tid)
+    keys = sorted(((load_profiles(st)[1].get("all") or {}).get("hide keys")) or [])
+    return f"env {' '.join('-u ' + k for k in keys)} sh -c {shlex.quote(cmd)}" if cmd and keys else cmd
+
+
+def all_profile_lines(st):
+    """The `## all` profile's rules, for every coder's task file whatever its milestone's profile ([] without)."""
+    a = load_profiles(st)[1].get("all")
+    if not a or not a["rules"]:
+        return []
+    return ["## Rules for every coder in this project (the review checks them)", *[f"- {r}" for r in a["rules"]], ""]
 
 
 def owns_problem(o):
@@ -6034,6 +6068,47 @@ def _find_dirs(root, rels, depth=3):
     return out
 
 
+# the `## all` profile /orch-onboard offers in every repo: tests never spend money on outside services
+NO_COST_RULES = (
+    "Tests (unit, integration, E2E, Playwright; frontend and backend) never call a paid outside service (AI, "
+    "payments, SMS, email): mock it",
+    "Mock the backend too: a Playwright mock alone still lets the backend call the real API",
+    "A missing mock fails the test; never fall back to the real service",
+    "A live test against the real service is skipped by default: ask the developer before running it")
+UI_STACKS = {"Next.js", "React", "React Native", "Expo", "Nuxt", "Vue", "SvelteKit", "Svelte", "Angular"}
+PLAYWRIGHT_RULE = ("A meaningful UI flow gets a Playwright test with outside APIs mocked, e.g. a chat message gets a "
+                   "mocked AI reply")
+# packages that call a paid service -> the key they read (only the names; no .env file is ever read)
+PAID_KEYS = (("openai", "OPENAI_API_KEY"), ("@anthropic-ai/sdk", "ANTHROPIC_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY"),
+             ("@google/generative-ai", "GEMINI_API_KEY"), ("@google/genai", "GEMINI_API_KEY"),
+             ("google-generativeai", "GEMINI_API_KEY"), ("google-genai", "GEMINI_API_KEY"),
+             ("stripe", "STRIPE_SECRET_KEY"), ("razorpay", "RAZORPAY_KEY_SECRET"), ("twilio", "TWILIO_AUTH_TOKEN"),
+             ("@sendgrid/mail", "SENDGRID_API_KEY"), ("sendgrid", "SENDGRID_API_KEY"), ("resend", "RESEND_API_KEY"))
+KEY_NAME_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*(?:API_KEY|SECRET_KEY|SECRET|AUTH_TOKEN|ACCESS_TOKEN))\s*=", re.M)
+
+
+def paid_keys(root, rels=("",)):
+    """Key names for paid outside services this repo uses: from its package.json / Python dependencies and the
+    NAMES in .env.example-style files (never a real .env file, never a value)."""
+    root, out = Path(root), []
+    for rel in rels:
+        d = root / rel
+        deps = ""
+        with contextlib.suppress(Exception):
+            pj = json.loads((d / "package.json").read_text())
+            deps += " ".join({**(pj.get("dependencies") or {}), **(pj.get("devDependencies") or {})}) + " "
+        for f in ("requirements.txt", "pyproject.toml"):
+            with contextlib.suppress(Exception):
+                deps += (d / f).read_text(errors="replace").lower() + " "
+        for pkg, key in PAID_KEYS:
+            if re.search(r"(?<![\w@/-])" + re.escape(pkg) + r"(?![\w/-])", deps) and key not in out:
+                out.append(key)
+        for f in (".env.example", ".env.sample", ".env.template", ".env.dist"):
+            with contextlib.suppress(Exception):
+                out += [k for k in KEY_NAME_RE.findall((d / f).read_text(errors="replace")) if k not in out]
+    return out
+
+
 def profile_suggestions(root, pm=None):
     """Profiles worth offering for this repo, from its real folders and manifests (no AI, no fixed list):
     [{name, owns, check, why}]. Parts of the repo (apps/*, services/*, or frontend/ + backend/ ...) only when there
@@ -6059,7 +6134,8 @@ def profile_suggestions(root, pm=None):
             if test and apm == "npm" and pm and pm != "npm" and not (root / rel / "package-lock.json").exists():
                 test = test.replace("npm", pm, 1)
             out.append({"name": name, "owns": [rel + "/"], "check": f"cd {shlex.quote(rel)} && {test}" if test else "",
-                        "why": ", ".join(stk[:3]) or "a part of the repo"})
+                        "why": ", ".join(stk[:3]) or "a part of the repo",
+                        **({"rules": [PLAYWRIGHT_RULE]} if UI_STACKS & set(stk) else {})})
         db = _find_dirs(root, DB_DIRS)
         if db:
             out.append({"name": "database", "owns": [db[0] + "/"], "check": "", "why": "migrations in " + db[0]})
@@ -6072,13 +6148,18 @@ def profile_suggestions(root, pm=None):
         if infra:
             out.append({"name": "infra", "owns": infra, "check": "", "why": "CI and deployment files"})
     out.append({"name": "reviewer", "owns": [], "check": "", "why": "goes into every review"})
+    one_ui = len(apps) < 2 and bool(UI_STACKS & set(stack_of(root)[0]))   # one UI app: its Playwright line goes in `all`
+    keys = paid_keys(root, ["", *(rel for _, rel in apps)])
+    out.append({"name": "all", "owns": [], "check": "", "why": "goes into every coder task: tests never spend money",
+                "rules": list(NO_COST_RULES) + ([PLAYWRIGHT_RULE] if one_ui else []), "hide_keys": keys})
     return out
 
 
 def part_only_lines(root, sugg):
     """AGENTS.md / CLAUDE.md lines that name exactly one suggested part's folder: [(profile, file, line)]. Only a
     suggestion to move them into that profile; orch never edits those files."""
-    parts = {s["name"]: [o.rstrip("/*") for o in s["owns"] if o.endswith("/")] for s in sugg if s["name"] != "reviewer"}
+    parts = {s["name"]: [o.rstrip("/*") for o in s["owns"] if o.endswith("/")] for s in sugg
+             if s["name"] not in ("reviewer", "all")}
     out = []
     for f in ("AGENTS.md", "CLAUDE.md"):
         try:
@@ -6114,7 +6195,9 @@ def onboard_report_lines(r):
                    ("profiles.md exists" if r.get("profiles_file") else "none yet") + "):")
         out += [f"  - {p['name']}: " + (", ".join(f"`{o}`" if " " in o else o for o in p["owns"]) + "; "
                                          if p["owns"] else "") + p["why"]
-                + (f"; check `{p['check']}`" if p["check"] else "") for p in r["profiles"]]
+                + (f"; check `{p['check']}`" if p["check"] else "")
+                + ("\n      Rules:" + "".join(f"\n      - {x}" for x in p["rules"]) if p.get("rules") else "")
+                + (f"\n      Hide keys: {', '.join(p['hide_keys'])}" if p.get("hide_keys") else "") for p in r["profiles"]]
     if r.get("part_lines"):
         out.append("AGENTS.md / CLAUDE.md lines about one part only (suggest moving each to that profile; orch never "
                    "edits these files):")
@@ -6164,12 +6247,13 @@ def profiles_plan_note():
         profs = parse_profiles(p.read_text(errors="replace")) if p else {}
     except Exception:                         # a problem here never stops the plan
         return ""
-    coders = [x for n, x in profs.items() if n != "reviewer"]
-    if not coders and "reviewer" not in profs:
+    coders = [x for n, x in profs.items() if n not in ("reviewer", "all")]
+    if not coders and "reviewer" not in profs and "all" not in profs:
         return ""
     out = ["AGENT PROFILES (.orchestrate/profiles.md): " + (", ".join(
         x["name"] + (f" ({', '.join(x['owns'][:3])})" if x["owns"] else "") for x in coders) or "none for coders")
-        + ("; `reviewer` goes into every review by itself" if "reviewer" in profs else "") + "."]
+        + ("; `reviewer` goes into every review by itself" if "reviewer" in profs else "")
+        + ("; `all` goes into every coder task by itself" if "all" in profs else "") + "."]
     if coders:
         out.append("  Give a milestone that fits one `Profile: <name>`: it brings that part's Role, Skills, Check and "
                    "house rules to the coder, so leave those lines out unless this milestone needs other ones (its "
@@ -6572,6 +6656,7 @@ def cmd_write_task(args):
                   *house, ""]
     elif house:
         parts += ["## House rules", *house, ""]
+    parts += all_profile_lines(st)
     contract = task_contract(st, tid)
     parts += [coder_section(secs[tid].replace(f"## [x] {tid}:", "Title:", 1),
                             drop_criteria=bool(contract["acceptance_criteria"])), ""]
@@ -6619,7 +6704,7 @@ def cmd_write_task(args):
     if contract["previous_work"]:
         parts += ["## Earlier work", f"An earlier attempt ({contract['previous_work']['by'] or 'another coder'}) left "
                   "work in this folder. Look at it first and continue from it unless it is wrong.", ""]
-    parts += [f"## Check command\n`{check_for(st, tid)}`", "", WORKER_RULES]
+    parts += [f"## Check command\n`{run_line(st, tid)}`", "", WORKER_RULES]
     out = d / TASK_DIR / tid / "task.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(parts))
@@ -6655,7 +6740,7 @@ def task_contract(st, tid):
         "files_allowed": t.get("files") or [], "scope": st.get("scope", "warn"),
         "tier": t.get("tier"), "needs": t.get("needs") or [], "role": t.get("role") or None,
         "interfaces": items("interfaces"), "constraints": items("constraints"), "out_of_scope": items("out of scope"),
-        "depends_on": deps, "check": check_for(st, tid), "attempt": t.get("attempt", 0) + 1, "lost_attempts": t.get("lost", 0),
+        "depends_on": deps, "check": run_line(st, tid), "attempt": t.get("attempt", 0) + 1, "lost_attempts": t.get("lost", 0),
         "previous_work": {"by": t.get("last_worker")} if work_ref(st, tid) else None,
         "result_format": RESULT_FORMAT,
     }
@@ -8083,13 +8168,13 @@ def _autopilot(args):
     def checking(tid):
         return any(j["tid"] == tid and j["kind"] == "check" for j in bg.values())
 
-    def bg_start(name, tid, kind, shell_cmd, cwd, uses_check, on_done, timeout=None):
+    def bg_start(name, tid, kind, shell_cmd, cwd, uses_check, on_done, timeout=None, env=None):
         log, ex = BG_DIR / f"{name}.log", BG_DIR / f"{name}.exit"
         ex.unlink(missing_ok=True)
         q = shlex.quote
         wrapped = (f"( {shell_cmd}\n) > {q(str(log))} 2>&1; echo $? > {q(str(ex))}.tmp; "
                    f"mv {q(str(ex))}.tmp {q(str(ex))}")
-        p = subprocess.Popen(["/bin/sh", "-c", wrapped], cwd=cwd, stdin=subprocess.DEVNULL,
+        p = subprocess.Popen(["/bin/sh", "-c", wrapped], cwd=cwd, stdin=subprocess.DEVNULL, env=env,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         bg[name] = {"p": p, "tid": tid, "kind": kind, "t0": time.time(), "log": log, "exit": ex,
                     "uses_check": uses_check, "on_done": on_done, "timeout": timeout}
@@ -8172,7 +8257,8 @@ def _autopilot(args):
         tree0 = tree_of(d)
         patch_state(lambda s2: s2["tasks"][tid].update(checking={"since": now(), "where": "worktree"}))
         bg_start(f"check-{tid}-{k}", tid, "check", check_for(s_, tid), d, True,
-                 lambda code, out, secs: check_done(tid, k, d, tree0, code, out, secs), CHECK_TIMEOUT_S)
+                 lambda code, out, secs: check_done(tid, k, d, tree0, code, out, secs), CHECK_TIMEOUT_S,
+                 env=check_env(s_))
         return True
 
     def check_done(tid, k, d, tree0, code, out, secs):
@@ -8405,7 +8491,7 @@ def _autopilot(args):
                         f"# {tid} changed files outside its scope (round {n})\n\n"
                         f"This milestone may change only: {', '.join(allowed)}. It also changed: "
                         f"{', '.join(new)}.\nUndo those changes, or, if the task truly can't be done without them, "
-                        f"leave them and explain why in your report. Then run `{check_for(st, tid)}`.\n"),
+                        f"leave them and explain why in your report. Then run `{run_line(st, tid)}`.\n"),
                         f"still outside its scope after {MAX_FIX} fix rounds: {', '.join(new)}")
                     return False
                 if new:
@@ -8428,7 +8514,7 @@ def _autopilot(args):
                     + "\n".join(f"- {c['id']}: {c.get('evidence', '')}" for c in unmet)
                     + (f"\n\nAlready deferred by the developer (leave them; keep them `met: false`): "
                        f"{', '.join(skipped)}." if skipped else "")
-                    + f"\n\nFinish them (you decide how), run `{check_for(st, tid)}`, and write a new result.\n"
+                    + f"\n\nFinish them (you decide how), run `{run_line(st, tid)}`, and write a new result.\n"
                     "If one truly can't be met in this repo (for example an outside API or service it needs does not "
                     "exist), don't try again: set status `question`, say which criterion and why, and offer to "
                     "build the rest and defer that one. The developer decides.\n"),
