@@ -3398,7 +3398,7 @@ check "onboard points at an AGENTS.md line about one part only, and leaves AGENT
 newrepo prof1
 printf '{"scripts":{"test":"vitest"},"dependencies":{"react":"18"}}\n' > package.json; mkdir -p src .github/workflows; git add -A; git commit -qm one
 out=$(PO onboard --json)
-check "a repo with one app: only the reviewer profile is offered" 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); assert [p[\"name\"] for p in r[\"profiles\"]]==[\"reviewer\"], r[\"profiles\"]" "$out"'
+check "a repo with one app: no part profiles, only reviewer and the every-coder no-cost profile (its Playwright line there)" 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); assert [p[\"name\"] for p in r[\"profiles\"]]==[\"reviewer\", \"all\"], r[\"profiles\"]; assert any(\"Playwright\" in x for x in r[\"profiles\"][1][\"rules\"])" "$out"'
 check "the onboard playbook: one item per suggested profile, never a line AGENTS.md has, only on this machine" 'grep -q "one item per profile under .Profiles you could add. (never another)" "$ROOT/playbooks/onboard.md" && grep -q "Never a line AGENTS.md, CLAUDE.md or coding-standards.md has" "$ROOT/playbooks/onboard.md" && grep -q "It stays on this machine whatever the answer to question 2" "$ROOT/playbooks/onboard.md"'
 cd "$WORK" || exit
 
@@ -3473,6 +3473,65 @@ APP="$WORK/prof4/app"; mkdir -p "$APP/.orchestrate"; cd "$APP" && git init -q -b
 printf '## web\nRules:\n- a house rule here\n' > .orchestrate/profiles.md
 ORCH_ONBOARD=0 P2 lead plan >/dev/null 2>&1
 check "a profiles file written by hand is hidden the first time orch reads it (orch lead plan)" 'grep -qx ".orchestrate/" "$(git rev-parse --git-common-dir)/info/exclude" && [ -z "$(git status --porcelain)" ]'
+cd "$WORK" || exit
+
+echo "75. no-cost testing: the ## all profile reaches every coder and every review, orch's checks run without the keys it lists, onboard offers it with the repo's paid-service keys"
+newrepo nocost
+NH="$WORK/nocost-home"; mkdir -p "$NH"; N2(){ HOME="$NH" "$ORCH" "$@"; }
+mkdir -p apps/web apps/api
+printf '{"dependencies":{"next":"15","react":"18"},"scripts":{"test":"vitest"}}\n' > apps/web/package.json
+printf '{"dependencies":{"hono":"4","openai":"5"},"scripts":{"test":"vitest"}}\n' > apps/api/package.json
+printf 'RESEND_API_KEY=\nDATABASE_URL=\n' > .env.example; git add -A; git commit -qm parts
+printf 'OPENAI_API_KEY=sk-not-real-never-read\nMY_PRIVATE_SECRET=x\n' > .env
+out=$(N2 onboard --json)
+check "onboard offers the all profile: the no-cost rules, the keys from the repo's packages and .env.example (never .env), Playwright only for the UI part" 'python3 -c "
+import json,sys; r={p[\"name\"]: p for p in json.loads(sys.argv[1])[\"profiles\"]}
+a=r[\"all\"]; assert any(\"never call a paid outside service\" in x for x in a[\"rules\"]) and any(\"backend too\" in x for x in a[\"rules\"]) and any(\"fail\" in x for x in a[\"rules\"]) and any(\"ask the developer\" in x for x in a[\"rules\"]), a
+assert a[\"hide_keys\"]==[\"RESEND_API_KEY\", \"OPENAI_API_KEY\"], a[\"hide_keys\"]
+assert any(\"Playwright\" in x for x in r[\"web\"].get(\"rules\", [])) and not r[\"api\"].get(\"rules\"), r
+" "$out" && ! grep -q "MY_PRIVATE_SECRET\|sk-not-real" <<<"$out"'
+rm .env
+cat > .orchestrate/profiles.md <<'PEOF'
+## web
+Owns: apps/web/
+Rules:
+- Screens go in apps/web/src/features
+
+## all
+Rules:
+- Automated tests never call a paid outside service: mock it
+- A missing mock makes the test fail
+Hide keys: OPENAI_API_KEY, GEMINI_API_KEY
+PEOF
+NPLAN='# Plan: t\nBranch: feature/nc\nCheck command: test -z "$OPENAI_API_KEY" && test -z "$GEMINI_API_KEY" && test "$KEEP_ME" = yes\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: reviewer (agy)\n\n## [x] M1: Screen\nDepends on: none\nProfile: web\nLikely files: apps/web/a.ts\nGoal: g\nAcceptance criteria:\n- ok\nOpen questions:\n- none\n\n## [x] M2: Other\nDepends on: none\nWhy separate: x\nProfile: none\nLikely files: z.ts\nGoal: g\nAcceptance criteria:\n- ok\nOpen questions:\n- none\n'
+printf "$NPLAN" > .orchestrate/plan.md; out=$(N2 sync 2>&1); code=$?
+check "sync: a good plan with an all profile goes through" '[ $code -eq 0 ] && ! grep -q "profile all" <<<"$out"'
+nc_task(){ stpy "st['tasks']['$1']['worker'] = 'claude-1'; st['tasks']['$1']['dir'] = '$APP'" && N2 write-task "$1" >/dev/null && cat .orch-task/"$1"/task.md; }
+T1=$(nc_task M1); T2=$(nc_task M2)
+check "every coder gets the all rules: with a profile and with Profile: none" '[ "$(grep -c "^## Rules for every coder in this project (the review checks them)$\|^- Automated tests never call a paid outside service: mock it$" <<<"$T1$T2")" = 4 ] && grep -q "Screens go in" <<<"$T1" && ! grep -q "Screens go in" <<<"$T2"'
+rm -rf .orchestrate/review; stpy "st['tasks']['M2']['status'] = 'awaiting-review'; st['reviewer_busy'] = None"; N2 review M2 >/dev/null 2>&1; R=$(cat .orchestrate/review/M2/review-task-1.md)
+check "every review checks them (they are in the task.md it reads)" 'grep -q "the rules for every coder in task.md" <<<"$R" && grep -q "^- A missing mock makes the test fail$" .orchestrate/review/M2/task.md'
+out=$(OPENAI_API_KEY=sk-fake GEMINI_API_KEY=fake KEEP_ME=yes N2 check M2 2>&1)
+check "orch's check runs without the keys all lists (a test that forgot its mock can't reach the service); other variables stay" 'grep -q "^CHECK PASS M2" <<<"$out"'
+RL=$(grep -A1 "^## Check command$" <<<"$T2" | tail -1 | tr -d '`')
+check "the check line coders are told to run hides the keys too (their own test run can't reach the service)" '[[ "$RL" == "env -u GEMINI_API_KEY -u OPENAI_API_KEY sh -c "* ]] && (cd "$APP" && OPENAI_API_KEY=sk-fake GEMINI_API_KEY=fake KEEP_ME=yes eval "$RL")'
+sed -i '/^Hide keys:/d' .orchestrate/profiles.md
+out=$(OPENAI_API_KEY=sk-fake GEMINI_API_KEY=fake KEEP_ME=yes N2 check M2 2>&1)
+check "…and without Hide keys the check sees the environment as before" 'grep -q "^CHECK FAIL M2" <<<"$out"'
+check "…and coders are told the plain check command" '[ "$(nc_task M2 | grep -A1 "^## Check command$" | tail -1)" = "\`test -z \"\$OPENAI_API_KEY\" && test -z \"\$GEMINI_API_KEY\" && test \"\$KEEP_ME\" = yes\`" ]'
+printf "$NPLAN" | sed 's/^Profile: web$/Profile: all/' > .orchestrate/plan.md; out=$(N2 sync 2>&1); code=$?
+check "Profile: all on a milestone is an error (it goes to every coder by itself)" '[ $code -ne 0 ] && grep -q "M1 has .Profile: all." <<<"$out"'
+printf '## web\nOwns: apps/web/\nRules:\n- A missing mock makes the test fail\n## all\nRules:\n- A missing mock makes the test fail\n' > .orchestrate/profiles.md
+printf "$NPLAN" > .orchestrate/plan.md; out=$(N2 sync 2>&1)
+check "a profile that repeats an all rule gets a warning (one copy is enough)" 'grep -q "profile web: \"A missing mock makes the test fail\" is already in .## all." <<<"$out"'
+out=$(ORCH_ONBOARD=0 N2 lead plan 2>&1)
+check "orch lead plan says all goes to every coder" 'grep -q "^AGENT PROFILES (.orchestrate/profiles.md): web (apps/web/); .all. goes into every coder task by itself.$" <<<"$out"'
+stpy "st['orch_mode'] = 'subagent'; st['tasks']['M2']['review'] = True"; T=$(nc_task M2); stpy "st['orch_mode'] = 'panes'"
+check "Pi subagent mode: the all rules are in the task file the coder and the reviewer subagent read" 'grep -q "^- A missing mock makes the test fail$" <<<"$T"'
+stpy "st['tasks']['M2']['status'] = 'merged'"; out=$(N2 fix M2 "also handle empty input" 2>&1); N2 sync >/dev/null 2>&1; T=$(nc_task M3)
+check "orch fix: the follow-up of a Profile: none milestone gets the all rules too" 'grep -q "^FIX M3" <<<"$out" && grep -q "^- A missing mock makes the test fail$" <<<"$T"'
+rm -rf .orchestrate/review; stpy "st['tasks']['M3']['status'] = 'awaiting-review'; st['tasks']['M3']['review_round'] = 1; st['reviewer_busy'] = None"; N2 review M3 >/dev/null 2>&1
+check "…and a later review round still checks them" 'grep -q "the rules for every coder in task.md" .orchestrate/review/M3/review-task-2.md && grep -q "^- A missing mock makes the test fail$" .orchestrate/review/M3/task.md'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"
