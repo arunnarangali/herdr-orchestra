@@ -1837,9 +1837,7 @@ def cmd_sync(args):
                              f"the coder may write it")
     sk_all = None
     for tid in enabled:                        # `Skills:` names skills the repo has, and none that clash with a run
-        vals = by_id[tid]["fields"].get("skills", [])
-        names = [w.strip(" `*-") for v in vals for w in re.split(r"[,;]", v)]
-        names = [w for w in names if w and w.lower() not in ("none", "n/a")]
+        names = skills_field(secs_all.get(tid, ""))[0] if tid in secs_all else []
         if not names:
             continue
         if sk_all is None:
@@ -1955,6 +1953,36 @@ def cmd_sync(args):
                 warns.append(f"profiles {', '.join(names)} all have the rule \"{r[:80]}\": a rule for the whole repo "
                              f"belongs in AGENTS.md (your call; orch never edits it)")
     max_tasks = int(os.environ.get("ORCH_MAX_TASKS", "0") or 0)     # no limit unless you set one
+    # skills per milestone (6.52.0): the set each one gets (saved below, so fixes and reviews use the same one), the
+    # matches the plan left out (for the lead to decide on), and skills orch can't hand over (the milestone waits)
+    skill_sets, skill_miss, skill_notes = {}, {}, []
+    if sk_all is None:
+        sk_all = project_skills(ROOT, registry(required=False) or {})
+    cards = skill_cards(skills=sk_all) if sk_all else {}
+    for tid in enabled:
+        sec = secs_all.get(tid, "")
+        chosen, left = resolve_skills(sec, profs.get(prof_of.get(tid)) if prof_of.get(tid) else None, cards)
+        skill_sets[tid] = chosen
+        for c in chosen:
+            cd = cards.get(c["name"])
+            if cd and cd["empty"]:
+                warns.append(f"{tid} Skills: {c['name']} has almost nothing in its SKILL.md ({cd['words']} words): "
+                             f"the coder gets nothing from it — fill it in, or leave it out")
+        miss = skills_missing([c["name"] for c in chosen], sk_all)
+        if miss:
+            skill_miss[tid] = miss
+            warns.append(f"{tid} waits (SKILL-MISSING " + ", ".join(f"{n}: {w}" for n, w in miss)
+                         + "): fix its Skills: line (or its profile's), or restore the file, then `orch sync`")
+        auto = [c for c in chosen if c["from"] == "auto"]
+        if auto or left:
+            skill_notes.append(f"SKILLS {tid}: " + "; ".join(
+                ([f"orch added {', '.join(c['name'] + ' (' + c['why'] + ')' for c in auto)}"] if auto else [])
+                + ([f"also found {', '.join(n + ' (' + w + ')' for n, w, _ in left)}: open its SKILL.md and add it "
+                    f"to Skills:, or write `(not <name>: <why>)` there"] if left else [])))
+        gap = field(by_id[tid], "skill gap")
+        if gap and gap.lower() not in ("none", "-"):
+            skill_notes.append(f"SKILL GAP {tid}: {gap} (after the run, `orch lead onboard` can propose a skill for it; "
+                               f"written only with the developer's OK)")
     if max_tasks and len(enabled) > max_tasks:
         warns.append(f"{len(enabled)} enabled milestones (> ORCH_MAX_TASKS={max_tasks}). Merge coupled milestones "
                      f"or split the feature into separate runs")
@@ -2055,9 +2083,10 @@ def cmd_sync(args):
         elif t["enabled"] and status == "skipped":
             status = "pending"
         q = has_open_questions(t)
-        if status == "pending" and q:
+        miss = skill_miss.get(tid) if t["enabled"] else None
+        if status == "pending" and (q or miss):
             status = "needs-answer"
-        elif status == "needs-answer" and not q:
+        elif status == "needs-answer" and not q and not miss:
             status = "pending"
         st["tasks"][tid] = {
             **o,  # keep runtime fields (last_report, review_ok, conflicts, ...)
@@ -2091,8 +2120,15 @@ def cmd_sync(args):
         else:
             for k in ("profile", "pcheck"):
                 st["tasks"][tid].pop(k, None)
+        if status in ("pending", "needs-answer", "skipped"):     # not sent yet: its skill set may still change
+            if skill_sets.get(tid):
+                st["tasks"][tid]["skills"] = skill_sets[tid]
+            else:
+                st["tasks"][tid].pop("skills", None)
         if status != st["tasks"][tid]["status"]:
-            move(st, tid, status, {"skipped": "unticked in plan.md", "needs-answer": "open questions in plan.md"}
+            move(st, tid, status, {"skipped": "unticked in plan.md", "needs-answer": (
+                 "SKILL-MISSING " + ", ".join(f"{n} ({w})" for n, w in miss) + ": fix its Skills: line or restore "
+                 "the file, then `orch sync`" if miss and not q else "open questions in plan.md")}
                  .get(status, ""), force=True)
     for tid, t in st["tasks"].items():
         skipped = [d for d in t["deps"] if st["tasks"][d]["status"] == "skipped"]
@@ -2120,6 +2156,8 @@ def cmd_sync(args):
     save(st)
     for w in warns:
         print("WARN:", w)
+    for n in skill_notes:
+        print(n)
     print(f"OK: {len(tasks)} tasks, " + ("mode=quick, " if quick else "") + f"isolation={isolation}, max_parallel={max_par}, "
           f"workers={list(workers)}, reviewer={reviewer}" + (f", lead={lead[0]}" if lead else ""))
 
@@ -4075,6 +4113,11 @@ def cmd_send(args):
             f"was ambiguous, status `question` in the result, a line starting QUESTION: here, and stop; last line "
             f"`COMMIT: <one-line commit message for the change>`), then create the empty file {rel}/done-{k} as your "
             f"very last action.")
+    if fname != "task.md":                       # a fix round keeps the milestone's skills (6.52.0)
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            sk = json.loads((d / rel / "task.json").read_text()).get("skills") or []
+            if sk:
+                text += f" Keep following this milestone's skills (task.md): {', '.join(sk)}."
     # record the intent first: after a crash, a `delivering` wait is confirmed or re-sent to the SAME agent,
     # never handed to another coder as an orphan
     t["attempt"] = k
@@ -4228,6 +4271,9 @@ def cmd_review(args):
     prof_rv = reviewer_profile_lines(st, prof)
     if prof_rv:
         rules_txt = (rules_txt + "\n" if rules_txt else "") + "\n".join(prof_rv) + "\n"
+    sk_rv = review_skill_lines(rd, d, tid)
+    if sk_rv:
+        rules_txt = (rules_txt + "\n" if rules_txt else "") + "\n".join(sk_rv) + "\n"
     scope = t.get("out_of_scope") or []
     oo = []                                   # the milestone's real diff against its profile's folders (`Owns:`)
     ok_ = [o for o in (prof or {}).get("owns", []) if not owns_problem(o)]
@@ -4262,6 +4308,8 @@ def cmd_review(args):
         + (f", the house rules of profile `{prof['name']}` in task.md" if prof and prof["rules"] else "")
         + (", the rules for every coder in task.md" if all_profile_lines(st) else "")
         + (", the reviewer profile above" if prof_rv else "") +
+        (", the skills listed above (name a broken one in `rule` as `skill <name>: <its instruction>`)" if sk_rv else "")
+        +
         "? A `rules` finding names the rule it breaks in `rule`. Only written rules count: a matter of taste is at "
         "most a suggestion.\n"
         f"The check command (`{check_for(st, tid)}`) runs on this work by itself: don't report what lint, type checks or "
@@ -5646,6 +5694,11 @@ def reviewer_profile_lines(st, prof):
     if prof and prof["review"]:
         out.append(f"Also check for this part (profile `{prof['name']}`):")
         out += [f"- {r}" for r in prof["review"]]
+    if rp and rp.get("skills"):              # the reviewer profile's own skills (6.52.0): open each one for every review
+        out.append("Skills for every review (open each SKILL.md and use it):")
+        for n in rp["skills"]:
+            f, bad = skill_file(n)
+            out.append(f"- {n}: " + (f"SKILL-MISSING ({bad}): say so in your review" if bad else skill_shown(f)))
     return out
 
 
@@ -6031,6 +6084,21 @@ def onboard_scan(root, reg=None, everyone=False):
     if clashes:
         gaps.append({"id": "clash", "say": f"{len(clashes)} skill(s) clash with orch in a run: {', '.join(clashes)}"})
     prof_sugg = profile_suggestions(root, pm)
+    # 6.52.0: which existing skills fit each suggested profile, from what their SKILL.md says (its folders or the
+    # part's stack); an empty skill is a gap, never "covered"
+    cards = skill_cards(root, reg, skills) if skills else {}
+    for p_ in prof_sugg:
+        dirs = [o.rstrip("/") for o in p_["owns"] if o.endswith("/")]
+        if not dirs:
+            continue
+        stk = {w for d in dirs for w in stack_of(root / d)[0]}
+        p_["skills_fit"] = [n for n, c in cards.items() if c and not c["empty"] and (
+            any(pa == d or pa.startswith(d + "/") or d.startswith(pa + "/") for pa in c["paths"] for d in dirs)
+            or stk & set(c["terms"]))]
+    empty = [n for n, c in cards.items() if c and c["empty"]]
+    if empty:
+        gaps.append({"id": "empty-skills", "say": f"{len(empty)} skill(s) have almost nothing in their SKILL.md "
+                     f"(a gap, not covered): {', '.join(empty)}"})
     st = onboard_state(root)
     if st.get("status") in ("done", "skipped"):
         decide = "quiet"
@@ -6524,6 +6592,8 @@ def onboard_report_lines(r):
         out += [f"  - {p['name']}: " + (", ".join(f"`{o}`" if " " in o else o for o in p["owns"]) + "; "
                                          if p["owns"] else "") + p["why"]
                 + (f"; check `{p['check']}`" if p["check"] else "")
+                + (f"\n      Skills that fit (their SKILL.md names its folder or stack): {', '.join(p['skills_fit'])}"
+                   if p.get("skills_fit") else "")
                 + ("\n      Rules:" + "".join(f"\n      - {x}" for x in p["rules"]) if p.get("rules") else "")
                 + (f"\n      Hide keys: {', '.join(p['hide_keys'])}" if p.get("hide_keys") else "") for p in r["profiles"]]
     if r.get("part_lines"):
@@ -6650,15 +6720,26 @@ def cmd_onboard(args):
     if sub == "skills":
         skills = project_skills(root, reg)
         clashes = clash_skills(skills)
+        cards = skill_cards(root, reg, skills)   # what each SKILL.md covers, read from its body (6.52.0)
         if "--json" in rest:
-            print(json.dumps([{**{k: s[k] for k in ("name", "description", "path")}, "clash": s["name"] in clashes}
+            print(json.dumps([{**{k: s[k] for k in ("name", "description", "path")}, "clash": s["name"] in clashes,
+                               **({"covers": cards[s["name"]]} if cards.get(s["name"]) else {})}
                               for s in skills], indent=2))
             return
         if not skills:
             print("no project skills (`orch lead onboard` can write some)")
         for s in skills:
-            print(f"{s['name']} ({s['path']}){' [clashes with orch in a run]' if s['name'] in clashes else ''}: "
-                  f"{s['description'][:160]}")
+            c = cards.get(s["name"])
+            cov = ", ".join(c["heads"][1:] if len(c["heads"]) > 1 else c["heads"]) if c else ""
+            print(f"{s['name']} ({s['path']}){' [clashes with orch in a run]' if s['name'] in clashes else ''}"
+                  f"{' [empty]' if c and c['empty'] else ' [general]' if c and c['general'] else ''}: {s['description'][:160]}"
+                  + (f" (covers: {cov[:70]})" if cov else ""))
+        if any(c and c["empty"] for c in cards.values()):
+            print(f"[empty]: its SKILL.md has under {SKILL_MIN_WORDS} words, so a coder gets nothing from it: never "
+                  "matched; fill it in, or don't give it to a milestone")
+        if any(c and c["general"] and not c["empty"] for c in cards.values()):
+            print("[general]: names no path, file type or library, so orch can't match it: decide on it for every "
+                  "milestone it fits")
         return
     if sub == "check":
         r = onboard_scan(root, reg)
@@ -6860,24 +6941,339 @@ def onboard_overlay(dest):
     return made
 
 
-def plan_skills(section):
-    """The skill names a milestone's `Skills:` line gives (`Skills: supabase-changes, test-driven-development`)."""
+def skills_field(section):
+    """A milestone's `Skills:` line -> (names, declined, given). `Skills: a, b (not c: why)` -> ([a, b], {c}, True):
+    a skill the lead left out on purpose is written `(not <name>: <why>)`; `Skills: none` -> ([], set(), True);
+    no line -> ([], set(), False). Any other `( ... )` is a comment."""
     _, tasks = parse_plan(section)
     vals = tasks[0]["fields"].get("skills", []) if tasks else []
-    names = [w.strip(" `*-") for v in vals for w in re.split(r"[,;]", v)]
-    return [w for w in names if w and w.lower() not in ("none", "n/a")]
+    if not vals:
+        return [], set(), False
+    raw, declined = " ".join(vals), set()
+    for m in re.finditer(r"\(\s*not\s+([^):]+)(?::[^)]*)?\)", raw, re.I):
+        declined |= {w.strip(" `*-") for w in re.split(r"[,;]|\band\b", m.group(1)) if w.strip(" `*-")}
+    names = [w.strip(" `*-") for w in re.split(r"[,;]", re.sub(r"\([^)]*\)", " ", raw))]
+    return [w for w in names if w and w.lower() not in ("none", "n/a")], declined, True
 
 
-def task_skill_lines(section, prof=None, kind=None):
-    """The task file's skills blocks: the skills the plan gave this milestone (`Skills:`, else its profile's), and
-    the skills the coder must not use in a run because orch does their job. A skill outside the repo (`~/...`,
-    `plugin:<plugin>:<skill>`) is named when the coder's tool reads it by itself, else given as a file to read."""
+def plan_skills(section):
+    """The skill names a milestone's `Skills:` line gives (`Skills: supabase-changes, test-driven-development`)."""
+    return skills_field(section)[0]
+
+
+# ---------------------------------------------------------------- skills per milestone (6.52.0)
+# orch reads each skill's SKILL.md BODY, not only its name, into a "skill card": the repo paths, file types,
+# libraries and tools it names, and its headings. `orch sync` compares every milestone with every card. A strong match
+# (the milestone's Likely files under a path the skill names, or two kinds of signal) is added by itself when the
+# plan left the choice to orch (no `Skills:` line); every match the plan left out is shown to the lead, who opens that
+# SKILL.md and decides. A skill that names nothing concrete (accessibility, security) is `general`: orch can't match
+# it, so `orch onboard skills` marks it and the lead decides on it for each milestone.
+SKILL_TERMS_EXTRA = ("GraphQL", "OpenAPI", "gRPC", "WebSocket", "Docker", "Kubernetes", "Helm", "Terraform",
+                     "PostgreSQL", "Postgres", "MySQL", "SQLite", "Redis", "Kafka", "RabbitMQ", "Celery", "Alembic",
+                     "SQLAlchemy", "Pydantic", "Redux", "Zustand", "Vite", "Webpack", "Storybook", "ESLint",
+                     "Prettier", "Sass", "GitHub Actions", "Recharts", "Chart.js", "shadcn", "Radix", "Material UI",
+                     "Chakra", "dbt", "Airflow", "pandas")
+SKILL_EXTS = ("tsx", "jsx", "ts", "js", "mjs", "py", "go", "rs", "sql", "css", "scss", "vue", "svelte", "rb", "php",
+              "java", "kt", "swift", "dart", "html", "tf", "proto", "graphql")
+SKILL_HEAD_SKIP = {"using", "about", "these", "their", "there", "which", "should", "would", "every", "other", "where",
+                   "rule", "note", "guide", "overview", "example", "before", "after", "step", "workflow", "checklist",
+                   "general", "skill", "project", "when", "what", "with", "from", "that", "this", "your", "into",
+                   "always", "never", "instruction", "reference", "summary", "introduction", "purpose", "usage",
+                   "the", "and", "for", "how", "common", "mistake", "pattern", "test", "code", "file"}
+
+
+SKILL_MIN_WORDS = 8                  # a SKILL.md with fewer words (headings left out) gives a coder nothing to follow
+
+
+def _skill_terms():
+    out = set(SKILL_TERMS_EXTRA)
+    for _, name in (*STACK_NPM, *STACK_FILES, *STACK_PY):
+        out |= {w.strip() for w in re.split(r"[()]", name) if len(w.strip()) > 2}
+    return sorted(out, key=str.lower)
+
+
+def _stems(text):
+    """The words of `text` for comparing topics: lower case, 4+ letters, a plural `s` dropped."""
+    out = set()
+    for w in re.findall(r"[A-Za-z][A-Za-z-]{3,}", text or ""):
+        w = w.lower()
+        out.add(w[:-1] if w.endswith("s") and len(w) > 5 else w)
+    return out
+
+
+def skill_card(path, root=None):
+    """What a SKILL.md covers, read from its body: {"paths", "exts", "terms", "heads", "general"}; None when it
+    can't be read. A path counts only when its first folder is in the repo (or it is a glob), so `and/or` is no path."""
+    root = Path(root or ROOT)
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return None
+    body = re.sub(r"\A﻿?---\s*\n.*?\n---[^\n]*\n?", "", text, count=1, flags=re.S)
+    paths, exts = [], set()
+    for tok in re.findall(r"(?<![\w/.:@-])((?:\.?[\w*-][\w.*-]*/)+[\w.*-]*|[\w-]+\.[A-Za-z]{1,5})(?![\w/])", body):
+        t = (tok[2:] if tok.startswith("./") else tok).rstrip(".")
+        first = t.split("/")[0]
+        if "://" in t or first in (".agents", ".agent", ".claude", ".pi", ".opencode"):
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            if "*" not in t and not (first and (root / first).exists()):
+                continue
+            m = re.search(r"\*\.(\w+)$", t)
+            if m and m.group(1).lower() in SKILL_EXTS:
+                exts.add(m.group(1).lower())
+            pre = t.split("*")[0].rstrip("/")
+            if pre and pre not in paths:
+                paths.append(pre)
+    exts |= {e.lower() for e in re.findall(r"(?<![\w/*])\.(" + "|".join(SKILL_EXTS) + r")\b", body)}
+    terms = [w for w in _skill_terms() if word_in(w, body)]
+    heads = [h.strip() for h in re.findall(r"(?m)^#{1,3}\s+(.+?)\s*#*\s*$", body)][:12]
+    words = len(re.findall(r"\w+", re.sub(r"(?m)^#.*$", "", body)))
+    return {"paths": paths[:20], "exts": sorted(exts), "terms": terms, "heads": heads,
+            "general": not (paths or exts or terms), "empty": words < SKILL_MIN_WORDS, "words": words}
+
+
+def skill_cards(root=None, reg=None, skills=None):
+    """{name: card} of the repo's own skills, without those that do orch's job in a run (never matched)."""
+    root = Path(root or ROOT)
+    if skills is None:
+        skills = project_skills(root, reg if reg is not None else (registry(required=False) or {}))
+    clash = clash_skills(skills)
+    out, real_root = {}, os.path.realpath(root)
+    for s in skills:                          # a skill linked in from outside the repo is not this repo's: not matched
+        if s["name"] not in clash and s["name"] not in out and (s["real"] + os.sep).startswith(real_root + os.sep):
+            out[s["name"]] = skill_card(root / s["path"] / "SKILL.md", root)
+    return out
+
+
+def skill_signals(card, text, files):
+    """Why a skill fits a milestone: {kind: what}, kinds path (its Likely files are under a path the skill names),
+    type (a file type it names), tool (a library or tool it names), topic (one of its headings)."""
+    sig = {}
+    hit = [p for p in card["paths"] if any(f == p or f.startswith(p + "/") or fnmatch.fnmatch(f, p) for f in files)]
+    if hit:
+        sig["path"] = "covers " + ", ".join(hit[:2])
+    ex = sorted({f.rsplit(".", 1)[-1].lower() for f in files if "." in f.rsplit("/", 1)[-1]} & set(card["exts"]))
+    if ex:
+        sig["type"] = ", ".join("." + e for e in ex) + " files"
+    tm = [t for t in card["terms"] if word_in(t, text)]
+    if tm:
+        sig["tool"] = ", ".join(tm[:3])
+    words = _stems(text)
+    hd = [h for h in card["heads"] if (_stems(h) - SKILL_HEAD_SKIP) & words]
+    if hd:
+        sig["topic"] = "about " + ", ".join(hd[:2])
+    return sig
+
+
+def resolve_skills(section, prof=None, cards=None):
+    """The skills a milestone gets, and the matches the plan left out for the lead to decide on.
+    -> ([{"name", "from": plan|profile|auto, "why"}], [(name, why, strong)]).
+    An explicit `Skills:` line is used as written (`Skills: none`: nothing, and nothing is suggested); with no line,
+    the profile's skills plus orch's strong matches."""
+    names, declined, given = skills_field(section)
+    if cards is None:
+        cards = skill_cards()
+    _, tasks = parse_plan(section)
+    files = ({f.strip().strip("`") for f in re.split(r"[,\s]+", field(tasks[0], "likely files")) if f.strip()}
+             if tasks else set())
+    text = re.sub(r"(?im)^(skills|skill gap):.*$", "", section)
+    found = []
+    for name, card in cards.items():
+        sig = skill_signals(card, text, files) if card and not card["empty"] else {}
+        if sig:
+            found.append((name, "; ".join(sig.values()), "path" in sig or len(sig) >= 2))
+    if given:
+        out = [{"name": n, "from": "plan", "why": ""} for n in names]
+    else:
+        base = list(prof["skills"]) if prof else []
+        out = [{"name": n, "from": "profile", "why": ""} for n in base]
+        out += [{"name": n, "from": "auto", "why": why} for n, why, strong in found if strong and n not in base]
+    have = {o["name"] for o in out}
+    left = [] if given and not names else [x for x in found if x[0] not in have and x[0] not in declined]
+    return out, left
+
+
+def skill_file(name, skills=None):
+    """(SKILL.md path or None, why it can't be handed over or None) of a skill a milestone names."""
+    okind, path, _ = outside_skill(name)
+    if okind:
+        if not path:
+            return None, "not on this machine"
+        f = Path(path)
+    else:
+        if skills is None:
+            skills = project_skills(ROOT, registry(required=False) or {})
+        s = next((x for x in skills if x["name"] == name), None)
+        if not s:
+            return None, "not in this repo"
+        f = ROOT / s["path"] / "SKILL.md"
+    try:
+        with open(f, "rb") as fh:
+            fh.read(1)
+    except OSError as e:
+        return f, f"its SKILL.md can't be read ({e.strerror or e})"
+    return f, None
+
+
+def skills_missing(names, skills=None):
+    """[(name, why)] of the named skills orch can't hand over (not there, or SKILL.md unreadable). Skills that do
+    orch's job are left to the clash warnings."""
+    if skills is None:
+        skills = project_skills(ROOT, registry(required=False) or {})
+    clash = clash_skills(skills)
+    out = []
+    for n in names:
+        if n in clash or (outside_skill(n)[0] and outside_skill(n)[1] and outside_clash(n, outside_skill(n)[1])):
+            continue
+        why = skill_file(n, skills)[1]
+        if why:
+            out.append((n, why))
+    return out
+
+
+def skill_shown(f):
+    """A SKILL.md path as a coder or reviewer reads it: from the repo's folder when it is in the repo, else ~/..."""
+    with contextlib.suppress(ValueError, OSError):
+        return str(Path(f).relative_to(ROOT))
+    return short(f)
+
+
+def review_skill_lines(rd, d, tid):
+    """The review task's skills block: the skills the coder had (its task.json), each with its SKILL.md, and what
+    the coder says it did with each (its latest result). [] when the milestone had none."""
+    try:
+        names = json.loads((rd / "task.json").read_text()).get("skills") or []
+    except (OSError, ValueError, AttributeError):
+        names = []
+    if not names:
+        return []
+    out = ["Skills the coder had to follow: open each SKILL.md and check the change against it:"]
+    for n in names:
+        f, bad = skill_file(n)
+        out.append(f"- {n}: " + (f"SKILL-MISSING ({bad}): say so as a `rules` finding" if bad else skill_shown(f)))
+    res = sorted((Path(d) / TASK_DIR / tid).glob("result-*.json"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
+    with contextlib.suppress(OSError, ValueError, AttributeError, IndexError):
+        said = [x for x in json.loads(res[-1].read_text()).get("skills") or [] if isinstance(x, dict)]
+        if said:
+            out.append("The coder says: " + "; ".join(f"{x.get('name')}: {str(x.get('followed', ''))[:150]}" for x in said))
+    return out
+
+
+def skill_gaps(root=None, skills=None):
+    """[(milestone, what)] of repo know-how the plan needs and no skill has: a milestone's `Skill gap:` line, and a
+    repo part (component) a milestone's Likely files are in that no skill's SKILL.md names. Only with a plan.md; the
+    parts only when the repo has skills (otherwise onboard offers skills anyway)."""
+    root = Path(root or ROOT)
+    try:
+        _, tasks = parse_plan((root / ".orchestrate" / "plan.md").read_text())
+    except OSError:
+        return []
+    out = []
+    for t in tasks:
+        g = field(t, "skill gap")
+        if t["enabled"] and g and g.lower() not in ("none", "-"):
+            out.append((t["id"], g))
+    if skills is None:
+        skills = project_skills(root, registry(required=False) or {})
+    if not skills:
+        return out
+    paths = [p for c in skill_cards(root, skills=skills).values() if c for p in c["paths"]]
+    with contextlib.suppress(Exception):
+        parts = [(n, rel) for n, rel, _ in repo_parts(root) if rel not in (".", "")]
+        for t in tasks:
+            files = [f.strip().strip("`") for f in re.split(r"[,\s]+", field(t, "likely files")) if f.strip()]
+            for n, rel in parts:
+                if t["enabled"] and any(f == rel or f.startswith(rel + "/") for f in files) and not any(
+                        p == rel or p.startswith(rel + "/") or rel.startswith(p + "/") for p in paths):
+                    out.append((t["id"], f"no skill covers {rel}/ ({n})"))
+    return out
+
+
+def _safe_skills_view(st):
+    try:
+        return skills_view(st)
+    except Exception:                          # the board never stops for this
+        return {"list": [], "missing": [], "gaps": [], "agents": [], "outside": 0}
+
+
+def skills_view(st):
+    """The board's Skills tab (6.52.0): this repo's skills (a link to a folder outside the repo is not this repo's),
+    each `relevant` when a milestone of this run uses it (and why) or `available`, with the agents that load it by
+    themselves; and what is `missing`: skills a milestone names that can't be handed over, and the skill gaps."""
+    reg = registry(required=False) or {}
+    skills = project_skills(ROOT, reg)
+    real_root = os.path.realpath(ROOT)
+    mine = [x for x in skills if (x["real"] + os.sep).startswith(real_root + os.sep)]
+    cards = skill_cards(ROOT, reg, mine)
+    clash = clash_skills(mine)
+    kinds = sorted({w.get("kind") for w in (st or {}).get("workers", {}).values() if w.get("kind")}
+                   | ({(st.get("reviewer_info") or {}).get("kind")} - {None} if st else set()))
+    sees = {}
+    for k in kinds:
+        v = reg.get(k)
+        if v and v.get("project_skills_reads"):
+            for x in agent_project_view(ROOT, k, v, skills)["skills"]:
+                sees.setdefault(x["name"], []).append(k)
+    used, named = {}, {}
+    secs = None
+    for tid in (st or {}).get("order", []):
+        t = st["tasks"].get(tid) or {}
+        if t.get("status") == "skipped":
+            continue
+        chosen = t.get("skills")
+        if not isinstance(chosen, list):
+            if secs is None:
+                with contextlib.suppress(OSError):
+                    secs = plan_sections()[0]
+            chosen = [{"name": n, "from": "plan", "why": ""} for n in plan_skills((secs or {}).get(tid, ""))]
+        for c in chosen:
+            used.setdefault(c["name"], []).append({"task": tid, "from": c.get("from", "plan"), "why": c.get("why", "")})
+            named.setdefault(c["name"], []).append(tid)
+    rows = []
+    for x in mine:
+        c = cards.get(x["name"])
+        rows.append({"name": x["name"], "path": x["path"] + "/SKILL.md", "purpose": x["description"],
+                     "covers": (c["heads"][1:] or c["heads"]) if c else [], "general": bool(c and c["general"]),
+                     "empty": bool(c and c["empty"]),
+                     "clash": x["name"] in clash, "sees": sees.get(x["name"], []),
+                     "status": "relevant" if x["name"] in used else "available", "used": used.get(x["name"], [])})
+    missing = [{"task": tid, "name": n, "why": why} for n, why in skills_missing(list(named), skills)
+               for tid in named[n]]
+    gaps = [{"task": m, "what": w} for m, w in skill_gaps(ROOT, mine)] if st else []
+    return {"list": rows, "missing": missing, "gaps": gaps, "agents": kinds,
+            "outside": len(skills) - len(mine)}
+
+
+def milestone_skills(st, tid, section=None, prof=None):
+    """The milestone's skill set: the one `orch sync` saved (it stays the same through fixes and review rounds),
+    else worked out now (a run synced by an older orch)."""
+    t = st["tasks"].get(tid) or {}
+    if isinstance(t.get("skills"), list):
+        return t["skills"]
+    if section is None:
+        with contextlib.suppress(OSError):
+            section = plan_sections()[0].get(tid)
+    return resolve_skills(section, prof)[0] if section else []
+
+
+def task_skill_lines(section, prof=None, kind=None, chosen=None):
+    """The task file's skills blocks: the milestone's skill set (`chosen`, as `orch sync` saved it; else the plan's
+    `Skills:`, else its profile's), and the skills the coder must not use in a run because orch does their job. Every
+    skill is given with its SKILL.md, so any tool can open it; one orch matched says why. A skill outside the repo
+    (`~/...`, `plugin:<plugin>:<skill>`) is named when the coder's tool reads it by itself, else given as a file to
+    read. A skill orch can't hand over is said plainly (SKILL-MISSING), never left out."""
     root = ROOT
     reg = registry(required=False) or {}
     skills = project_skills(root, reg)
     by_name = {s["name"]: s for s in skills}
-    want = plan_skills(section) or (list(prof["skills"]) if prof else [])
+    if chosen is None:
+        want = plan_skills(section) or (list(prof["skills"]) if prof else [])
+        chosen = [{"name": w, "from": "plan", "why": ""} for w in want]
+    want = [c["name"] for c in chosen]
+    whys = {c["name"]: c.get("why") for c in chosen if c.get("from") == "auto" and c.get("why")}
     out, use, seen, oclash = [], [], set(), {}
+    miss = "SKILL-MISSING ({}): tell the lead (status `question`); don't guess what it says"
     if want:
         v = reg.get(kind) if kind else None
         reads = {os.path.realpath(d) for d in agent_reads(v, "skills")} if v else set()
@@ -6894,15 +7290,17 @@ def task_skill_lines(section, prof=None, kind=None):
                     oclash[nm or w] = why
                     continue
                 label = (nm or path.parent.name) if okind == "path" and path else w
+                bad = skill_file(w, skills)[1]
+                if bad:
+                    use.append(f"- {label}: " + miss.format(bad))
+                    continue
                 if okind == "plugin" and path:
                     pid = plugin_skill(*w.split(":")[1:3])[1]
                     if kind == "claude" and pid and plugin_enabled(pid):
-                        use.append(f"- {w.split(':', 1)[1]} (your tool lists it): {desc[:200]}")
+                        use.append(f"- {w.split(':', 1)[1]} (your tool lists it; {path}): {desc[:200]}")
                         continue
-                if not path:
-                    use.append(f"- {w} (not found on this machine)")
-                elif okind == "path" and folder and os.path.realpath(folder) in reads:
-                    use.append(f"- {label} (your tool lists it): {desc[:200]}")
+                if okind == "path" and folder and os.path.realpath(folder) in reads:
+                    use.append(f"- {label} (your tool lists it; {path}): {desc[:200]}")
                 else:
                     use.append(f"- {label}: open {path} and follow it: {desc[:200]}")
                 continue
@@ -6910,10 +7308,15 @@ def task_skill_lines(section, prof=None, kind=None):
                 continue
             seen.add(w)
             s = by_name.get(w)
-            use.append(f"- {w}" + (f" ({s['path']}): {s['description'][:200]}" if s else " (not found in this repo)"))
+            bad = skill_file(w, skills)[1]
+            if bad:
+                use.append(f"- {w}: " + miss.format(bad))
+                continue
+            use.append(f"- {w} ({s['path']}/SKILL.md): {s['description'][:200]}"
+                       + (f" (orch matched it: {whys[w]})" if w in whys else ""))
     if use:
-        out += ["## Skills for this step", "Use these skills while you work on this task (your tool lists them):"
-                if not any(": open " in u for u in use) else "Use these skills while you work on this task:", *use, ""]
+        out += ["## Skills for this step", "Before you start, open each SKILL.md below and follow it while you work; "
+                "your result's `skills` says how you followed each one:", *use, ""]
     clashes = {**(clash_skills(skills) if onboard_state(root).get("clash_note", True) else {}), **oclash}
     if clashes:
         out += ["## Skills orch does for you",
@@ -6943,7 +7346,7 @@ WORKER_RULES = """## Rules for you (the coder)
 
 # plan.md lines that are for the lead and orch, not the coder: they stay in plan.md and task.json
 LEAD_ONLY_FIELDS = {"depends on", "why separate", "prefer", "model", "tier", "needs", "model why", "estimate", "role", "door", "skills",
-                    "review", "parallel", "plain", "side", "repo", "profile"}
+                    "review", "parallel", "plain", "side", "repo", "profile", "skill gap"}
 
 
 def coder_section(text, drop_criteria):
@@ -6993,13 +7396,15 @@ def cmd_write_task(args):
     rules = project_rules(st, secs[tid] + "\n" + (glob or ""))
     parts += project_rules_lines(st, rules)
     kind = (st["workers"].get(t.get("worker") or "") or {}).get("kind")
-    skill_lines, skill_names = task_skill_lines(secs[tid], prof, kind)
+    skill_lines, skill_names = task_skill_lines(secs[tid], prof, kind, milestone_skills(st, tid, secs[tid], prof))
     parts += skill_lines
     rv = reviewer_profile_lines(st, prof) if st.get("orch_mode") == "subagent" and t.get("review") else []
     if rv:                                    # Pi's reviewer subagent reads only this file
         parts += ["## For the reviewer (coder: you may skip this)", *rv, ""]
     if skill_names:
         contract["skills"] = skill_names
+        contract["result_format"] = {**contract["result_format"],
+                                     "skills": [{"name": "<skill>", "followed": "how you followed it, one line"}]}
     if t.get("door") == "one-way":
         parts += ["## Hard to undo: show proof",
                   "This milestone is hard to undo once it runs" + (f" ({t['door_why']})" if t.get("door_why") else "")
@@ -7156,7 +7561,8 @@ def cmd_dispatch(args):
                     f"changes the lock: when they ask, `orch plan model {tid} <model>`")
             if t["status"] not in ("pending", "paused", "failed"):
                 die(f"{tid} is {t['status']} — only pending, paused or failed milestones can be dispatched"
-                    + (" (answer its open questions in plan.md, then `orch sync`)" if t["status"] == "needs-answer" else ""))
+                    + ((f" ({t['reason']})" if t.get("reason", "").startswith("SKILL-MISSING") else
+                       " (answer its open questions in plan.md, then `orch sync`)") if t["status"] == "needs-answer" else ""))
         for tid in args:
             t = st["tasks"][tid]
             t["go"] = True
@@ -7376,6 +7782,13 @@ def cmd_fix(args):
         sec += [f"Goal: {text}", f"Why: the developer asked for this after {tid} landed.", "Acceptance criteria:",
                 f"- {text}", f"- nothing else that {tid} built changes, and the check command passes",
                 "Open questions:", "- none", ""]
+        # the same skills as Mn (the set it was built with), plus any the fix's own words match (6.52.0)
+        keep = [dict(c, **{"from": "plan"}) for c in milestone_skills(st, tid)]
+        extra = [c for c in resolve_skills("\n".join(sec))[0] if c["name"] not in {k["name"] for k in keep}]
+        fix_skills = keep + extra
+        if fix_skills:
+            sec.insert(next(i for i, x in enumerate(sec) if x.startswith("Goal:")),
+                       "Skills: " + ", ".join(c["name"] for c in fix_skills))
         body = plan.read_text()
         plan.write_text(body.rstrip("\n") + "\n\n" + "\n".join(sec))
         st["order"].append(new)
@@ -7390,6 +7803,8 @@ def cmd_fix(args):
         for k in ("profile", "pcheck"):          # what `orch sync` gives it from the Profile: line
             if t.get(k):
                 st["tasks"][new][k] = t[k]
+        if fix_skills:
+            st["tasks"][new]["skills"] = fix_skills
         if who:
             st["tasks"][new]["assign"] = who
         story_note(st, f"{new} added: a follow-up to {tid} (\"{text[:200]}\"), sent to {who or 'the next free coder'}")
@@ -7488,6 +7903,8 @@ def say_line(st, e):
             return f"{name} is finished but has a risky change, so the lead reads it before it lands: {text}."
         return f"{name} is finished but waits for your OK, because it has a risky change: {text}."
     if k == "needs-answer":
+        if text.startswith("SKILL-MISSING"):
+            return f"{name} can't start yet: a skill it needs can't be handed to the coder: {text}."
         return f"{name} can't start yet: the plan has open questions only you can answer."
     if k == "escalated":
         return f"{name} moved to a stronger model: {text}."
@@ -10903,7 +11320,7 @@ def view_model(st=None, recent=40):
                     "cached": tacct["lead"]["cached"], "out": tacct["lead"]["out"]}},
         "usage": {"total": _usage_sum([u for v in by_model.values() for u in v]),
                   "by_model": {k: _usage_sum(v) for k, v in by_model.items()}},
-        "milestones": ms, "agents": agents, "agent_tokens": atok,
+        "milestones": ms, "agents": agents, "agent_tokens": atok, "skills": _safe_skills_view(st),
         "lead": ({"name": st["lead"]["name"], "unread": len(unread_events(st)),
                   "open": len([e for e in st.get("lead_events", []) if event_open(st, e)])} if st.get("lead") else None),
         "recent": view_events(recent)[::-1],
@@ -11946,6 +12363,9 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
     if tab == "t" or (tab is None and at):
         out.append("")
         tokens_part()
+    if tab == "s":
+        out.append("")
+        skills_part(vm, out, c, cut, width)
     if tab in (None, "m") and vm.get("recent"):
         out += ["", c("d", "LAST EVENTS")]
         for e in vm["recent"][:6]:
@@ -11953,12 +12373,50 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
                        + (c("d", f"  {cut(e.get('why') or '', 50)}") if e.get("why") else ""))
     keys = {None: "[↑↓] pick  [enter] a milestone's changed files / an agent's details  [f] changed files  "
                   "[w] web view  [q] close",
-            "m": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] changed files  [f] files  [w] web  [q] close",
-            "a": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] details ([j] there: jump to that agent)  [f] files  [w] web  "
+            "m": "[tab ←→ 1-4] switch  [↑↓] pick  [enter] changed files  [f] files  [w] web  [q] close",
+            "a": "[tab ←→ 1-4] switch  [↑↓] pick  [enter] details ([j] there: jump to that agent)  [f] files  [w] web  "
                  "[q] close",
-            "t": "[tab ←→ 1-3] switch  [↑↓] pick  [enter] that agent's details  [f] files  [w] web  [q] close"}[tab]
+            "t": "[tab ←→ 1-4] switch  [↑↓] pick  [enter] that agent's details  [f] files  [w] web  [q] close",
+            "s": "[tab ←→ 1-4] switch  [f] files  [w] web  [q] close"}[tab]
     foot = (["", c("a", note)] if note else []) + ["", c("d", keys)]
     return BoardLines(out + foot, foot=len(foot))
+
+
+def skills_part(vm, out, c, cut, width):
+    """The board's Skills tab: this repo's skills, relevant / available, then what is missing (6.52.0)."""
+    sv = vm.get("skills") or {}
+    rows = sv.get("list") or []
+    if not rows:
+        out.append(c("d", "No skills in this repo (`orch lead onboard` can propose some from its code)."))
+    else:
+        out.append(c("d", f"this repo's skills ({len(rows)}): relevant = a milestone of this run uses it"))
+    for r in sorted(rows, key=lambda r: (r["status"] != "relevant", r["name"])):
+        col = "g" if r["status"] == "relevant" else "d"
+        tag = (" [clashes with orch]" if r["clash"] else " [empty: almost nothing in it]" if r.get("empty")
+               else " [general]" if r["general"] else "")
+        out.append(c(col, "● " if r["status"] == "relevant" else "○ ") + c("B", r["name"]) + c("d", tag)
+                   + "  " + c(col, r["status"]) + c("d", "  " + cut(r["path"], max(10, width - len(r["name"]) - 30))))
+        out.append(c("d", "    for: ") + cut(r["purpose"] or "(no description)", width - 10))
+        if r["covers"]:
+            out.append(c("d", "    covers: ") + cut(", ".join(r["covers"]), width - 13))
+        if r["used"]:
+            out.append(c("d", "    used by: ") + cut(", ".join(
+                u["task"] + (f" ({u['from']}: {u['why']})" if u["from"] == "auto" else f" ({u['from']})")
+                for u in r["used"]), width - 14))
+        if sv.get("agents"):
+            no = [k for k in sv["agents"] if k not in r["sees"]]
+            out.append(c("d", "    loads by itself: ") + cut((", ".join(r["sees"]) or "none")
+                       + (f"; {', '.join(no)} get its path in the task" if no else ""), width - 21))
+    if sv.get("missing") or sv.get("gaps"):
+        out += ["", c("r", "MISSING")]
+        for m in sv.get("missing") or []:
+            out.append(c("r", "✗ ") + cut(f"{m['task']} {m['name']}: {m['why']} (the milestone waits until it is fixed)",
+                                          width - 3))
+        for g in sv.get("gaps") or []:
+            out.append(c("a", "? ") + cut(f"{g['task']}: {g['what']} — `orch lead onboard` can propose a skill "
+                                          "(only with your OK)", width - 3))
+    if sv.get("outside"):
+        out.append(c("d", f"{sv['outside']} skill(s) linked from outside this repo are not listed."))
 
 
 class BoardLines(list):
@@ -12002,7 +12460,7 @@ def board_tree(vm):
     return rows
 
 
-BOARD_TABS = (("m", "Milestones"), ("a", "Agents"), ("t", "Tokens"))   # the live board's tabs (6.48.2)
+BOARD_TABS = (("m", "Milestones"), ("a", "Agents"), ("t", "Tokens"), ("s", "Skills"))   # the board's tabs (6.48.2, Skills 6.52.0)
 
 
 def board_rows(vm, tab=None):
@@ -12296,9 +12754,9 @@ def cmd_changes(args):
 
 
 def cmd_board(args):
-    """orch board [--once] [--tab milestones|agents|tokens] [--agent <name>] [--no-color] -> the run as text, redrawn
-    when it changes (for a herdr pane or popup). Three tabs under the top lines: Milestones, Agents, Tokens ([tab],
-    [←→] or 1-3). [f] or [enter] on a milestone opens its changed files, [enter] on a file its diff; q goes back one
+    """orch board [--once] [--tab milestones|agents|tokens|skills] [--agent <name>] [--no-color] -> the run as text, redrawn
+    when it changes (for a herdr pane or popup). Four tabs under the top lines: Milestones, Agents, Tokens, Skills ([tab],
+    [←→] or 1-4). [f] or [enter] on a milestone opens its changed files, [enter] on a file its diff; q goes back one
     screen. [enter] on an agent (Agents or Tokens tab) opens its details; [j] there jumps to its pane, and in the
     board popup (prefix+a) also closes the popup. --once --agent <name> prints one agent's details."""
     # live needs a keyboard and a screen: with stdin or stdout not a terminal, draw once (termios would fail)
@@ -12308,7 +12766,7 @@ def cmd_board(args):
     if "--tab" in args:
         want = (args[args.index("--tab") + 1:] or [""])[0].lower()
         tab = next((k for k, w in BOARD_TABS if want in (k, w.lower())), None) or \
-            die("usage: orch board [--once] [--tab milestones|agents|tokens]")
+            die("usage: orch board [--once] [--tab milestones|agents|tokens|skills]")
     if once:
         vm, cols = view_model(), shutil.get_terminal_size((100, 40)).columns
         if "--agent" in args:
@@ -12436,7 +12894,7 @@ def cmd_board(args):
                 closed_by = repr(key)
                 break
             tabs = [k for k, _ in BOARD_TABS]
-            to = {"1": 0, "2": 1, "3": 2}.get(key)
+            to = {"1": 0, "2": 1, "3": 2, "4": 3}.get(key)
             if to is None and key in ("\t", RIGHT, "\x1b[Z", LEFT):
                 to = (tabs.index(tab) + (1 if key in ("\t", RIGHT) else -1)) % len(tabs)
             if to is not None:
@@ -12580,8 +13038,8 @@ USAGE = """usage: orch <command> [args]
                            "needs you" alert, time and cost, replay. --lan: also from your phone, with a secret link
   view stop|status|herdr-config|plugin link|key|unlink|refresh|app link|unlink
                            stop it / show its link / sidebar lines for herdr's config / the optional herdr plugin
-  board [--once] [--tab milestones|agents|tokens] [--agent <name>]   the run as text, redrawn when it changes: for
-                           a herdr pane or popup (any terminal); tabs Milestones, Agents, Tokens ([tab], [←→] or 1-3);
+  board [--once] [--tab milestones|agents|tokens|skills] [--agent <name>]   the run as text, redrawn when it changes: for
+                           a herdr pane or popup (any terminal); tabs Milestones, Agents, Tokens, Skills ([tab], [←→] or 1-4);
                            [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff;
                            [enter] on an agent its details (tokens, milestones), [j] there jumps to its pane
   changes [Mn [file]] [--json]  what each milestone changed: files with +/- counts, or one file's diff
@@ -12998,7 +13456,10 @@ def cmd_lead(args):
         print(f"herdr-orchestra {installed_version()} — lead playbook: onboard\n")
         print(picker_note(lead_kind()), end="")
         print("WHAT ORCH FOUND (`orch onboard --json` has all of it):")
-        print("\n".join("  " + l for l in onboard_report_lines(r)) + "\n")
+        gaps = skill_gaps(root)
+        print("\n".join("  " + l for l in onboard_report_lines(r))
+              + ("\n  Skill gaps (the plan's): " + "; ".join(f"{m}: {w}" for m, w in gaps) if gaps else "")
+              + "\n")
         print(pb.read_text(), end="")
         return
     if sub == "check":
@@ -14201,7 +14662,9 @@ Answer two questions, separately:
   - input validation: input from users, requests, files or other services is checked before it reaches a database
     query, a shell command, a file path, HTML or a redirect (injection, path traversal, XSS).
 - `rules`: does it follow the project's written rules: the task file's "Project rules" (coding rules file, decisions,
-  words), or AGENTS.md / CLAUDE.md? Only written rules count; name the rule it breaks.
+  words), or AGENTS.md / CLAUDE.md? Only written rules count; name the rule it breaks. The skills in the task file
+  ("Skills for this step", and any for the reviewer) are written rules too: open each SKILL.md and check the change
+  follows it (`[rules: skill <name>: <its instruction>]`); one you can't open is a BLOCKER.
 Don't report what the check command (lint, types, tests) already catches.
 
 Reply with one line per finding, most serious first:

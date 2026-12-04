@@ -2234,12 +2234,12 @@ i = o.rfind("orch board · agent")
 sys.exit(0 if i >= 0 and "›" in o and "[3 Tokens]" in o[i:] and o.rstrip().endswith("EXIT 0") else 1)
 PY'
 out=$(PATH="$ROOT/bin:$PATH" $INPTY '3|\t|\x1b[D|\x1b[D|q' 1.5 6 "$ORCH" board)
-check "the live board opens on Milestones; 3 shows Tokens, Tab goes round to Milestones, ← back to Tokens and Agents" 'python3 - "$out" <<PY
+check "the live board opens on Milestones; 3 shows Tokens, Tab goes on to Skills, ← back to Tokens and Agents" 'python3 - "$out" <<PY
 import re, sys
 o = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", sys.argv[1])
-seen = [m.group(1) for m in re.finditer(r"\[(\d) (?:Milestones|Agents|Tokens)\]", o)]
+seen = [m.group(1) for m in re.finditer(r"\[(\d) (?:Milestones|Agents|Tokens|Skills)\]", o)]
 order = [s for i, s in enumerate(seen) if i == 0 or seen[i - 1] != s]
-sys.exit(0 if order[:5] == ["1", "3", "1", "3", "2"] and o.rstrip().endswith("EXIT 0") else 1)
+sys.exit(0 if order[:5] == ["1", "3", "4", "3", "2"] and o.rstrip().endswith("EXIT 0") else 1)
 PY'
 out=$(PATH="$ROOT/bin:$PATH" $INPTY '2|\x1b[C|1|f|q|q' 1.5 7 "$ORCH" board)
 check "…→ moves to the next tab; f still opens the changed files from any tab, q comes back" '[[ "$out" == *"[3 Tokens]"* && "$out" == *"[1 Milestones]"* && "$out" == *"orch board · changed files"* && "$out" == *"EXIT 0" ]]'
@@ -2777,7 +2777,7 @@ git add -A && git commit -qm skills
 out=$(OB onboard --json)
 check "skills already there: only the real gaps (Codex can't see them, no commands written down), clash listed" 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); ids=[g[\"id\"] for g in r[\"gaps\"]]; assert r[\"decide\"]==\"gaps\" and \"link:codex\" in ids and \"link:agy\" not in ids and \"commands\" in ids and \"skills\" not in ids and \"agents-md\" not in ids and list(r[\"clash\"])==[\"using-git-worktrees\"] and r[\"agents\"][\"agy\"][\"sees\"]==2 and r[\"agents\"][\"codex\"][\"sees\"]==0, r" "$out"'
 OBT(){ OB onboard --json "$@" | python3 -c "import json,sys; r=json.load(sys.stdin); print(sorted(r['agents']), sorted(g['id'] for g in r['gaps']), r['not_in_team'])"; }
-check "a Codex lead with no other agent open: only Codex is checked and named, Antigravity (installed) left out" '[ "$(ORCH_AGENT=codex OBT)" = "['"'"'codex'"'"'] ['"'"'clash'"'"', '"'"'commands'"'"', '"'"'link:codex'"'"'] ['"'"'agy'"'"', '"'"'claude'"'"', '"'"'hermes'"'"']" ]'
+check "a Codex lead with no other agent open: only Codex is checked and named, Antigravity (installed) left out" '[ "$(ORCH_AGENT=codex OBT)" = "['"'"'codex'"'"'] ['"'"'clash'"'"', '"'"'commands'"'"', '"'"'empty-skills'"'"', '"'"'link:codex'"'"'] ['"'"'agy'"'"', '"'"'claude'"'"', '"'"'hermes'"'"']" ]'
 check "an Antigravity lead that already sees the skills: no link offered for Codex, which is not in the team" 'out=$(ORCH_AGENT=agy OBT); grep -q "^\[.agy.\] " <<<"$out" && ! grep -q "link:" <<<"$out"'
 out=$(ORCH_AGENT=agy OB lead onboard 2>&1)
 check "orch lead onboard says which agents are in the team and which were left out, and the playbook forbids naming others" 'grep -q "^  Agents in this team: agy (only these are checked and named; installed but not in this team, left out: claude, codex, hermes" <<<"$out" && ! grep -q "^  codex reads" <<<"$out" && ! grep -q "codex can.t see" <<<"$out" && grep -q "Name only the agents in this team" <<<"$out"'
@@ -2789,7 +2789,7 @@ check "inside herdr: the agents open on this repo are the team, an agent open on
 echo "$PWD/src" > "$FH/pane-w7:p2.cwd"
 check "…and an Antigravity pane in this repo joins it" 'HERDR_ENV=1 OBT | qgrep -q "^\[.agy., .codex.\]"'
 rm -f "$FH"/pane-w7*
-check "orch onboard skills lists them with what each is for, the clash marked" 'OB onboard skills | qgrep -q "^using-git-worktrees (.agent/skills/using-git-worktrees) \[clashes with orch in a run\]: Use when starting feature work: creates isolated git worktrees" && OB onboard skills | qgrep -q "^frontend-developer (.agent/skills/frontend-developer): Use when building screens"'
+check "orch onboard skills lists them with what each is for, the clash marked" 'OB onboard skills | qgrep -q "^using-git-worktrees (.agent/skills/using-git-worktrees) \[clashes with orch in a run\]: Use when starting feature work: creates isolated git worktrees" && OB onboard skills | qgrep -q "^frontend-developer (.agent/skills/frontend-developer) \[empty\]: Use when building screens"'
 out=$(OB onboard link .agents/skills .agent/skills 2>&1)
 check "orch onboard link: one relative folder link, so Codex sees the same skills (no copy)" 'grep -q "^LINKED .agents/skills -> .agent/skills" <<<"$out" && [ "$(readlink .agents/skills)" = "../.agent/skills" ] && OB onboard --json | python3 -c "import json,sys; r=json.load(sys.stdin); assert r[\"agents\"][\"codex\"][\"sees\"]==2 and len(r[\"skills\"])==2 and not any(g[\"id\"]==\"link:codex\" for g in r[\"gaps\"]), r"'
 check "…and never replaces a folder that is already there" '! OB onboard link .agents/skills .agent/skills >/dev/null 2>&1'
@@ -2815,7 +2815,7 @@ HOME="$OBH" timeout 120 "$ORCH" autopilot > "$WORK/onb.log" 2>&1; code=$?
 WT="$APP/../app-wt/claude-1"; T="$WT/.orch-task/M1/task.md"
 check "the run lands" '[ $code -eq 0 ] && [ "$(status_of M1)" = merged ]'
 check "the coder's folder gets what stayed on this machine (links), and git there stays clean of it" '[ -L "$WT/.agent/skills/supabase-changes" ] && [ -f "$WT/.agent/skills/supabase-changes/SKILL.md" ] && [ "$(readlink "$WT/.agents/skills")" = "../.agent/skills" ] && [ -z "$(git -C "$WT" status --porcelain -- .agent .agents)" ] && ! git log --all --name-only --format= | qgrep -q "supabase-changes"'
-check "task file: the milestone's skills with what each is for, the clash note, the onboard notes; Skills line not repeated" 'grep -q "^## Skills for this step" "$T" && grep -q "^- frontend-developer (.agent/skills/frontend-developer): Use when building screens" "$T" && grep -q "^- supabase-changes (.agent/skills/supabase-changes): Use when adding a table" "$T" && grep -q "^## Skills orch does for you" "$T" && grep -q "^- using-git-worktrees: it makes its own git worktree" "$T" && grep -q "^## Project notes (orch onboard)" "$T" && grep -q "^Tests: npm test (Vitest)" "$T" && ! grep -q "^Skills:" "$T" && python3 -c "import json,sys; assert json.load(open(sys.argv[1]))[\"skills\"]==[\"frontend-developer\",\"supabase-changes\"]" "$WT/.orch-task/M1/task.json"'
+check "task file: the milestone's skills with what each is for, the clash note, the onboard notes; Skills line not repeated" 'grep -q "^## Skills for this step" "$T" && grep -q "^- frontend-developer (.agent/skills/frontend-developer/SKILL.md): Use when building screens" "$T" && grep -q "^- supabase-changes (.agent/skills/supabase-changes/SKILL.md): Use when adding a table" "$T" && grep -q "^## Skills orch does for you" "$T" && grep -q "^- using-git-worktrees: it makes its own git worktree" "$T" && grep -q "^## Project notes (orch onboard)" "$T" && grep -q "^Tests: npm test (Vitest)" "$T" && ! grep -q "^Skills:" "$T" && python3 -c "import json,sys; assert json.load(open(sys.argv[1]))[\"skills\"]==[\"frontend-developer\",\"supabase-changes\"]" "$WT/.orch-task/M1/task.json"'
 newrepo onb2
 printf '{"devDependencies":{"vitest":"1"},"scripts":{"test":"vitest"}}\n' > package.json; git add -A; git commit -qm pkg
 OB onboard skip >/dev/null
@@ -3376,14 +3376,14 @@ assert t[\"M2\"][\"profile\"]==\"api\" and t[\"M2\"][\"role\"]==\"api person who
 assert \"profile\" not in t[\"M3\"] and t[\"M3\"][\"role\"]==\"\"
 "'
 T=$(prof_task M1)
-check "coder brief: the role, the profile's folders and house rules, its personal skill (Claude reads it itself), its check" 'grep -q "^For this task you are: \*\*senior frontend engineer with a designer.s eye\*\*\.$" <<<"$T" && grep -q "^House rules for this part of the repo (profile .web.; the review checks them). Your folders: apps/web/ (ask before you change anything outside them)." <<<"$T" && grep -q "^- New screens go in apps/web/src/features/<feature>/, like the others$" <<<"$T" && grep -q "^- react-patterns (your tool lists it): Use when writing React components$" <<<"$T" && grep -q "^.cd apps/web && true.$" <<<"$T" && ! grep -q "^Profile:" <<<"$T" && ! grep -q "profile .api." <<<"$T" && ! grep -q "For the reviewer" <<<"$T"'
+check "coder brief: the role, the profile's folders and house rules, its personal skill (Claude reads it itself), its check" 'grep -q "^For this task you are: \*\*senior frontend engineer with a designer.s eye\*\*\.$" <<<"$T" && grep -q "^House rules for this part of the repo (profile .web.; the review checks them). Your folders: apps/web/ (ask before you change anything outside them)." <<<"$T" && grep -q "^- New screens go in apps/web/src/features/<feature>/, like the others$" <<<"$T" && grep -q "^- react-patterns (your tool lists it; .*/react-patterns/SKILL.md): Use when writing React components$" <<<"$T" && grep -q "^.cd apps/web && true.$" <<<"$T" && ! grep -q "^Profile:" <<<"$T" && ! grep -q "profile .api." <<<"$T" && ! grep -q "For the reviewer" <<<"$T"'
 stpy "st['workers']['claude-1']['kind'] = 'codex'"; T=$(prof_task M1); stpy "st['workers']['claude-1']['kind'] = 'claude'"
 check "a coder whose tool doesn't read that folder (Codex) is given the file to open" 'grep -q "^- react-patterns: open $PH/.claude/skills/react-patterns/SKILL.md and follow it: Use when writing React components$" <<<"$T"'
 T=$(prof_task M2)
-check "the milestone's own Role and Skills win over the profile's; its house rules still come" 'grep -q "^For this task you are: \*\*api person who writes tests\*\*\.$" <<<"$T" && grep -q "^- react-patterns-none (not found in this repo)$" <<<"$T" && ! grep -q "ghost-skill" <<<"$T" && grep -q "^- Reuse components from packages/ui$" <<<"$T"'
+check "the milestone's own Role and Skills win over the profile's; its house rules still come" 'grep -q "^For this task you are: \*\*api person who writes tests\*\*\.$" <<<"$T" && grep -q "^- react-patterns-none: SKILL-MISSING (not in this repo): tell the lead" <<<"$T" && ! grep -q "ghost-skill" <<<"$T" && grep -q "^- Reuse components from packages/ui$" <<<"$T"'
 check "Profile: none skips the profile: the brief is the one from before" '[ "$(prof_task M3)" = "$base3" ]'
 rm -rf .orchestrate/review; stpy "st['tasks']['M1']['status'] = 'awaiting-review'; st['tasks']['M1']['review_round'] = 0; st['reviewer_busy'] = None"; PO review M1 >/dev/null 2>&1; R=$(cat .orchestrate/review/M1/review-task-1.md)
-check "every review gets the reviewer profile and the milestone profile's Review points, through the one reviewer" 'grep -q "^This project.s reviewer profile: review as strict reviewer. Check these in every review:$" <<<"$R" && grep -q "^- Every new API route has a test that calls it$" <<<"$R" && grep -q "^Also check for this part (profile .web.):$" <<<"$R" && grep -q "^- keyboard access$" <<<"$R" && grep -q "the house rules of profile .web. in task.md, the reviewer profile above?" <<<"$R"'
+check "every review gets the reviewer profile and the milestone profile's Review points, through the one reviewer" 'grep -q "^This project.s reviewer profile: review as strict reviewer. Check these in every review:$" <<<"$R" && grep -q "^- Every new API route has a test that calls it$" <<<"$R" && grep -q "^Also check for this part (profile .web.):$" <<<"$R" && grep -q "^- keyboard access$" <<<"$R" && grep -q "the house rules of profile .web. in task.md, the reviewer profile above, the skills listed above" <<<"$R"'
 rm -rf .orchestrate/review; stpy "st['tasks']['M3']['status'] = 'awaiting-review'; st['tasks']['M3']['review_round'] = 0; st['reviewer_busy'] = None"; PO review M3 >/dev/null 2>&1; R=$(cat .orchestrate/review/M3/review-task-1.md)
 check "…also for a milestone with Profile: none (the reviewer profile is for every review)" 'grep -q "^- Every new API route has a test that calls it$" <<<"$R" && ! grep -q "Also check for this part" <<<"$R"'
 stpy "st['orch_mode'] = 'subagent'; st['tasks']['M1']['review'] = True"; T=$(prof_task M1); stpy "st['orch_mode'] = 'panes'"
@@ -3391,7 +3391,7 @@ check "Pi subagent mode: the reviewer reads only the task file, so the reviewer 
 out=$(ORCH_ONBOARD=0 PO lead plan 2>&1)
 check "orch lead plan lists the profiles and how to use them (only in the first part)" 'grep -q "^AGENT PROFILES (.orchestrate/profiles.md): web (apps/web/), api (apps/api/, apps/gone/), empty; .reviewer. goes into every review by itself.$" <<<"$out" && grep -q "No line or .Profile: none. = no profile." <<<"$out" && ! ORCH_ONBOARD=0 PO lead plan full 2>&1 | qgrep -q "AGENT PROFILES"'
 mv .orchestrate/profiles.md "$WORK/profiles.keep"
-check "no profiles file: orch lead plan and the review are exactly as before" '[ "$(ORCH_ONBOARD=0 PO lead plan 2>&1)" = "$baselp" ] && printf "${PRP/PROFILE1/Profile: none}" | sed "s/^Profile: api$/Profile: none/" > .orchestrate/plan.md && PO sync >/dev/null 2>&1 && rm -rf .orchestrate/review && stpy "st[\"tasks\"][\"M1\"][\"status\"] = \"awaiting-review\"; st[\"tasks\"][\"M1\"][\"review_round\"] = 0; st[\"reviewer_busy\"] = None" && { PO review M1 >/dev/null 2>&1; true; } && [ "$(cat .orchestrate/review/M1/review-task-1.md)" = "$baser" ]'
+check "no profiles file: orch lead plan and the review are exactly as before" '[ "$(ORCH_ONBOARD=0 PO lead plan 2>&1)" = "$baselp" ] && rm -f .orch-task/M1/task.json && printf "${PRP/PROFILE1/Profile: none}" | sed "s/^Profile: api$/Profile: none/" > .orchestrate/plan.md && PO sync >/dev/null 2>&1 && rm -rf .orchestrate/review && stpy "st[\"tasks\"][\"M1\"][\"status\"] = \"awaiting-review\"; st[\"tasks\"][\"M1\"][\"review_round\"] = 0; st[\"reviewer_busy\"] = None" && { PO review M1 >/dev/null 2>&1; true; } && [ "$(cat .orchestrate/review/M1/review-task-1.md)" = "$baser" ]'
 out=$(PO onboard 2>&1)
 check "onboard suggests only the parts this repo has, with folder and check, plus reviewer; nothing written" 'grep -q "^Profiles you could add (.orchestrate/profiles.md, only on this machine; none yet):" <<<"$out" && grep -q "^  - api: apps/api/; Hono; check .cd apps/api && pnpm test.$" <<<"$out" && grep -q "^  - web: apps/web/; React; check .cd apps/web && pnpm test.$" <<<"$out" && grep -q "^  - database: supabase/migrations/; migrations in supabase/migrations$" <<<"$out" && grep -q "^  - infra: .github/workflows/; CI and deployment files$" <<<"$out" && grep -q "^  - reviewer: goes into every review$" <<<"$out" && ! grep -q "^  - tests:" <<<"$out" && [ ! -e .orchestrate/profiles.md ]'
 check "onboard points at an AGENTS.md line about one part only, and leaves AGENTS.md alone" 'grep -q "^  - web (AGENTS.md): - In apps/web, every page uses the Layout component$" <<<"$out" && ! grep -q "Use pnpm, not npm" <<<"$out" && [ -z "$(git status --porcelain AGENTS.md)" ]'
@@ -3439,7 +3439,7 @@ printf '{"version":2,"plugins":{"design@mkt":[{"scope":"user","installPath":"%s"
 T=$(p2_task M1 claude)
 check "plugin skill: installed_plugins.json decides the copy; Claude is only told it has it when the plugin is turned on" 'grep -q "^- plugin:design:ui: open $PB/cache/mkt/design/1.9.0/skills/ui/SKILL.md and follow it" <<<"$T"'
 echo '{"enabledPlugins":{"design@mkt":true}}' > "$PH2/.claude/settings.json"; T=$(p2_task M1 claude)
-check "…turned on: named the way Claude lists it (design:ui)" 'grep -q "^- design:ui (your tool lists it): cache 1.9.0$" <<<"$T"'
+check "…turned on: named the way Claude lists it (design:ui)" 'grep -q "^- design:ui (your tool lists it; .*/ui/SKILL.md): cache 1.9.0$" <<<"$T"'
 stpy "st['tasks']['M1']['status'] = 'merged'"
 out=$(P2 fix M1 "make the button blue" 2>&1)
 check "orch fix: the follow-up milestone keeps the Profile line" 'grep -q "^FIX M2" <<<"$out" && sed -n "/^## \[x\] M2/,\$p" .orchestrate/plan.md | qgrep -q "^Profile: web$" && python3 -c "
@@ -3625,6 +3625,83 @@ mk worker/requirements.txt 'x\n'; mk worker/tasks.py 'x = 1\n'
 O=$(parts_of)
 check "imports: an alias or relative path into the component's own folder is not a link; into another component it is" 'grep -q "^a=a/=React, uses shared$" <<<"$O" && grep -q "^shared=shared/=shared code, used by a, b$" <<<"$O"'
 check "a dynamic import or a match by name only is said as a guess (maybe), never as a fact" 'grep -q "^b=b/=uses shared, maybe uses core$" <<<"$O" && grep -q "^c=c/=Python, maybe uses worker$" <<<"$O" && grep -q "^core=core/=maybe used by b$" <<<"$O"'
+cd "$WORK" || exit
+
+echo "77. skills through the whole task: orch reads each SKILL.md, adds the matching ones, the same set in fixes, orch fix and reviews; the reviewer checks them; a missing skill stops the milestone; the board's Skills tab"
+newrepo skl
+mkdir -p src/app src/components/ui .agents/skills/frontend-development .agents/skills/design-system .agents/skills/accessibility "$WORK/outside/ext-skill"
+touch src/app/.keep src/components/ui/.keep
+printf -- '---\nname: frontend-development\ndescription: Use when building pages and screens\n---\n# Frontend\n## Pages\nPages go in src/app/** (Next.js app router). Use server components.\n## Data\nFetch with TanStack Query.\n' > .agents/skills/frontend-development/SKILL.md
+printf -- '---\nname: design-system\ndescription: Use our UI kit\n---\n# Design system\n## Components\nReuse the components in src/components/ui. Colours come from Tailwind tokens.\n' > .agents/skills/design-system/SKILL.md
+printf -- '---\nname: accessibility\ndescription: Make every screen usable with a keyboard and a screen reader\n---\n# Accessibility\n## Keyboard\nEvery control is reachable by Tab.\n## Contrast\nText contrast at least 4.5:1.\n## Labels\nEvery input has a label.\n' > .agents/skills/accessibility/SKILL.md
+printf -- '---\nname: ext-skill\ndescription: from another repo\n---\nsrc/app/ pages\n' > "$WORK/outside/ext-skill/SKILL.md"
+ln -s "$WORK/outside/ext-skill" .agents/skills/ext-skill
+mkdir -p .agents/skills/ui-designer && printf -- '---\nname: ui-designer\ndescription: Use for every UI screen\n---\n# UI\nsrc/app\n' > .agents/skills/ui-designer/SKILL.md
+git add -A && git commit -qm skills
+out=$("$ORCH" onboard skills 2>&1)
+check "orch onboard skills: every skill with what its SKILL.md covers; one that names nothing concrete is [general]" 'grep -q "^accessibility (.agents/skills/accessibility) \[general\]: Make every screen usable .* (covers: Keyboard, Contrast, Labels)" <<<"$out" && grep -q "^frontend-development (.agents/skills/frontend-development): Use when building pages and screens (covers: Pages, Data)" <<<"$out" && grep -q "^\[general\]: names no path" <<<"$out"'
+SKP='# Plan: t\nBranch: feature/skl\nCheck command: test ! -f broken.txt\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: reviewer (agy)\n\n## [x] M2: Dashboard page\nDepends on: none\nLikely files: src/app/dashboard/page.tsx, src/components/ui/Chart.tsx, shared.txt, b.txt\nGoal: a dashboard with a chart\nAcceptance criteria:\n- it shows totals\nOpen questions:\n- none\n\n## [x] M3: Settings form\nDepends on: none\nSkills: accessibility\nLikely files: src/app/settings/page.tsx, c.txt\nGoal: a settings form\nAcceptance criteria:\n- it saves\nOpen questions:\n- none\n\n## [x] M5: Export\nDepends on: none\nSkills: none\nLikely files: src/app/export/page.tsx, e.txt\nGoal: an export button\nAcceptance criteria:\n- it exports\nOpen questions:\n- none\n'
+printf "$SKP" > .orchestrate/plan.md
+out=$("$ORCH" sync 2>&1)
+SKS(){ python3 -c "import json,sys; t=json.load(open('.orchestrate/state.json'))['tasks'].get(sys.argv[1],{}); print(' '.join(c['name']+':'+c['from'] for c in t.get('skills') or []) or '-')" "$1"; }
+check "no Skills: line: orch adds the skills whose SKILL.md covers the Likely files, though neither name says dashboard" '[ "$(SKS M2)" = "design-system:auto frontend-development:auto" ] && grep -q "^SKILLS M2: orch added design-system (covers src/components/ui; about Components), frontend-development (covers src/app)" <<<"$out"'
+check "an explicit Skills: line is kept as written; a strong match it left out is shown to the lead, never silent" '[ "$(SKS M3)" = "accessibility:plan" ] && grep -q "^SKILLS M3: also found frontend-development (covers src/app.*): open its SKILL.md and add it to Skills:, or write .(not <name>: <why>). there" <<<"$out"'
+check "a skill with almost nothing in its SKILL.md is never matched, whatever its name says; onboard skills marks it [empty]" '! grep -q "ui-designer" <<<"$(grep ^SKILLS <<<"$out")" && "$ORCH" onboard skills | qgrep -q "^ui-designer (.agents/skills/ui-designer) \[empty\]: Use for every UI screen"'
+check "Skills: none: nothing added, nothing suggested" '[ "$(SKS M5)" = "-" ] && ! grep -q "^SKILLS M5" <<<"$out"'
+check "a skill linked from outside the repo is never matched" '! grep -q "ext-skill" <<<"$(grep ^SKILLS <<<"$out")"'
+sed -i 's/^Skills: accessibility$/Skills: accessibility (not frontend-development: a form only)/' .orchestrate/plan.md
+out=$("$ORCH" sync 2>&1)
+check "(not <name>: <why>) records the lead's choice: no more hint, and the comment is not a skill name" '! grep -q "^SKILLS M3" <<<"$out" && [ "$(SKS M3)" = "accessibility:plan" ] && ! grep -q "M3 Skills: .* is not a skill" <<<"$out"'
+timeout 180 "$ORCH" autopilot > "$WORK/skl.log" 2>&1; code=$?
+WT="$APP/../app-wt/claude-1"
+check "the run lands" '[ $code -eq 0 ] && [ "$(status_of M2)$(status_of M3)$(status_of M5)" = mergedmergedmerged ]'
+T="$WT/.orch-task/M2/task.md"
+check "coder task: each skill with its SKILL.md, read before starting; orch says why it matched one" 'grep -q "^Before you start, open each SKILL.md below and follow it" "$T" && grep -q "^- frontend-development (.agents/skills/frontend-development/SKILL.md): Use when building pages and screens (orch matched it: covers src/app)$" "$T" && grep -q "^- design-system (.agents/skills/design-system/SKILL.md): Use our UI kit (orch matched it: covers src/components/ui; about Components)$" "$T"'
+check "task.json: the skills, and the result asks how each one was followed" 'python3 -c "import json,sys; j=json.load(open(sys.argv[1])); assert j[\"skills\"]==[\"design-system\",\"frontend-development\"] and j[\"result_format\"][\"skills\"][0][\"name\"]==\"<skill>\", j" "$WT/.orch-task/M2/task.json"'
+check "Skills: none: no skills block in the task" '! grep -q "^## Skills for this step" "$WT/.orch-task/M5/task.md" && python3 -c "import json,sys; j=json.load(open(sys.argv[1])); assert \"skills\" not in j and \"skills\" not in j[\"result_format\"]" "$WT/.orch-task/M5/task.json"'
+check "fix rounds keep the same skills: the reviewer's blocker fix (M2) and the failed-check fix (M3)" 'grep -q "^claude-1 <- Read .orch-task/M2/review-fix-1.md .* Keep following this milestone.s skills (task.md): design-system, frontend-development\.$" "$FH/prompts.log" && grep -q "^claude-1 <- Read .orch-task/M3/fix-1.md .* Keep following this milestone.s skills (task.md): accessibility\.$" "$FH/prompts.log" && ! grep -q "M5.*Keep following" "$FH/prompts.log"'
+R=.orchestrate/review/M2/review-task-1.md
+check "every review round gets the same skills with their SKILL.md, and checks the change follows them" '( for f in .orchestrate/review/M2/review-task-1.md .orchestrate/review/M2/review-task-2.md; do grep -q "^Skills the coder had to follow: open each SKILL.md and check the change against it:" "$f" && grep -q "^- frontend-development: .agents/skills/frontend-development/SKILL.md$" "$f" && grep -q "^- design-system: .agents/skills/design-system/SKILL.md$" "$f" && grep -q "the skills listed above (name a broken one in .rule. as .skill <name>: <its instruction>.)" "$f" || exit 1; done )'
+check "a milestone without skills: no skills lines in its review" '! grep -q "Skills the coder" .orchestrate/review/M5/review-task-1.md && ! grep -q "skills listed above" .orchestrate/review/M5/review-task-1.md'
+out=$("$ORCH" fix M2 "make the chart blue" 2>&1)
+NEWM=$(grep -oE "^FIX M[0-9]+" <<<"$out" | cut -d" " -f2)
+check "orch fix: the follow-up gets the skills its milestone was built with (in plan.md and saved)" '[ -n "$NEWM" ] && sed -n "/^## \[x\] $NEWM:/,\$p" .orchestrate/plan.md | qgrep -q "^Skills: design-system, frontend-development$" && [ "$(SKS "$NEWM")" = "design-system:plan frontend-development:plan" ]'
+"$ORCH" stop >/dev/null 2>&1
+out=$("$ORCH" board --once --tab skills 2>&1)
+check "board Skills tab: relevant (who uses it, why), available, general, what loads it by itself; nothing from outside the repo" 'grep -q "\[4 Skills\]" <<<"$out" && grep -q "● frontend-development  relevant" <<<"$out" && grep -q "used by: M2 (auto: covers src/app" <<<"$out" && grep -q "○ accessibility \[general\]  relevant\|● accessibility \[general\]  relevant" <<<"$out" && grep -q "loads by itself: none; agy, claude get its path in the task" <<<"$out" && ! grep -q "ext-skill" <<<"$out" && grep -q "1 skill(s) linked from outside this repo are not listed" <<<"$out"'
+# a missing skill: the milestone waits, the lead is told, dispatch refuses; fixed, it goes on
+newrepo skl2
+mkdir -p .agents/skills/web && printf -- '---\nname: web\ndescription: pages\n---\nx\n' > .agents/skills/web/SKILL.md
+printf '## web\nRole: web engineer\nOwns: src/\nSkills: web\nRules:\n- pages in src/pages\n' > .orchestrate/profiles.md
+printf '# Plan: t\nBranch: feature/skl2\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: reviewer (agy)\nLead: lead (claude)\n\n## [x] M1: Screen\nDepends on: none\nSkills: web, nope-skill\nLikely files: x.txt\nGoal: a screen\nAcceptance criteria:\n- it shows\nOpen questions:\n- none\n\n## [x] M2: Page\nDepends on: none\nProfile: web\nSkill gap: how this repo names its routes\nLikely files: src/p.txt\nGoal: a page\nAcceptance criteria:\n- it shows\nOpen questions:\n- none\n' > .orchestrate/plan.md
+out=$("$ORCH" sync 2>&1)
+check "a skill orch can't hand over stops its milestone (needs-answer, SKILL-MISSING), never silently skipped" 'grep -q "^WARN: M1 waits (SKILL-MISSING nope-skill: not in this repo)" <<<"$out" && [ "$(status_of M1)" = needs-answer ] && python3 -c "import json; t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"][\"M1\"]; assert t[\"reason\"].startswith(\"SKILL-MISSING nope-skill (not in this repo)\"), t[\"reason\"]"'
+check "a milestone that names a near-empty skill: sync warns the lead, the coder would get nothing from it" 'grep -q "^WARN: M1 Skills: web has almost nothing in its SKILL.md (1 words): the coder gets nothing from it" <<<"$out"'
+check "orch dispatch refuses it and says why" '! "$ORCH" dispatch M1 > "$WORK/skd.out" 2>&1 && grep -q "SKILL-MISSING nope-skill" "$WORK/skd.out"'
+check "a profile's skills come with the milestone; the plan's Skill gap is shown, and not sent to the coder" '[ "$(SKS M2)" = "web:profile" ] && grep -q "^SKILL GAP M2: how this repo names its routes (after the run, .orch lead onboard. can propose a skill for it; written only with the developer.s OK)" <<<"$out"'
+sed -i 's/^Skills: web, nope-skill$/Skills: web/' .orchestrate/plan.md
+"$ORCH" sync >/dev/null 2>&1
+check "…once the Skills: line is fixed, it is ready again" '[ "$(status_of M1)" = pending ]'
+out=$("$ORCH" board --once --tab skills 2>&1)
+check "board: the plan's skill gap is listed as missing" 'grep -q "^MISSING" <<<"$out" && grep -q "? M2: how this repo names its routes" <<<"$out"'
+check "orch lead onboard shows the plan's skill gaps and the empty skills (a gap, never \"covered\"), so a skill is proposed only for a real gap" 'out=$(HOME="$WORK/skl2-home" "$ORCH" lead onboard 2>&1); grep -q "^  Skill gaps (the plan.s): M2: how this repo names its routes" <<<"$out" && grep -q "^    - 1 skill(s) have almost nothing in their SKILL.md (a gap, not covered): web$" <<<"$out" && grep -q "A topic is covered only when you opened that skill.s SKILL.md" <<<"$out"'
+# the reviewer profile's own skills reach every review; the Pi reviewer is told to check skills
+printf '## reviewer\nRole: careful reviewer\nSkills: web\nRules:\n- no inline styles\n' >> .orchestrate/profiles.md
+out=$(python3 - "$ORCH" <<'PY'
+import importlib.machinery, importlib.util, sys, types
+loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+from pathlib import Path; m.ROOT = Path.cwd(); m.ORCH = m.ROOT / ".orchestrate"; m.STATE = m.ORCH / "state.json"
+import json; st = json.load(open(".orchestrate/state.json"))
+print("\n".join(m.reviewer_profile_lines(st, None))); print(m.PI_REVIEWER_BODY)
+PY
+)
+check "the reviewer profile's Skills: go into every review with their SKILL.md; the Pi reviewer opens the task's skills" 'grep -q "^Skills for every review (open each SKILL.md and use it):" <<<"$out" && grep -q "^- web: .agents/skills/web/SKILL.md$" <<<"$out" && grep -q "open each SKILL.md and check the change" <<<"$out"'
+# no skills in the repo: nothing changes (old plans keep working)
+newrepo skl3
+printf "$P1"'## [x] M1: Thing\nDepends on: none\nLikely files: a.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
+out=$("$ORCH" sync 2>&1)
+check "a repo without skills: no SKILLS lines, no skills saved" '! grep -q "^SKILL" <<<"$out" && [ "$(SKS M1)" = "-" ] && ! grep -q "\"skills\"" .orchestrate/state.json'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"
