@@ -2,6 +2,22 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.52.1] - 2026-12-04
+
+Onboard no longer says "fine" when something is missing. Everything it checks comes from the repo's own code, whatever its folders are called. Example: a repo with `frontend/`, `core/`, `worker/` and migrations, whose profiles.md has only `all`, `frontend` and `reviewer`, used to get "no gaps". Now it gets "3 profile(s) this repo's code needs are missing: core (core/), worker (worker/), database (schema_changes/)".
+
+- **Profiles follow the code:** every part and area of the repo without a profile is a gap. The profiles you already have are listed as yours (`Profiles you have: all, frontend, reviewer`) and never offered again; a profile that owns the part's folder counts, whatever its name.
+- **No folder names anywhere in orch's look at the code:** folders git ignores are skipped (whatever `.gitignore` says, instead of a fixed list like `node_modules`, `dist`, `venv`); a folder of tests only, an example that imports the repo's own package, and loose files that nothing imports are not components (instead of a fixed list like `scripts`, `docs`, `examples`); what a part does comes from what it imports, never its folder name; Dockerfiles, compose and CI files are found by what they say (`FROM ...`, `services:`, `jobs:`), whatever they are called. The playbook examples are generic too.
+- **Database, tests and infra found from the files, not folder names:** a migration (`0001_init.sql`, `V1__x.sql`, a Django `migrations.Migration`, an Alembic `def upgrade(`, a knex/TypeORM migration, `schema.prisma`), a Playwright or Cypress config or a test that imports them, a Dockerfile, compose file, CI workflow, Terraform, Helm chart or Kubernetes manifest. Offered in one-app repos too.
+- **Layers inside one app:** a single app (one Next.js + Supabase project) now gets a profile per layer its code has, found from what the files do: HTTP routes (`route.ts` exporting `GET`/`POST`, Express/FastAPI/Flask/Hono routers) → `api`, UI components (`.tsx` with JSX, `.vue`, `.svelte`) → `ui`, code that imports the MCP SDK → `mcp`. Each owns its real folders, whatever they are called. Before, a single app got only `all` and `reviewer`.
+- **Skills per profile:** a profile without a skill whose SKILL.md names its folder is a gap (`frontend + dashboard`), unless it says `(not <skill>: why)`. Only a skill that names this repo's folders covers a part: a general one (`frontend-developer`, which only says React) is still listed under `Skills that fit`, but the part stays a gap ("only general: frontend-developer"), so the lead proposes a skill about how this repo does it there.
+- **The onboard lead audits every area:** it reads a real file from each part or area, proposes one skill per uncovered part (the old cap of 3 is gone, each still needs your tick), and may add a profile for an area it found that orch didn't list.
+- **Checks:** a part without its own test command gets the repo's runner on its folder (`pytest core`, `go test ./svc/...`); with none at all, it is a gap. The rule files must name every command (`npm test` missing while `npm run lint` is there is a gap).
+- **Your profiles.md is checked:** a folder that is gone, a skill that is not in the repo, or an empty skill.
+- **Nothing dropped quietly:** an agent that sees only some of the skills is a gap (with the per-skill link), and parts over the limit of 8 are named.
+- **After setup:** `orch onboard done` and `skip` remember what was offered. Only something new in the code brings setup back to `/orch-plan` ("new since the last project setup: ..."). A setup from 6.52.0 or older is checked once more.
+- **Workspaces:** `/orch-plan` in a workspace checks each repo and says which need `orch lead onboard`; the workspace's profiles count for its repos.
+
 ## [6.52.0] - 2026-12-04
 
 Project skills now guide every step of a task: planning, the coder's job, every fix round, `orch fix` follow-ups and every review. orch reads what each skill actually says, not only its name.
