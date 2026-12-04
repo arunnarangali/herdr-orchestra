@@ -13,7 +13,7 @@ Task status flow (every change goes through move(), which checks TRANSITIONS)
   side states: needs-answer, paused, failed, conflict, needs-fix, held (waiting for `orch approve`, from the developer or, for some reasons, the lead), skipped
 Also: .orchestrate/events.jsonl (one line per transition), driver.lock (held by autopilot while it drives).
 """
-import atexit, contextlib, fcntl, fnmatch, hashlib, json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, time
+import atexit, contextlib, fcntl, fnmatch, hashlib, json, os, posixpath, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, time
 from pathlib import Path
 
 HERDR = os.environ.get("HERDR", "herdr")
@@ -6047,9 +6047,32 @@ def onboard_scan(root, reg=None, everyone=False):
             "part_lines": part_only_lines(root, prof_sugg)}
 
 
-APP_DIRS = ("frontend", "backend", "client", "server", "web", "api", "mobile", "admin")    # a part of the repo
-APP_PARENTS = ("apps", "services")                                                        # monorepo parts
-APP_MARKS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "src")
+# components: the parts of a repo found from what is in each folder (code, its own manifest, a Dockerfile, a
+# docker-compose service built from it), never from a list of folder names
+CODE_EXT = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".cs",
+            ".swift", ".vue", ".svelte", ".scala", ".ex", ".exs", ".dart"}
+MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "setup.py", "go.mod", "Cargo.toml", "pom.xml",
+             "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "mix.exs", "pubspec.yaml")
+# folders that hold helpers, docs or data, not a component: offered only when they are deployed (Dockerfile/compose)
+NOT_PARTS = {"docs", "doc", "scripts", "script", "tools", "templates", "examples", "example", "samples", "output",
+             "outputs", "data", "assets", "static", "public", "fixtures", "tests", "test", "e2e", "cypress", "notebooks",
+             "migrations", "config", "configs", "vendor", "third_party", "tmp", "logs", "bin", "brand", "infra",
+             "ops", "deploy", "terraform", "k8s", "helm", "charts"}
+PART_MIN_FILES = 5                           # a folder without a manifest or Dockerfile needs this much code
+PART_MAX = 8                                 # never offer more than this many part profiles (the biggest first)
+# what a component does, from the packages it imports and its name: (words in imports/deps, words in the name, does)
+PART_ROLES = (
+    (r"celery|dramatiq|\brq\b|bullmq|\bbull\b|\barq\b|kafka|pika|aio_pika|temporalio|sidekiq|apscheduler",
+     r"worker|jobs?|queue|tasks?", "background jobs"),
+    (r"qdrant|pinecone|chromadb|weaviate|faiss|pgvector|elasticsearch|opensearch|llama_index|llama-index|milvus",
+     r"retriev|search|rag|index", "search and retrieval"),
+    (r"airflow|prefect|dagster|luigi|apache_beam|airbyte", r"pipe|etl|ingest|flow", "data pipeline"),
+    (r"pypdf|pdfplumber|pymupdf|fitz|unstructured|docx|tesseract|pdfminer|textract", r"^doc", "document processing"),
+    (r"fastapi|flask|django|express|hono|fastify|@nestjs|starlette|gin-gonic|actix|axum|\bkoa\b", r"api|server|backend",
+     "HTTP API"),
+    (r"openai|anthropic|google\.genai|google-genai|generativeai|langchain|litellm", r"llm|agent|ai", "AI model calls"),
+)
+API_STACKS = {"NestJS", "Express", "Fastify", "Hono", "Django", "FastAPI", "Flask"}
 DB_DIRS = ("supabase/migrations", "prisma/migrations", "db/migrations", "migrations", "alembic", "prisma")
 SKIP_WALK = {"node_modules", ".git", ".orchestrate", "dist", "build", ".next", "vendor", "target", ".venv", "venv"}
 
@@ -6109,6 +6132,317 @@ def paid_keys(root, rels=("",)):
     return out
 
 
+JS_EXT = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"}
+# import lines: (regex, kind). kinds ending in "dyn" are loaded at run time (a guess, never a fact)
+IMPORT_RES = {
+    "py": ((re.compile(r"^[ \t]*from[ \t]+(\.*[\w.]*)[ \t]+import\b", re.M), "py"),
+           (re.compile(r"^[ \t]*import[ \t]+([\w.]+(?:[ \t]*,[ \t]*[\w.]+)*)", re.M), "py"),
+           (re.compile(r"(?:import_module|__import__)\(\s*['\"]([\w.]+)['\"]"), "pydyn")),
+    "js": ((re.compile(r"\bfrom\s*['\"]([^'\"\n]+)['\"]|^[ \t]*import\s*['\"]([^'\"\n]+)['\"]|\brequire\(\s*['\"]([^'\"\n]+)['\"]",
+                       re.M), "js"),
+           (re.compile(r"\bimport\(\s*['\"]([^'\"\n]+)['\"]"), "jsdyn")),
+    "go": ((re.compile(r"^[ \t]*(?:import[ \t]+)?(?:[\w.]+[ \t]+)?\"([\w.-]+(?:/[\w.-]+)+)\"", re.M), "go"),),
+}
+START_SKIP = re.compile(r"lint|format|test|type|check|build|clean|prettier|prepare|install|release|docs?$")
+
+
+def _part_facts(d, root=None):
+    """What one folder holds: (code files, its dependencies and imports as text, has an entry point, has tests, its
+    code's imports [(file path from root, import, kind)])."""
+    n, text, entry, tests, seen, imps = 0, "", False, False, 0, []
+    root = Path(root or d)
+    for f in MANIFESTS:
+        with contextlib.suppress(Exception):
+            text += (d / f).read_text(errors="replace")[:20000].lower() + "\n"
+    for cur, dirs, files in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if x not in SKIP_WALK and not x.startswith(".") and x != "__pycache__")
+        if cur.count(os.sep) - str(d).count(os.sep) > 5:
+            dirs[:] = []
+        for fn in sorted(files):
+            ext = os.path.splitext(fn)[1]
+            if ext not in CODE_EXT:
+                continue
+            n += 1
+            low = fn.lower()
+            entry = entry or low.split(".")[0] in ("main", "app", "server", "index", "manage", "worker", "cli",
+                                                  "__main__", "wsgi", "asgi")
+            tests = tests or low.startswith("test_") or ".test." in low or ".spec." in low or low.endswith("_test.go")
+            kind = "py" if ext == ".py" else "js" if ext in JS_EXT else "go" if ext == ".go" else ""
+            if kind and seen < 200:           # the imports of the first files are enough to tell what it uses
+                seen += 1
+                with contextlib.suppress(Exception):
+                    with open(os.path.join(cur, fn), errors="replace") as fh:
+                        head = fh.read(4000)
+                    fr = os.path.relpath(os.path.join(cur, fn), root).replace(os.sep, "/")
+                    for rx, k in IMPORT_RES[kind]:
+                        for m in rx.findall(head):
+                            for spec in ([m] if isinstance(m, str) else [x for x in m if x]):
+                                for s in (spec.split(",") if k == "py" and not spec.startswith(".") else [spec]):
+                                    if s.strip():
+                                        imps.append((fr, s.strip(), k))
+            if n >= 3000:
+                break
+        if n >= 3000:
+            break
+    text += " ".join(s.lower() for _, s, _ in imps)
+    return n, text, entry, tests, imps
+
+
+def compose_contexts(root):
+    """Folders a docker-compose file builds a service from (`build: ./worker`, `context: ./services/core`)."""
+    out = set()
+    for f in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "docker-compose.override.yml"):
+        with contextlib.suppress(Exception):
+            for m in re.findall(r"^[ \t]*(?:build|context):[ \t]*['\"]?(?:\./)?([\w./-]+)", (Path(root) / f).read_text(),
+                                re.M):
+                m = m.rstrip("/")
+                if m and m not in (".", "..") and not m.startswith("../"):
+                    out.add(m)
+    return out
+
+
+def _root_app(root):
+    """True when the repo root is itself one app (its own manifest with code dependencies), not a monorepo root: then
+    a folder without its own manifest or Dockerfile is a folder of that app, not a component."""
+    if any((root / f).exists() for f in ("pnpm-workspace.yaml", "lerna.json", "nx.json", "turbo.json", "go.work",
+                                         "rush.json")):
+        return False
+    for f in ("Cargo.toml", "pyproject.toml"):
+        with contextlib.suppress(Exception):
+            if re.search(r"^\[(?:workspace|tool\.uv\.workspace)\]", (root / f).read_text(errors="replace"), re.M):
+                return False
+    if (root / "package.json").exists():
+        with contextlib.suppress(Exception):
+            pj = json.loads((root / "package.json").read_text())
+            if not pj.get("workspaces") and (pj.get("dependencies") or pj.get("main") or pj.get("bin")):
+                return True
+    return any((root / m).exists() for m in MANIFESTS if m != "package.json")
+
+
+def _started_dirs(root):
+    """Top-level folders the root project starts on their own: named in a start-like package.json script, a Procfile
+    line or a pyproject script (`worker = "worker.main:run"`)."""
+    cmds = []
+    with contextlib.suppress(Exception):
+        sc = json.loads((root / "package.json").read_text()).get("scripts") or {}
+        cmds += [v for k, v in sc.items() if isinstance(v, str) and not START_SKIP.search(k)]
+    with contextlib.suppress(Exception):
+        cmds += (root / "Procfile").read_text().splitlines()
+    with contextlib.suppress(Exception):
+        py = (root / "pyproject.toml").read_text()
+        for blk in re.findall(r"^\[(?:project\.scripts|tool\.poetry\.scripts)\]\n((?:[^\[\n].*\n?)*)", py, re.M):
+            cmds += [v.replace(".", "/") for v in re.findall(r"=\s*['\"]([\w.]+):", blk)]
+    return {m for c in cmds for m in re.findall(r"(?:^|[\s'\"=(])(?:\./)?([\w.-]+)(?=$|[\s'\"/)])", c)
+            if (root / m).is_dir()}
+
+
+def _runs_alone(d):
+    """A folder of code that is started by itself: a __main__.py, or a top-level file with `if __name__ ==
+    "__main__"` or `package main`."""
+    if (d / "__main__.py").exists():
+        return True
+    for p in sorted(d.iterdir()):
+        if p.is_file() and p.suffix in (".py", ".go"):
+            with contextlib.suppress(Exception):
+                if re.search(r"__name__\s*==\s*['\"]__main__['\"]|^package main\b", p.read_text(errors="replace")[:20000],
+                             re.M):
+                    return True
+    return False
+
+
+def _ts_paths(root, rel):
+    """The import aliases of a component (tsconfig/jsconfig `paths` and `baseUrl`): [(prefix, target path from root,
+    star)] and the baseUrl folder from root (None when not set)."""
+    out, base_dir = [], None
+    for where in (rel, ""):
+        for fn in ("tsconfig.json", "jsconfig.json"):
+            p = root / where / fn
+            if not p.is_file():
+                continue
+            with contextlib.suppress(Exception):
+                raw = re.sub(r"//[^\n]*|/\*.*?\*/", "", p.read_text(errors="replace"), flags=re.S)
+                co = json.loads(re.sub(r",(\s*[}\]])", r"\1", raw)).get("compilerOptions") or {}
+                base = posixpath.normpath(posixpath.join(where or ".", co.get("baseUrl") or "."))
+                if co.get("baseUrl") and base_dir is None:
+                    base_dir = base
+                for pat, tg in (co.get("paths") or {}).items():
+                    if tg:
+                        star = pat.endswith("*")
+                        out.append((pat[:-1] if star else pat, posixpath.normpath(posixpath.join(base, tg[0])), star))
+        if out or base_dir:
+            break
+    return out, base_dir
+
+
+def _owner(path, rels):
+    """The component (rel) that holds a path from the repo root, or None."""
+    path = posixpath.normpath(path)
+    return next((r for r in sorted(rels, key=len, reverse=True) if path == r or path.startswith(r + "/")), None)
+
+
+def part_links(root, comps):
+    """Which components import which: {rel: (sure, maybe)}, each a set of rels. Sure: the import leads to a file in
+    the other component (a relative path, a tsconfig alias, its package name, its go module, or a top-level Python
+    package). Maybe: only the name matches, or the import is dynamic (`import("...")`, `importlib.import_module`)."""
+    rels = [r for r, _ in comps]
+    names = {}                                # package names a component is imported by
+    for r, _ in comps:
+        d = root / r
+        with contextlib.suppress(Exception):
+            nm = json.loads((d / "package.json").read_text()).get("name")
+            if nm:
+                names[nm.lower()] = r
+        for fn, rx in (("pyproject.toml", r"^name\s*=\s*['\"]([\w.-]+)"), ("go.mod", r"^module\s+(\S+)"),
+                       ("Cargo.toml", r"^name\s*=\s*['\"]([\w-]+)")):
+            with contextlib.suppress(Exception):
+                m = re.search(rx, (d / fn).read_text(), re.M)
+                if m:
+                    names[m.group(1).lower().replace("-", "_") if fn != "go.mod" else m.group(1).lower()] = r
+    out = {}
+    for r, f in comps:
+        sure, maybe = set(), set()
+        aliases, base_dir = _ts_paths(root, r)
+        for fr, spec, kind in f["imports"]:
+            dyn, tgt, guess = kind.endswith("dyn"), None, None
+            if kind.startswith("py"):
+                if spec.startswith("."):
+                    lvl = len(spec) - len(spec.lstrip("."))
+                    base = posixpath.dirname(fr)
+                    for _ in range(lvl - 1):
+                        base = posixpath.dirname(base)
+                    tgt = posixpath.join(base, spec.lstrip(".").replace(".", "/"))
+                else:
+                    first = spec.split(".")[0].lower()
+                    here = posixpath.dirname(fr)
+                    local = any((root / x / first).exists() or (root / x / (first + ".py")).exists()
+                                for x in {here, r})
+                    if not local and first in names:
+                        tgt = names[first]
+                    elif not local and (root / first).is_dir() and first in rels:
+                        tgt = first
+                    elif not local:
+                        guess = next((x for x in rels if posixpath.basename(x).lower() == first), None)
+            elif kind.startswith("js"):
+                s = spec.lower()
+                if spec.startswith("."):
+                    tgt = posixpath.join(posixpath.dirname(fr), spec)
+                elif (nm := next((n for n in sorted(names, key=len, reverse=True) if s == n or s.startswith(n + "/")),
+                                 None)):
+                    tgt = names[nm]
+                else:
+                    for pre, path, star in aliases:
+                        if (star and spec.startswith(pre)) or (not star and spec == pre):
+                            tgt = path.replace("*", spec[len(pre):]) if star else path
+                            break
+                    if tgt is None and base_dir and _owner(posixpath.join(base_dir, spec), rels) and (
+                            root / base_dir / spec.split("/")[0]).exists():
+                        tgt = posixpath.join(base_dir, spec)
+                    if tgt is None and not re.match(r"[@~#]/", spec):
+                        bare = re.sub(r"^@[\w.-]+/", "", s).split("/")[0]
+                        guess = next((x for x in rels if posixpath.basename(x).lower() == bare), None)
+            elif kind == "go":
+                nm = next((n for n in sorted(names, key=len, reverse=True) if spec.lower() == n or
+                           spec.lower().startswith(n + "/")), None)
+                tgt = names[nm] if nm else None
+            o = _owner(tgt, rels) if tgt else None
+            if o and o != r:
+                (maybe if dyn else sure).add(o)
+            elif guess and guess != r:
+                maybe.add(guess)
+        out[r] = (sure, maybe - sure)
+    return out
+
+
+def repo_parts(root):
+    """The repo's components: [(name, rel, facts)]. A folder is one when it has its own manifest, or code and either a
+    Dockerfile, a docker-compose service built from it, or at least PART_MIN_FILES code files. When the root is
+    itself one app (its own manifest), its folders (src/, lib/ ...) are that app, not components: such a folder
+    counts only when it is started by itself or is code that two components import. Helper, doc and data folders
+    (NOT_PARTS) count only when they are deployed. A folder with no code of its own but components inside (apps/,
+    services/, platform/services/ ...) is looked into, up to three levels down."""
+    root = Path(root)
+    ctx, one_app = compose_contexts(root), _root_app(root)
+    started = _started_dirs(root) if one_app else set()
+
+    def judge(d, rel):
+        name = d.name.lower()
+        if name.startswith(".") or name in SKIP_WALK:
+            return None
+        n, text, entry, tests, imps = _part_facts(d, root)
+        manifest = any((d / m).exists() for m in MANIFESTS)
+        if not n and not manifest:            # no code and nothing that builds: data, config or docs
+            return None
+        docker = any(d.glob("Dockerfile*")) or rel in ctx
+        if name in NOT_PARTS and not docker:
+            return None
+        if not (manifest or docker or n >= PART_MIN_FILES):
+            return None
+        alone = manifest or docker or (one_app and "/" not in rel and (rel in started or _runs_alone(d)))
+        return {"files": n, "text": text, "entry": entry, "tests": tests, "manifest": manifest, "docker": docker,
+                "imports": imps, "alone": alone}
+
+    def own_code(d):
+        return any(p.suffix in CODE_EXT for p in d.iterdir() if p.is_file())
+
+    def kids_of(d, rel, depth):
+        out = []
+        if d.name.startswith(".") or d.name.lower() in NOT_PARTS | SKIP_WALK:
+            return out
+        for c in sorted((x for x in d.iterdir() if x.is_dir()), key=lambda x: x.name):
+            g = judge(c, f"{rel}/{c.name}")
+            if g and (g["manifest"] or g["docker"]):
+                out.append((c.name, f"{rel}/{c.name}", g))
+            elif depth > 1 and not c.name.startswith(".") and not own_code(c):
+                out += kids_of(c, f"{rel}/{c.name}", depth - 1)
+        return out
+
+    out = []
+    for d in sorted((x for x in root.iterdir() if x.is_dir()), key=lambda x: x.name) if root.is_dir() else []:
+        f = judge(d, d.name)
+        kids = [] if (f and (f["manifest"] or f["docker"] or own_code(d))) else kids_of(d, d.name, 3)
+        if len(kids) >= 2 or (kids and not f):
+            out += kids
+        elif f:
+            out.append((d.name, d.name, f))
+    links = part_links(root, [(r, f) for _, r, f in out])
+    if one_app:                               # the root app's own folders: only ones run alone, or shared by two
+        alone = {r for _, r, f in out if f["alone"]}
+        out = [x for x in out if x[1] in alone or len({r for r in alone if x[1] in links[r][0]}) >= 2]
+    if len(out) > PART_MAX:                   # deployed ones, then the biggest; the developer can add the rest by hand
+        keep = {r for _, r, _ in sorted(out, key=lambda x: (not x[2]["docker"], -x[2]["files"]))[:PART_MAX]}
+        out = [x for x in out if x[1] in keep]
+    names = [n.lower() for n, _, _ in out]
+    final = {r: re.sub(r"[^a-z0-9_-]+", "-", (r.replace("/", "-") if names.count(n.lower()) > 1 else n).lower())
+             for n, r, _ in out}
+    for _, r, f in out:                       # how the components use each other, sure or only a guess
+        sure, maybe = links[r]
+        f["uses"] = sorted(final[x] for x in sure if x in final)
+        f["maybe_uses"] = sorted(final[x] for x in maybe if x in final)
+        f["used_by"] = sorted(final[x] for x in final if x != r and r in links[x][0])
+        f["maybe_used_by"] = sorted(final[x] for x in final if x != r and r in links[x][1])
+    return [(final[r], r, f) for _, r, f in out]
+
+
+def part_does(name, facts, stack):
+    """What a component does, in words, from what it imports and its name ([] when nothing tells). A link found only
+    by name or by a dynamic import says "maybe"."""
+    out = []
+    for deps, nm, does in PART_ROLES:
+        if does == "HTTP API" and API_STACKS & set(stack):
+            continue                          # the stack already says it
+        if re.search(deps, facts["text"]) or re.search(nm, name):
+            out.append(does)
+    if not out and facts.get("used_by") and not (facts["entry"] or facts["docker"] or UI_STACKS & set(stack)):
+        out.append("shared code")
+    out = out[:2]
+    lst = lambda xs: ", ".join(xs[:3]) + (" ..." if len(xs) > 3 else "")
+    for key, say in (("used_by", "used by "), ("maybe_used_by", "maybe used by "), ("uses", "uses "),
+                     ("maybe_uses", "maybe uses ")):
+        if facts.get(key):
+            out.append(say + lst(facts[key]))
+    return out
+
+
 def profile_suggestions(root, pm=None):
     """Profiles worth offering for this repo, from its real folders and manifests (no AI, no fixed list):
     [{name, owns, check, why}]. Parts of the repo (apps/*, services/*, or frontend/ + backend/ ...) only when there
@@ -6117,24 +6451,17 @@ def profile_suggestions(root, pm=None):
     root = Path(root)
     pm = pm or next((m for f, m in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"),
                                      ("bun.lock", "bun")) if (root / f).exists()), None)
-    apps = []
-    for par in APP_PARENTS:
-        d = root / par
-        for c in sorted(d.iterdir(), key=lambda x: x.name) if d.is_dir() else []:
-            if c.is_dir() and any((c / m).exists() for m in APP_MARKS):
-                apps.append((c.name, f"{par}/{c.name}"))
-    for n in APP_DIRS:
-        if (root / n).is_dir() and any((root / n / m).exists() for m in APP_MARKS) and n not in {a for a, _ in apps}:
-            apps.append((n, n))
+    parts = repo_parts(root)
+    apps = [(n, r) for n, r, _ in parts]
     out = []
     if len(apps) >= 2:
-        for name, rel in apps:
+        for name, rel, facts in parts:
             stk, cmds, apm = stack_of(root / rel)
             test = next((c for c in cmds if c.split()[-1] == "test" or c in ("pytest", "go test ./...", "cargo test")), "")
             if test and apm == "npm" and pm and pm != "npm" and not (root / rel / "package-lock.json").exists():
                 test = test.replace("npm", pm, 1)
             out.append({"name": name, "owns": [rel + "/"], "check": f"cd {shlex.quote(rel)} && {test}" if test else "",
-                        "why": ", ".join(stk[:3]) or "a part of the repo",
+                        "why": ", ".join(stk[:3] + part_does(name, facts, stk)) or "a part of the repo",
                         **({"rules": [PLAYWRIGHT_RULE]} if UI_STACKS & set(stk) else {})})
         db = _find_dirs(root, DB_DIRS)
         if db:
@@ -6143,7 +6470,8 @@ def profile_suggestions(root, pm=None):
         if e2e or any(root.glob("playwright.config.*")):
             out.append({"name": "tests", "owns": [x + "/" for x in e2e[:2]] or ["playwright.config.*"], "check": "",
                         "why": "end-to-end tests"})
-        infra = [x for x in (".github/workflows/", "Dockerfile", "docker-compose.yml", "infra/", "terraform/")
+        infra = [x for x in (".github/workflows/", "Dockerfile", "docker-compose.yml", "infra/", "terraform/", "ops/",
+                             "deploy/", "k8s/", "helm/")
                  if (root / x.rstrip("/")).exists()]
         if infra:
             out.append({"name": "infra", "owns": infra, "check": "", "why": "CI and deployment files"})

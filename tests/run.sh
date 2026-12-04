@@ -3534,5 +3534,98 @@ rm -rf .orchestrate/review; stpy "st['tasks']['M3']['status'] = 'awaiting-review
 check "…and a later review round still checks them" 'grep -q "the rules for every coder in task.md" .orchestrate/review/M3/review-task-2.md && grep -q "^- A missing mock makes the test fail$" .orchestrate/review/M3/task.md'
 cd "$WORK" || exit
 
+echo "76. onboard finds the repo's real components (any folder name) and says what each does; helpers, docs and data folders are left out"
+newrepo parts
+mk(){ mkdir -p "$(dirname "$1")"; printf "$2" > "$1"; }
+mk frontend/package.json '{"dependencies":{"next":"15","react":"18"},"scripts":{"test":"vitest"}}\n'; mk frontend/src/page.tsx 'export default 1\n'
+for i in 1 2 3 4 5; do mk core/m$i.py 'import pydantic\n'; done
+mk worker/tasks.py 'from celery import Celery\nfrom core.m1 import x\n'; mk worker/Dockerfile 'FROM python\n'
+mk retriever/main.py 'from qdrant_client import QdrantClient\nimport core\n'; mk retriever/requirements.txt 'qdrant-client\n'
+mk docpipe/run.py 'import pdfplumber\n'; mk docpipe/pyproject.toml '[project]\nname = "docpipe"\n'
+mk ingest/app.py 'import os\n'; mk docker-compose.yml 'services:\n  ingest:\n    build: ./ingest\n  db:\n    image: postgres\n'
+for i in 1 2 3 4 5 6; do mk scripts/s$i.py 'x = 1\n'; done; mk tools/t.py 'x = 1\n'; mk docs/index.md '# docs\n'
+mk postgres/init.sql 'create table t();\n'; mk minio/config.json '{}\n'; mk output/r.json '{}\n'; mk misc/a.py 'x = 1\n'; mk misc/b.py 'x = 1\n'
+mk services/billing/package.json '{"dependencies":{"express":"4"}}\n'; mk services/mailer/go.mod 'module mailer\n'
+git add -A; git commit -qm parts
+out=$(HOME="$WORK/parts-home" "$ORCH" onboard --json)
+check "components found by what they hold, whatever their name: own manifest, Dockerfile, a compose build, or enough code" 'python3 -c "
+import json,sys; r={p[\"name\"]: p for p in json.loads(sys.argv[1])[\"profiles\"]}
+want={\"frontend\",\"core\",\"worker\",\"retriever\",\"docpipe\",\"ingest\",\"billing\",\"mailer\"}
+parts=set(r)-{\"reviewer\",\"all\",\"database\",\"tests\",\"infra\"}
+assert parts==want, parts
+assert r[\"billing\"][\"owns\"]==[\"services/billing/\"] and r[\"core\"][\"owns\"]==[\"core/\"], r
+" "$out"'
+check "helper, docs and data folders, and a folder with two small files, are not offered" 'python3 -c "
+import json,sys; names={p[\"name\"] for p in json.loads(sys.argv[1])[\"profiles\"]}
+assert not names & {\"scripts\",\"tools\",\"docs\",\"postgres\",\"minio\",\"output\",\"misc\",\"services\"}, names
+" "$out"'
+check "each says what it does, from its imports, its name and which components import it" 'python3 -c "
+import json,sys; r={p[\"name\"]: p[\"why\"] for p in json.loads(sys.argv[1])[\"profiles\"]}
+assert \"background jobs\" in r[\"worker\"] and \"search and retrieval\" in r[\"retriever\"] and \"document processing\" in r[\"docpipe\"], r
+assert r[\"core\"]==\"shared code, used by retriever, worker\" and \"uses core\" in r[\"worker\"] and \"uses core\" in r[\"retriever\"], r
+assert \"Next.js\" in r[\"frontend\"] and \"shared code\" not in r[\"frontend\"] and \"used by\" not in r[\"docpipe\"], r
+" "$out"'
+for i in 1 2 3 4 5 6; do mk "big$i/package.json" '{}\n'; for j in $(seq 1 $((i * 3))); do mk "big$i/f$j.js" 'x\n'; done; done
+out=$(HOME="$WORK/parts-home" "$ORCH" onboard --json)
+check "never more than 8 part profiles: the deployed ones, then the biggest" 'python3 -c "
+import json,sys; names=[p[\"name\"] for p in json.loads(sys.argv[1])[\"profiles\"] if p[\"name\"] not in (\"reviewer\",\"all\",\"database\",\"tests\",\"infra\")]
+assert len(names)==8 and {\"worker\",\"ingest\",\"big6\",\"big2\",\"core\"} <= set(names) and \"big1\" not in names, names
+" "$out"'
+newrepo parts2
+mk web/package.json '{"dependencies":{"react":"18"}}\n'; mk apps/web/package.json '{"dependencies":{"vue":"3"}}\n'; mk apps/api/package.json '{"dependencies":{"hono":"4"}}\n'
+out=$(HOME="$WORK/parts-home" "$ORCH" onboard --json)
+check "two components with one folder name get names from their paths" 'python3 -c "
+import json,sys; names={p[\"name\"] for p in json.loads(sys.argv[1])[\"profiles\"]}
+assert {\"apps-web\",\"web\",\"api\"} <= names, names
+" "$out"'
+many(){ for i in $(seq 1 $2); do mk "$1/f$i.${3:-ts}" "${4:-export const x$i = 1\n}"; done; }
+parts_of(){ HOME="$WORK/parts-home" "$ORCH" onboard --json | python3 -c '
+import json,sys
+for p in json.load(sys.stdin)["profiles"]:
+    if p["name"] not in ("reviewer","all","database","tests","infra"): print(p["name"]+"="+"|".join(p["owns"])+"="+p["why"])'; }
+newrepo one-js
+mk package.json '{"dependencies":{"react":"18","express":"4"},"scripts":{"start":"node src/index.js","lint":"eslint src lib server"}}\n'
+many src 40; many src/components 12 tsx; many lib 8; many utils 6; many hooks 5; many server 7 js 'require("express")\n'
+O1=$(parts_of)
+newrepo one-next
+mk package.json '{"dependencies":{"next":"15","react":"18"},"scripts":{"dev":"next dev"}}\n'; many app 10 tsx; many components 20 tsx; mk components/index.ts 'export * from "./f1"\n'; many lib 6; mk lib/index.ts 'x\n'
+O2=$(parts_of)
+newrepo one-django
+mk requirements.txt 'django\n'; mk manage.py 'if __name__ == "__main__":\n    pass\n'; many users 6 py 'from django.db import models\n'; many orders 6 py 'from users.models import U\n'
+O3=$(parts_of)
+newrepo one-py
+mk pyproject.toml '[project]\nname="pkg"\n[project.scripts]\npkg = "pkg.cli:main"\n'; many src/pkg 10 py 'x = 1\n'
+O4=$(parts_of)
+check "one app with a root manifest is one app: its big src/, lib/, server/ ... folders are not split into components" '[ -z "$O1$O2$O3$O4" ]'
+newrepo app-plus
+mk package.json '{"dependencies":{"express":"4","react":"18"},"scripts":{"start":"node server/index.js","dev:client":"vite client","lint":"eslint client server lib"}}\n'
+many client 8 tsx; many server 8 js 'require("express")\n'; many lib 6 js; mk worker/__main__.py 'from celery import Celery\n'; many worker 4 py 'x = 1\n'
+O=$(parts_of)
+check "…but a folder that app starts on its own (a start script, __main__.py) is a component; lint lines don't count" 'grep -q "^client=client/=" <<<"$O" && grep -q "^server=server/=" <<<"$O" && grep -q "^worker=worker/=" <<<"$O" && ! grep -q "^lib=" <<<"$O"'
+newrepo py-shared
+mk requirements.txt 'celery\n'; many core 6 py 'import pydantic\n'; mk worker/__main__.py 'from core.f1 import x\n'; many worker 4 py 'from ..core import y\n'
+mk retriever/main.py 'from core import z\nif __name__ == "__main__":\n    pass\n'; many retriever 4 py 'from .main import z\n'; many misc 6 py 'x = 1\n'
+O=$(parts_of)
+check "…and a folder of that app that two components import is shared code; one no component runs or imports is left out" 'grep -q "^core=core/=shared code, used by retriever, worker$" <<<"$O" && ! grep -q "^misc=" <<<"$O"'
+newrepo mono
+mk package.json '{"private":true,"workspaces":["apps/*","packages/*"],"devDependencies":{"turbo":"2"}}\n'
+mk apps/web/package.json '{"dependencies":{"next":"15"}}\n'; mk apps/web/page.tsx 'import {B} from "@acme/ui/button"\n'
+mk apps/api/package.json '{"dependencies":{"hono":"4"}}\n'; mk apps/api/index.ts 'import {db} from "@acme/db"\n'
+mk packages/ui/package.json '{"name":"@acme/ui"}\n'; mk packages/ui/index.tsx 'x\n'; mk packages/db/package.json '{"name":"@acme/db"}\n'; mk packages/db/index.ts 'x\n'
+mk platform/services/auth/package.json '{"dependencies":{"express":"4"}}\n'; mk platform/services/auth/i.js 'x\n'; mk platform/services/mail/go.mod 'module mail\n'
+O=$(parts_of)
+check "monorepo: workspace packages, shared libraries by their package name, and services nested two folders down" 'grep -q "^ui=packages/ui/=used by web$" <<<"$O" && grep -q "^db=packages/db/=used by api$" <<<"$O" && grep -q "^web=apps/web/=Next.js, uses ui$" <<<"$O" && grep -q "^auth=platform/services/auth/=" <<<"$O" && grep -q "^mail=platform/services/mail/=" <<<"$O"'
+newrepo imps
+mk a/package.json '{"dependencies":{"react":"18"}}\n'; mk a/tsconfig.json '{\n  // aliases\n  "compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"],"@shared/*":["../shared/*"]},},\n}\n'
+mk a/src/x.ts 'import y from "@/core/y"\nimport s from "@shared/z"\n'; mk a/src/core/y.ts 'x\n'
+mk core/package.json '{"name":"core-lib"}\n'; mk core/i.ts 'x\n'; mk shared/package.json '{"name":"shared-lib"}\n'; mk shared/z.ts 'x\n'
+mk b/package.json '{}\n'; mk b/i.ts 'const m = await import("../core/i")\nimport w from "./shared"\nimport v from "../shared/z"\n'; mk b/shared.ts 'x\n'
+mk c/pyproject.toml '[project]\nname="c"\n'; mk c/m.py 'import importlib\nmod = importlib.import_module("worker.tasks")\nfrom .core import q\nimport core\n'; mk c/core.py 'q = 1\n'
+mk worker/requirements.txt 'x\n'; mk worker/tasks.py 'x = 1\n'
+O=$(parts_of)
+check "imports: an alias or relative path into the component's own folder is not a link; into another component it is" 'grep -q "^a=a/=React, uses shared$" <<<"$O" && grep -q "^shared=shared/=shared code, used by a, b$" <<<"$O"'
+check "a dynamic import or a match by name only is said as a guess (maybe), never as a fact" 'grep -q "^b=b/=uses shared, maybe uses core$" <<<"$O" && grep -q "^c=c/=Python, maybe uses worker$" <<<"$O" && grep -q "^core=core/=maybe used by b$" <<<"$O"'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

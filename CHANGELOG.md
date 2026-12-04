@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.51.0] - 2026-12-04
+
+`/orch-onboard` finds a project's real components, whatever their folder names, and says what each does.
+
+- **Components, not folder names:** before, onboard only knew parts named `frontend`, `backend`, `web`, `api` (or under `apps/`, `services/`). A repo with `frontend`, `core`, `worker`, `retriever` and `docpipe` was treated as one app. Now a folder is a component when it has its own `package.json` / `pyproject.toml` / `go.mod`, a Dockerfile, a docker-compose service built from it, or at least 5 code files. Services nested deeper (`platform/services/auth`) are found too. Helper, docs and data folders (`scripts`, `docs`, `postgres` with only SQL) are left out, and at most 8 are offered (deployed ones first). You still tick which ones to write.
+- **One app stays one app:** when the repo root has its own manifest (a `package.json` with dependencies, a `pyproject.toml` ...), its folders (`src/`, `lib/`, `server/`, Django apps) are that app, not components. Such a folder counts only when the app starts it on its own (a start script, a Procfile line, `__main__.py`) or two components import it.
+- **What each does, from its code:** what it imports (Celery: background jobs, Qdrant: search and retrieval, pdfplumber: document processing) and which components import it. Example: `core: core/; shared code, used by retriever, worker`. Relative imports, tsconfig aliases (`@/core`), package names (`@acme/ui`) and Go modules are followed to the folder they point at, so an import of the component's own `src/core` is not a link to `core/`. A link found only by name, or by a dynamic import (`import("../core")`, `importlib.import_module`), is said as a guess: `maybe uses core`.
+
+Tokens: nothing any agent reads in a run changes. `orch lead onboard`, read once per project, grows by 40 characters in an empty repo; in a repo with components, each suggested profile carries a short "what it does".
+
 ## [6.50.0] - 2026-12-04
 
 No-cost testing: a project can tell every coder that tests never spend money on outside services, and orch makes its own checks run without the paid keys.
