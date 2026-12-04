@@ -5826,7 +5826,7 @@ STACK_NPM = (("next", "Next.js"), ("react-native", "React Native"), ("expo", "Ex
              ("i18next", "i18n (i18next)"), ("vitest", "Vitest"), ("jest", "Jest"),
              ("@playwright/test", "Playwright"), ("cypress", "Cypress"), ("typescript", "TypeScript"))
 # a file in the repo -> what it means
-STACK_FILES = (("supabase/config.toml", "Supabase"), ("prisma/schema.prisma", "Prisma"), ("go.mod", "Go"),
+STACK_FILES = (("go.mod", "Go"),
                ("Cargo.toml", "Rust"), ("pubspec.yaml", "Flutter"), ("Gemfile", "Ruby"), ("composer.json", "PHP"),
                ("pyproject.toml", "Python"), ("requirements.txt", "Python"), ("docker-compose.yml", "Docker Compose"),
                ("compose.yaml", "Docker Compose"))
@@ -6038,7 +6038,7 @@ def onboard_team(root):
     return kinds
 
 
-def onboard_scan(root, reg=None, everyone=False):
+def onboard_scan(root, reg=None, everyone=False, extra_profiles=None):
     """The whole look at one repo, as a dict (`orch onboard --json`): stack, commands, rule files, skills, what each
     agent in use sees, the gaps, and what to do now: full (no project skills: set it up), gaps (never set up, and
     something is missing), quiet (set up or skipped before, or nothing missing).
@@ -6071,48 +6071,175 @@ def onboard_scan(root, reg=None, everyone=False):
     non_claude = [k for k in installed if k != "claude"]
     if "AGENTS.md" not in rules and (non_claude or "CLAUDE.md" not in rules):
         gaps.append({"id": "agents-md", "say": "no AGENTS.md: coders don't know the commands and where things live"})
-    elif cmds and not any(c in rules_text for c in cmds):
-        gaps.append({"id": "commands", "say": f"the rule files don't name the commands ({', '.join(cmds[:4])})"})
+    elif [c for c in cmds if c not in rules_text]:     # 6.52.1: each command, not just one of them
+        miss = [c for c in cmds if c not in rules_text]
+        gaps.append({"id": "commands", "keys": [f"cmd:{c}" for c in miss],
+                     "say": f"the rule files don't name {'the commands' if len(miss) == len(cmds) else 'these commands'}"
+                            f" ({', '.join(miss[:4])})"})
     names = {s["name"] for s in skills}
     for k, a in agents.items():
         if skills and a["reads"] and not a["skills"]:
             src = sorted({s["folder"] for s in skills})[0]
             gaps.append({"id": f"link:{k}", "say": f"{k} can't see the {len(names)} skill(s) in {src} (it reads "
                          f"{', '.join(a['reads'])})", "link": [a["reads"][0], src]})
+        elif skills and a["reads"] and len({x["name"] for x in a["skills"]}) < len(names):   # 6.52.1: only some
+            miss = sorted(names - {x["name"] for x in a["skills"]})
+            src = sorted({s["folder"] for s in skills if s["name"] in miss})
+            gaps.append({"id": f"see:{k}", "keys": [f"see:{k}:{n}" for n in miss],
+                         "short": f"{k} can't see {len(miss)} skill(s)",
+                         "say": f"{k} can't see {len(miss)} of the {len(names)} skills: {', '.join(miss[:6])} (in "
+                                f"{', '.join(src)}; it reads {', '.join(a['reads'])})"})
         if a["twice"]:
             gaps.append({"id": f"twice:{k}", "say": f"{k} sees these skills twice: {', '.join(a['twice'])}"})
     if clashes:
         gaps.append({"id": "clash", "say": f"{len(clashes)} skill(s) clash with orch in a run: {', '.join(clashes)}"})
-    prof_sugg = profile_suggestions(root, pm)
-    # 6.52.0: which existing skills fit each suggested profile, from what their SKILL.md says (its folders or the
-    # part's stack); an empty skill is a gap, never "covered"
+    hidden = []
+    prof_sugg = profile_suggestions(root, pm, hidden)
+    # 6.52.1 / 6.52.0: which existing skills fit each suggested profile, from what their SKILL.md says (its folders or
+    # the part's stack); an empty skill is a gap, never "covered"
     cards = skill_cards(root, reg, skills) if skills else {}
     for p_ in prof_sugg:
         dirs = [o.rstrip("/") for o in p_["owns"] if o.endswith("/")]
         if not dirs:
             continue
-        stk = {w for d in dirs for w in stack_of(root / d)[0]}
-        p_["skills_fit"] = [n for n, c in cards.items() if c and not c["empty"] and (
-            any(pa == d or pa.startswith(d + "/") or d.startswith(pa + "/") for pa in c["paths"] for d in dirs)
-            or stk & set(c["terms"]))]
+        stk = {w for d in dirs for w in stack_of(root / d)[0]} or ({"ui": UI_STACKS, "api": API_STACKS | {"Next.js"}}.get(
+            p_["name"], set()) & set(stack) if p_.get("layer") else set())
+        here = lambda c: any(pa == d or pa.startswith(d + "/") or d.startswith(pa + "/") for pa in c["paths"]
+                             for d in dirs)
+        p_["skills_fit"] = [n for n, c in cards.items() if c and not c["empty"] and (here(c) or stk & set(c["terms"]))]
+        # 6.52.1: only a skill that names this part's folders is about how THIS repo does it there; a general one
+        # (it only names the stack) fits, but leaves the part uncovered
+        p_["skills_cover"] = [n for n, c in cards.items() if c and not c["empty"] and here(c)]
     empty = [n for n, c in cards.items() if c and c["empty"]]
     if empty:
-        gaps.append({"id": "empty-skills", "say": f"{len(empty)} skill(s) have almost nothing in their SKILL.md "
-                     f"(a gap, not covered): {', '.join(empty)}"})
+        gaps.append({"id": "empty-skills", "keys": [f"empty:{n}" for n in empty],
+                     "short": f"{len(empty)} empty skill(s)",
+                     "say": f"{len(empty)} skill(s) have almost nothing in their SKILL.md (a gap, not covered): "
+                            f"{', '.join(empty)}"})
+    have = {**(extra_profiles or {}), **existing_profiles(root)}   # a workspace's profiles for this repo too
+    gaps += profile_gaps(root, prof_sugg, have, {s["name"] for s in skills}, set(empty), hidden)
     st = onboard_state(root)
+    seen = set(st.get("seen") or [])
+    new = [g for g in gaps if g["id"] != "clash" and any(k not in seen for k in g.get("keys", [g["id"]]))]
     if st.get("status") in ("done", "skipped"):
-        decide = "quiet"
+        decide = "gaps" if new else "quiet"   # 6.52.1: what is new since setup comes back; what they said no to doesn't
     elif not skills:
         decide = "full"
     else:
-        decide = "gaps" if any(g["id"] != "clash" for g in gaps) else "quiet"
+        decide = "gaps" if new else "quiet"
     return {"root": str(root), "stack": stack, "commands": cmds, "package_manager": pm, "rules": rules,
             "skills": [{k: s[k] for k in ("name", "description", "path")} for s in skills],
             "agents": {k: {"reads": a["reads"], "sees": len(a["skills"]), "twice": a["twice"]} for k, a in agents.items()},
             "clash": clashes, "gaps": gaps, "state": st.get("status") or "never", "when": st.get("when"),
             "decide": decide, "team": sorted(installed) if left_out else None, "not_in_team": left_out,
-            "profiles": prof_sugg, "profiles_file": (root / ".orchestrate" / PROFILES_FILE).is_file(),
+            "profiles": [p_ for p_ in prof_sugg if not p_.get("have")], "profiles_have": sorted(have),
+            "new_gaps": [g.get("short") or g["say"] for g in new], "hidden_parts": hidden,
+            "profiles_file": (root / ".orchestrate" / PROFILES_FILE).is_file(),
             "part_lines": part_only_lines(root, prof_sugg)}
+
+
+def existing_profiles(root):
+    """{name: profile} of the repo's .orchestrate/profiles.md ({} when there is none)."""
+    p = Path(root) / ".orchestrate" / PROFILES_FILE
+    try:
+        return parse_profiles(p.read_text(errors="replace")) if p.is_file() else {}
+    except OSError:
+        return {}
+
+
+def profile_skill_names(prof):
+    """(skills, declined) of a profile's `Skills:` line; `(not x: why)` is a skill left out on purpose."""
+    raw = " ".join(prof.get("skills") or [])
+    declined = {w.strip(" `*-") for m in re.finditer(r"\(\s*not\s+([^):]+)(?::[^)]*)?\)", raw, re.I)
+                for w in re.split(r"[,;\s]|\band\b", m.group(1)) if w.strip(" `*-")}
+    names = [w.strip(" `*-,;") for w in re.sub(r"\([^)]*\)", " ", raw).split()]
+    return [w for w in names if w and w.lower() not in ("none", "n/a")], declined
+
+
+def profile_gaps(root, sugg, have, skill_names, empty, hidden):
+    """6.52.1: every place where the repo's code and its profiles don't match, as onboard gaps. A suggested profile
+    that profiles.md has (same name, or a profile that owns its folder) is marked `have`; then: a part or area with
+    no profile, a profile without the skills whose SKILL.md fits its part, a part no skill covers, a part with no test
+    command, a profile that owns a folder that is gone or names a skill that is missing or empty, and parts left out
+    over PART_MAX."""
+    root, gaps = Path(root), []
+    folders = lambda p: {o.strip().rstrip("/*") for o in p.get("owns", []) if o.strip().rstrip("/*")}
+    for s_ in sugg:
+        hit = have.get(s_["name"])
+        if not hit and s_["owns"]:
+            mine = folders(s_)
+            hit = next((h for h in have.values() if folders(h) & mine), None)
+        if hit:
+            s_["have"] = hit["name"]
+    miss = [s_ for s_ in sugg if not s_.get("have")]
+    if have and miss:
+        gaps.append({"id": "profiles", "keys": [f"profile:{s_['name']}" for s_ in miss],
+                     "short": f"{len(miss)} profile(s) the code needs are missing",
+                     "say": f"{len(miss)} profile(s) this repo's code needs are missing: " + ", ".join(
+                         s_["name"] + (f" ({', '.join(s_['owns'][:2])})" if s_["owns"] else "") for s_ in miss)})
+    elif not have and [s_ for s_ in sugg if s_["owns"]]:
+        areas = [s_["name"] for s_ in sugg if s_["owns"]]
+        gaps.append({"id": "profiles", "keys": [f"profile:{s_['name']}" for s_ in miss],
+                     "short": "no agent profiles yet",
+                     "say": f"no agent profiles yet, though the code has {len(areas)} part(s) or area(s) for one: "
+                            + ", ".join(areas)})
+    fit = []
+    for s_ in sugg:
+        h = have.get(s_.get("have") or "")
+        if h and s_.get("skills_fit"):
+            names, declined = profile_skill_names(h)
+            lack = [n for n in s_["skills_fit"] if n not in names and n not in declined]
+            fit += [(h["name"], n) for n in lack]
+    if fit:
+        gaps.append({"id": "profile-skills", "keys": [f"fit:{p_}:{n}" for p_, n in fit],
+                     "short": f"{len({p_ for p_, _ in fit})} profile(s) lack skills that fit their part",
+                     "say": "profiles without skills whose SKILL.md fits their part (add them, or write "
+                            "`(not <skill>: why)`): " + "; ".join(f"{p_} + {n}" for p_, n in fit[:8])})
+    if skill_names:
+        bare = [s_ for s_ in sugg if s_["owns"] and s_["name"] not in ("reviewer", "all") and not s_.get("skills_cover")]
+        if bare:
+            gaps.append({"id": "uncovered", "keys": [f"uncovered:{s_['name']}" for s_ in bare],
+                         "short": f"no skill covers {len(bare)} part(s)",
+                         "say": "no skill about this repo covers " + ", ".join(
+                             f"{s_['name']} ({s_['owns'][0]}" + (f"; only general: {', '.join(s_['skills_fit'][:3])}"
+                                                                 if s_.get("skills_fit") else "") + ")" for s_ in bare)
+                                + ": propose a skill for each, from its code"})
+    nocheck = [s_ for s_ in sugg if s_.get("part") and not s_["check"] and not (
+        have.get(s_.get("have") or "") or {}).get("check")]
+    if nocheck:
+        gaps.append({"id": "no-check", "keys": [f"check:{s_['name']}" for s_ in nocheck],
+                     "short": f"no test command for {len(nocheck)} part(s)",
+                     "say": "no test command found for " + ", ".join(f"{s_['name']} ({s_['owns'][0]})" for s_ in nocheck)
+                            + ": its profile's `Check:` stays empty unless you name one"})
+    bad = []
+    for h in have.values():
+        for o in h.get("owns", []):
+            o = o.strip()
+            if o and not (any(root.glob(o.rstrip("/"))) if any(ch in o for ch in "*?[") else
+                          (root / o.rstrip("/")).exists()):
+                bad.append((f"pf:{h['name']}:owns:{o}", f"{h['name']} owns {o}, which is gone"))
+        names, _ = profile_skill_names(h)
+        for n in names:
+            if n not in skill_names and not outside_skill(n)[1]:
+                bad.append((f"pf:{h['name']}:skill:{n}", f"{h['name']} lists skill {n}, which isn't in this repo"))
+            elif n in empty:
+                bad.append((f"pf:{h['name']}:empty:{n}", f"{h['name']} lists skill {n}, whose SKILL.md is empty"))
+    if bad:
+        gaps.append({"id": "profile-file", "keys": [k for k, _ in bad],
+                     "short": f"profiles.md names {len(bad)} folder(s) or skill(s) that are gone or empty",
+                     "say": "profiles.md: " + "; ".join(w for _, w in bad[:6])})
+    lost = [r for r in hidden if not any(r in folders(h) for h in have.values())]
+    if lost:
+        gaps.append({"id": "parts-hidden", "keys": [f"hidden:{r}" for r in lost],
+                     "short": f"{len(lost)} part(s) not offered",
+                     "say": f"{len(lost)} more part(s) not offered (at most {PART_MAX}): {', '.join(lost[:6])}; add a "
+                            "profile by hand if one needs it"})
+    return gaps
+
+
+def gap_keys(r):
+    """Every gap of a scan as keys (what `orch onboard done` / `skip` remembers as already offered)."""
+    return sorted({k for g in r["gaps"] if g["id"] != "clash" for k in g.get("keys", [g["id"]])})
 
 
 # components: the parts of a repo found from what is in each folder (code, its own manifest, a Dockerfile, a
@@ -6121,41 +6248,126 @@ CODE_EXT = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", "
             ".swift", ".vue", ".svelte", ".scala", ".ex", ".exs", ".dart"}
 MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "setup.py", "go.mod", "Cargo.toml", "pom.xml",
              "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "mix.exs", "pubspec.yaml")
-# folders that hold helpers, docs or data, not a component: offered only when they are deployed (Dockerfile/compose)
-NOT_PARTS = {"docs", "doc", "scripts", "script", "tools", "templates", "examples", "example", "samples", "output",
-             "outputs", "data", "assets", "static", "public", "fixtures", "tests", "test", "e2e", "cypress", "notebooks",
-             "migrations", "config", "configs", "vendor", "third_party", "tmp", "logs", "bin", "brand", "infra",
-             "ops", "deploy", "terraform", "k8s", "helm", "charts"}
 PART_MIN_FILES = 5                           # a folder without a manifest or Dockerfile needs this much code
 PART_MAX = 8                                 # never offer more than this many part profiles (the biggest first)
 # what a component does, from the packages it imports and its name: (words in imports/deps, words in the name, does)
-PART_ROLES = (
+PART_ROLES = (                               # (packages it imports, what it does): never its folder name
     (r"celery|dramatiq|\brq\b|bullmq|\bbull\b|\barq\b|kafka|pika|aio_pika|temporalio|sidekiq|apscheduler",
-     r"worker|jobs?|queue|tasks?", "background jobs"),
+     "background jobs"),
     (r"qdrant|pinecone|chromadb|weaviate|faiss|pgvector|elasticsearch|opensearch|llama_index|llama-index|milvus",
-     r"retriev|search|rag|index", "search and retrieval"),
-    (r"airflow|prefect|dagster|luigi|apache_beam|airbyte", r"pipe|etl|ingest|flow", "data pipeline"),
-    (r"pypdf|pdfplumber|pymupdf|fitz|unstructured|docx|tesseract|pdfminer|textract", r"^doc", "document processing"),
-    (r"fastapi|flask|django|express|hono|fastify|@nestjs|starlette|gin-gonic|actix|axum|\bkoa\b", r"api|server|backend",
-     "HTTP API"),
-    (r"openai|anthropic|google\.genai|google-genai|generativeai|langchain|litellm", r"llm|agent|ai", "AI model calls"),
+     "search and retrieval"),
+    (r"airflow|prefect|dagster|luigi|apache_beam|airbyte", "data pipeline"),
+    (r"pypdf|pdfplumber|pymupdf|fitz|unstructured|docx|tesseract|pdfminer|textract", "document processing"),
+    (r"fastapi|flask|django|express|hono|fastify|@nestjs|starlette|gin-gonic|actix|axum|\bkoa\b", "HTTP API"),
+    (r"openai|anthropic|google\.genai|google-genai|generativeai|langchain|litellm", "AI model calls"),
 )
 API_STACKS = {"NestJS", "Express", "Fastify", "Hono", "Django", "FastAPI", "Flask"}
-DB_DIRS = ("supabase/migrations", "prisma/migrations", "db/migrations", "migrations", "alembic", "prisma")
-SKIP_WALK = {"node_modules", ".git", ".orchestrate", "dist", "build", ".next", "vendor", "target", ".venv", "venv"}
+# 6.52.1: which folders a look at the code skips comes from the repo, never from a list of names: what git ignores
+# (build output, dependencies, virtualenvs: whatever its .gitignore says), git's own folder, orch's own, and a folder
+# that marks itself as installed packages or a cache (npm's .package-lock.json, a venv's pyvenv.cfg, CACHEDIR.TAG)
+_IGNORED = {}
 
 
-def _find_dirs(root, rels, depth=3):
-    """The folders (relative, first found first) under root whose path ends with one of rels, at most depth deep."""
-    out, root = [], Path(root)
-    for cur, dirs, _ in os.walk(root):
-        rel = os.path.relpath(cur, root)
-        lvl = 0 if rel == "." else rel.count(os.sep) + 1
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_WALK) if lvl < depth else []
-        for d in dirs:
-            r = (d if rel == "." else f"{rel}/{d}").replace(os.sep, "/")
-            if any(r == x or r.endswith("/" + x) for x in rels) and not any(r.startswith(o + "/") for o in out):
-                out.append(r)
+def git_ignored(root):
+    """Folders (relative, no trailing /) git ignores in this repo; cached per repo."""
+    key = os.path.realpath(root)
+    if key not in _IGNORED:
+        out = set()
+        with contextlib.suppress(Exception):
+            r = subprocess.run(["git", "ls-files", "-o", "-i", "--exclude-standard", "--directory"], cwd=key,
+                               capture_output=True, text=True, timeout=20)
+            out = {l.rstrip("/") for l in r.stdout.splitlines() if l.endswith("/")}
+        _IGNORED[key] = out
+    return _IGNORED[key]
+
+
+def walk_skip(root, rel, hidden=True):
+    """True for a folder the look at the code skips (see above); hidden: also folders whose name starts with a dot."""
+    name = rel.rsplit("/", 1)[-1]
+    if name in (".git", ".orchestrate") or (hidden and name.startswith(".")) or rel in git_ignored(root):
+        return True
+    d = Path(root) / rel
+    return any((d / m).exists() for m in (".package-lock.json", "pyvenv.cfg", "CACHEDIR.TAG"))
+# 6.52.1: the database, end-to-end tests and CI/deploy files are found from what the files ARE, never from a list of
+# folder names: a migration file (001_x.sql, V1__x.sql, a Python file with `def upgrade(` or `migrations.Migration`,
+# a JS/TS one with `exports.up` / `MigrationInterface`), a Prisma schema; a Playwright or Cypress config or a test that
+# imports them; a Dockerfile, compose file, CI workflow, Terraform, Helm chart or Kubernetes manifest
+MIGRATION_NAME = re.compile(r"^(\d{3,}|\d+[_-]|V\d+__)")
+MIGRATION_CODE = re.compile(r"def upgrade\(|migrations\.Migration\b|exports\.up\b|MigrationInterface|"
+                            r"export (async )?function up\b|async up\(")
+E2E_CODE = re.compile(r"""@playwright/test|\bcy\.(visit|get|request)\(|from ["']cypress""")
+CI_YAML = re.compile(r"(?m)^(jobs|stages|pipelines|workflows|steps):")      # a CI file's top-level keys
+COMPOSE_YAML = re.compile(r"(?m)^services:\s*$")
+DOCKER_FROM = re.compile(r"^\s*(#.*\n|ARG .*\n|\s*\n)*FROM\s+\S", re.I)
+
+
+def is_dockerfile(path):
+    """A file whose first instruction is FROM (a Dockerfile, worker.Dockerfile, a Containerfile, whatever its name);
+    code, docs and config files are not read."""
+    p = Path(path)
+    if p.suffix.lower() in CODE_EXT | {".md", ".json", ".yml", ".yaml", ".txt", ".lock", ".toml", ".sql", ".html", ".css",
+                                       ".svg", ".png", ".jpg", ".ico", ".map", ".csv", ".xml", ".sh", ".env"}:
+        return False
+    try:
+        return p.is_file() and p.stat().st_size < 50000 and bool(DOCKER_FROM.match(p.read_text(errors="replace")[:4000]))
+    except OSError:
+        return False
+K8S_KINDS = re.compile(r"(?m)^kind:\s*(Deployment|Service|StatefulSet|Ingress|CronJob|DaemonSet|ConfigMap)\b")
+
+
+def code_areas(root, parts=()):
+    """{"db": [folders], "e2e": [folders or config files], "infra": [paths]} of a repo, from the files themselves
+    (one walk, at most 5 deep, the first 3000 files read). Folders and files inside a component (parts) belong to it:
+    a component's own Dockerfile is not infra."""
+    root, out, read = Path(root), {"db": [], "e2e": [], "infra": []}, 0
+    inside = lambda rel: any(rel == p or rel.startswith(p + "/") for p in parts)
+
+    def add(kind, rel):
+        if rel not in out[kind] and not any(rel.startswith(x.rstrip("/") + "/") for x in out[kind]):
+            out[kind] = [x for x in out[kind] if not x.startswith(rel.rstrip("/") + "/")] + [rel]
+
+    for cur, dirs, files in os.walk(root):
+        rel = os.path.relpath(cur, root).replace(os.sep, "/")
+        rel = "" if rel == "." else rel
+        depth = rel.count("/") + 1 if rel else 0
+        here = lambda f: f"{rel}/{f}" if rel else f
+        dirs[:] = sorted(d for d in dirs if not walk_skip(root, here(d), hidden=False)) if depth < 5 else []
+        for fn in sorted(files):
+            ext = os.path.splitext(fn)[1]
+            if ext == ".sql" and MIGRATION_NAME.match(fn) or ext == ".prisma":
+                add("db", (rel or ".") + "/")
+                continue
+            if re.match(r"(playwright|cypress)\.config\.\w+$|cypress\.json$", fn):
+                add("e2e", here(fn))
+                continue
+            if not inside(rel):
+                if is_dockerfile(Path(cur) / fn):
+                    add("infra", here(fn))
+                    continue
+                if ext == ".tf" or fn == "Chart.yaml":
+                    add("infra", (rel or ".") + "/")
+                    continue
+            if read >= 3000 or ext not in (".py", ".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx", ".yaml", ".yml"):
+                continue
+            if ext in (".yaml", ".yml") and (inside(rel) or os.path.getsize(os.path.join(cur, fn)) > 200000):
+                continue
+            read += 1
+            try:
+                with open(os.path.join(cur, fn), errors="replace") as fh:
+                    head = fh.read(4000)
+            except OSError:
+                continue
+            if ext in (".yaml", ".yml"):
+                if "apiVersion:" in head and K8S_KINDS.search(head) or CI_YAML.search(head):
+                    add("infra", (rel or ".") + "/")
+                elif COMPOSE_YAML.search(head) and re.search(r"(?m)^\s+(image|build):", head):
+                    add("infra", here(fn))
+            elif MIGRATION_CODE.search(head) and (ext == ".py" or MIGRATION_NAME.match(fn)):
+                add("db", (rel or ".") + "/")
+            elif re.search(r"\.(spec|test|cy|e2e)\.\w+$", fn) and E2E_CODE.search(head):
+                add("e2e", (rel or ".") + "/")
+    for k in out:                              # folders of a kind: the ones nearest the top first, at most 4
+        out[k] = sorted(out[k], key=lambda x: (x.count("/") - x.endswith("/"), x))[:4]
     return out
 
 
@@ -6216,14 +6428,15 @@ START_SKIP = re.compile(r"lint|format|test|type|check|build|clean|prettier|prepa
 
 def _part_facts(d, root=None):
     """What one folder holds: (code files, its dependencies and imports as text, has an entry point, has tests, its
-    code's imports [(file path from root, import, kind)])."""
-    n, text, entry, tests, seen, imps = 0, "", False, False, 0, []
+    code's imports [(file path from root, import, kind)]). Has tests is how many of its code files are tests."""
+    n, text, entry, tests, seen, imps = 0, "", False, 0, 0, []
     root = Path(root or d)
     for f in MANIFESTS:
         with contextlib.suppress(Exception):
             text += (d / f).read_text(errors="replace")[:20000].lower() + "\n"
     for cur, dirs, files in os.walk(d):
-        dirs[:] = sorted(x for x in dirs if x not in SKIP_WALK and not x.startswith(".") and x != "__pycache__")
+        crel = os.path.relpath(cur, root).replace(os.sep, "/")
+        dirs[:] = sorted(x for x in dirs if not walk_skip(root, x if crel == "." else f"{crel}/{x}"))
         if cur.count(os.sep) - str(d).count(os.sep) > 5:
             dirs[:] = []
         for fn in sorted(files):
@@ -6234,7 +6447,7 @@ def _part_facts(d, root=None):
             low = fn.lower()
             entry = entry or low.split(".")[0] in ("main", "app", "server", "index", "manage", "worker", "cli",
                                                   "__main__", "wsgi", "asgi")
-            tests = tests or low.startswith("test_") or ".test." in low or ".spec." in low or low.endswith("_test.go")
+            tests += bool(low.startswith("test_") or ".test." in low or ".spec." in low or low.endswith("_test.go"))
             kind = "py" if ext == ".py" else "js" if ext in JS_EXT else "go" if ext == ".go" else ""
             if kind and seen < 200:           # the imports of the first files are enough to tell what it uses
                 seen += 1
@@ -6259,8 +6472,10 @@ def _part_facts(d, root=None):
 def compose_contexts(root):
     """Folders a docker-compose file builds a service from (`build: ./worker`, `context: ./services/core`)."""
     out = set()
-    for f in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "docker-compose.override.yml"):
+    for f in sorted(x.name for x in Path(root).iterdir() if x.suffix in (".yml", ".yaml")):
         with contextlib.suppress(Exception):
+            if not COMPOSE_YAML.search((Path(root) / f).read_text(errors="replace")[:20000]):
+                continue
             for m in re.findall(r"^[ \t]*(?:build|context):[ \t]*['\"]?(?:\./)?([\w./-]+)", (Path(root) / f).read_text(),
                                 re.M):
                 m = m.rstrip("/")
@@ -6421,28 +6636,49 @@ def part_links(root, comps):
     return out
 
 
-def repo_parts(root):
+def _own_packages(root):
+    """The names a repo (or folder) publishes its code under: package.json name, pyproject name, go.mod module."""
+    root, out = Path(root), set()
+    with contextlib.suppress(Exception):
+        n = json.loads((root / "package.json").read_text()).get("name")
+        if n:
+            out.add(n)
+    with contextlib.suppress(Exception):
+        m = re.search(r"(?ms)^\[project\].*?^name\s*=\s*[\"']([^\"']+)", (root / "pyproject.toml").read_text())
+        if m:
+            out |= {m.group(1), m.group(1).replace("-", "_")}
+    with contextlib.suppress(Exception):
+        m = re.search(r"^module\s+(\S+)", (root / "go.mod").read_text(), re.M)
+        if m:
+            out.add(m.group(1))
+    return out
+
+
+def _imports_pkg(spec, kind, names):
+    sep = "." if kind == "py" else "/"
+    return any(spec == n or spec.startswith(n + sep) for n in names)
+
+
+def repo_parts(root, hidden=None):
     """The repo's components: [(name, rel, facts)]. A folder is one when it has its own manifest, or code and either a
     Dockerfile, a docker-compose service built from it, or at least PART_MIN_FILES code files. When the root is
     itself one app (its own manifest), its folders (src/, lib/ ...) are that app, not components: such a folder
-    counts only when it is started by itself or is code that two components import. Helper, doc and data folders
-    (NOT_PARTS) count only when they are deployed. A folder with no code of its own but components inside (apps/,
-    services/, platform/services/ ...) is looked into, up to three levels down."""
+    counts only when it is started by itself or is code that two components import. A folder of tests only, code that
+    imports this repo's own package (examples), and loose files nothing imports are not components (6.52.1: from the
+    code, never from folder names). A folder with no code of its own but components inside is looked into, up to
+    three levels down."""
     root = Path(root)
     ctx, one_app = compose_contexts(root), _root_app(root)
     started = _started_dirs(root) if one_app else set()
 
     def judge(d, rel):
-        name = d.name.lower()
-        if name.startswith(".") or name in SKIP_WALK:
+        if walk_skip(root, rel):
             return None
         n, text, entry, tests, imps = _part_facts(d, root)
         manifest = any((d / m).exists() for m in MANIFESTS)
         if not n and not manifest:            # no code and nothing that builds: data, config or docs
             return None
-        docker = any(d.glob("Dockerfile*")) or rel in ctx
-        if name in NOT_PARTS and not docker:
-            return None
+        docker = any(is_dockerfile(x) for x in d.iterdir()) or rel in ctx
         if not (manifest or docker or n >= PART_MIN_FILES):
             return None
         alone = manifest or docker or (one_app and "/" not in rel and (rel in started or _runs_alone(d)))
@@ -6454,13 +6690,13 @@ def repo_parts(root):
 
     def kids_of(d, rel, depth):
         out = []
-        if d.name.startswith(".") or d.name.lower() in NOT_PARTS | SKIP_WALK:
+        if walk_skip(root, rel):
             return out
         for c in sorted((x for x in d.iterdir() if x.is_dir()), key=lambda x: x.name):
             g = judge(c, f"{rel}/{c.name}")
             if g and (g["manifest"] or g["docker"]):
                 out.append((c.name, f"{rel}/{c.name}", g))
-            elif depth > 1 and not c.name.startswith(".") and not own_code(c):
+            elif depth > 1 and not walk_skip(root, f"{rel}/{c.name}") and not own_code(c):
                 out += kids_of(c, f"{rel}/{c.name}", depth - 1)
         return out
 
@@ -6473,12 +6709,29 @@ def repo_parts(root):
         elif f:
             out.append((d.name, d.name, f))
     links = part_links(root, [(r, f) for _, r, f in out])
+    # 6.52.1, from the code, never from folder names: a folder of tests only is the tests area; code that imports this
+    # repo's own package is an example of using it; loose files (no manifest or Dockerfile, no entry point, imported by
+    # nothing) are helpers: none of them is a component
+    used = {t for r in links for t in links[r][0] | links[r][1]}
+    own = _own_packages(root)
+
+    def helper(r, f):
+        if f["files"] and f["tests"] >= f["files"] and not f["docker"]:
+            return True
+        if own and not f["docker"] and not (own & _own_packages(root / r)) and \
+                any(_imports_pkg(s_, k, own) for _, s_, k in f["imports"]):
+            return True
+        return not (f["manifest"] or f["docker"]) and not f["entry"] and r not in used and not f["alone"]
+    out = [x for x in out if not helper(x[1], x[2])]
     if one_app:                               # the root app's own folders: only ones run alone, or shared by two
         alone = {r for _, r, f in out if f["alone"]}
         out = [x for x in out if x[1] in alone or len({r for r in alone if x[1] in links[r][0]}) >= 2]
+    out_all = out
     if len(out) > PART_MAX:                   # deployed ones, then the biggest; the developer can add the rest by hand
         keep = {r for _, r, _ in sorted(out, key=lambda x: (not x[2]["docker"], -x[2]["files"]))[:PART_MAX]}
         out = [x for x in out if x[1] in keep]
+        if hidden is not None:                # 6.52.1: said, never dropped quietly
+            hidden += [r for _, r, _ in out_all if r not in keep]
     names = [n.lower() for n, _, _ in out]
     final = {r: re.sub(r"[^a-z0-9_-]+", "-", (r.replace("/", "-") if names.count(n.lower()) > 1 else n).lower())
              for n, r, _ in out}
@@ -6492,13 +6745,13 @@ def repo_parts(root):
 
 
 def part_does(name, facts, stack):
-    """What a component does, in words, from what it imports and its name ([] when nothing tells). A link found only
+    """What a component does, in words, from what it imports ([] when nothing tells). A link found only
     by name or by a dynamic import says "maybe"."""
     out = []
-    for deps, nm, does in PART_ROLES:
+    for deps, does in PART_ROLES:
         if does == "HTTP API" and API_STACKS & set(stack):
             continue                          # the stack already says it
-        if re.search(deps, facts["text"]) or re.search(nm, name):
+        if re.search(deps, facts["text"]):       # 6.52.1: from what it imports only, never its folder name
             out.append(does)
     if not out and facts.get("used_by") and not (facts["entry"] or facts["docker"] or UI_STACKS & set(stack)):
         out.append("shared code")
@@ -6511,38 +6764,115 @@ def part_does(name, facts, stack):
     return out
 
 
-def profile_suggestions(root, pm=None):
-    """Profiles worth offering for this repo, from its real folders and manifests (no AI, no fixed list):
+# 6.52.1: the layers of one app, found from what its files do (never from folder names): HTTP routes, UI components,
+# an MCP server. Offered as profiles when the repo is one app (repo_parts finds no two components).
+LAYER_CODE = (
+    ("api", "HTTP routes", 2, re.compile(
+        r"export\s+(async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b|export\s+const\s+(GET|POST|PUT|PATCH|DELETE)\s*="
+        r"|\b(express\.)?Router\(\)|\b\w+\.(get|post|put|patch|delete)\(\s*['\"`]/"
+        r"|\bAPIRouter\(|@\w+\.(get|post|put|patch|delete|route)\(\s*['\"]/|\bBlueprint\(|new Hono\("
+        r"|export\s+default\s+(async\s+)?function\s+\w*\(\s*req\s*,\s*res\b")),
+    ("mcp", "MCP server", 1, re.compile(r"@modelcontextprotocol/sdk|^\s*from\s+(fastmcp|mcp(\.\w+)*)\s+import|"
+                                        r"^\s*import\s+(fastmcp|mcp)\b|\bMcpServer\(|\bFastMCP\(", re.M)),
+    ("ui", "UI components", 5, re.compile(r"<[A-Z][\w.]*[\s/>]|<(div|span|section|button|form|main|ul|p)[\s>]|className=")),
+)
+
+
+def app_layers(root):
+    """[(name, owns, why)] of the layers in a one-app repo, from its code files (at most 3000 read, 5 folders deep).
+    A file belongs to the first layer its code shows (an MCP server before API routes before UI); test files don't
+    count. A layer owns the folders its files share: the common folder of all of them, else one per top folder."""
+    root, hits, read = Path(root), {k: [] for k, _, _, _ in LAYER_CODE}, 0
+    for cur, dirs, files in os.walk(root):
+        rel = os.path.relpath(cur, root).replace(os.sep, "/")
+        rel = "" if rel == "." else rel
+        dirs[:] = sorted(d for d in dirs if not walk_skip(root, f"{rel}/{d}" if rel else d)) if rel.count("/") < 5 else []
+        for fn in sorted(files):
+            ext = os.path.splitext(fn)[1]
+            if ext not in CODE_EXT | {".vue", ".svelte"} or re.search(r"(\.|_)(test|spec|cy|e2e|stories)\.\w+$|^test_",
+                                                                       fn) or read >= 3000:
+                continue
+            read += 1
+            if ext in (".vue", ".svelte"):
+                hits["ui"].append(rel)
+                continue
+            try:
+                with open(os.path.join(cur, fn), errors="replace") as fh:
+                    text = fh.read(8000)
+            except OSError:
+                continue
+            for k, _, _, rx in LAYER_CODE:
+                if k == "ui" and ext not in (".tsx", ".jsx", ".js"):
+                    continue
+                if rx.search(text):
+                    hits[k].append(rel)
+                    break
+    out = []
+    for k, what, least, _ in LAYER_CODE:
+        dirs_ = hits[k]
+        if len(dirs_) < least:
+            continue
+        common = posixpath.commonpath(dirs_) if all(dirs_) else ""
+        if common:
+            owns = [common + "/"]
+        else:
+            tops = sorted({d.split("/")[0] for d in dirs_ if d})
+            owns = [posixpath.commonpath([d for d in dirs_ if d.split("/")[0] == t]) + "/" for t in tops][:4]
+            if not owns:
+                continue
+        out.append((k, owns, f"{what} ({len(dirs_)} files)"))
+    return out
+
+
+def part_check(root, rel, facts, pm=None):
+    """The test command of one component, from its own manifest; else, when it has tests of its own, the repo's
+    runner pointed at its folder (`pytest core`, `go test ./core/...`). "" when orch can't tell."""
+    root = Path(root)
+    stk, cmds, apm = stack_of(root / rel)
+    test = next((c for c in cmds if c.split()[-1] == "test" or c in ("pytest", "go test ./...", "cargo test")), "")
+    if test and apm == "npm" and pm and pm != "npm" and not (root / rel / "package-lock.json").exists():
+        test = test.replace("npm", pm, 1)
+    if test:
+        return f"cd {shlex.quote(rel)} && {test}"
+    rcmds = stack_of(root)[1]
+    if "go test ./..." in rcmds and any((root / rel).rglob("*_test.go")):
+        return f"go test ./{rel}/..."
+    if facts.get("tests") and ("pytest" in rcmds or "pytest" in facts.get("text", "")):
+        return f"pytest {shlex.quote(rel)}"
+    return ""
+
+
+def profile_suggestions(root, pm=None, hidden=None):
+    """Profiles worth offering for this repo, from its real folders, manifests and files (no AI, no fixed list):
     [{name, owns, check, why}]. Parts of the repo (apps/*, services/*, or frontend/ + backend/ ...) only when there
-    are two or more (one app needs no split); then a database, tests and infra profile when the repo has those.
-    The `reviewer` profile is always offered: it goes into every review."""
+    are two or more (one app needs no split); a database, tests and infra profile whenever the code has them (6.52.1:
+    found from the files, see code_areas). The `reviewer` and `all` profiles are always offered. `hidden` gets the
+    parts left out over PART_MAX."""
     root = Path(root)
     pm = pm or next((m for f, m in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"),
                                      ("bun.lock", "bun")) if (root / f).exists()), None)
-    parts = repo_parts(root)
+    parts = repo_parts(root, hidden=hidden)
     apps = [(n, r) for n, r, _ in parts]
     out = []
     if len(apps) >= 2:
         for name, rel, facts in parts:
-            stk, cmds, apm = stack_of(root / rel)
-            test = next((c for c in cmds if c.split()[-1] == "test" or c in ("pytest", "go test ./...", "cargo test")), "")
-            if test and apm == "npm" and pm and pm != "npm" and not (root / rel / "package-lock.json").exists():
-                test = test.replace("npm", pm, 1)
-            out.append({"name": name, "owns": [rel + "/"], "check": f"cd {shlex.quote(rel)} && {test}" if test else "",
+            stk = stack_of(root / rel)[0]
+            out.append({"name": name, "owns": [rel + "/"], "check": part_check(root, rel, facts, pm), "part": True,
                         "why": ", ".join(stk[:3] + part_does(name, facts, stk)) or "a part of the repo",
                         **({"rules": [PLAYWRIGHT_RULE]} if UI_STACKS & set(stk) else {})})
-        db = _find_dirs(root, DB_DIRS)
-        if db:
-            out.append({"name": "database", "owns": [db[0] + "/"], "check": "", "why": "migrations in " + db[0]})
-        e2e = _find_dirs(root, ("e2e", "tests/e2e", "cypress"), 2)
-        if e2e or any(root.glob("playwright.config.*")):
-            out.append({"name": "tests", "owns": [x + "/" for x in e2e[:2]] or ["playwright.config.*"], "check": "",
-                        "why": "end-to-end tests"})
-        infra = [x for x in (".github/workflows/", "Dockerfile", "docker-compose.yml", "infra/", "terraform/", "ops/",
-                             "deploy/", "k8s/", "helm/")
-                 if (root / x.rstrip("/")).exists()]
-        if infra:
-            out.append({"name": "infra", "owns": infra, "check": "", "why": "CI and deployment files"})
+    if len(apps) < 2:                         # one app: its layers, from what its files do (6.52.1)
+        taken = {n for n, _, _ in parts}
+        for k, owns, why in app_layers(root):
+            name = k if k not in taken else f"{k}-layer"
+            out.append({"name": name, "owns": owns, "check": "", "why": why, "layer": True})
+    areas = code_areas(root, [r for _, r in apps] if len(apps) >= 2 else ())
+    if areas["db"]:
+        out.append({"name": "database", "owns": areas["db"], "check": "",
+                    "why": "migrations in " + ", ".join(x.rstrip("/") for x in areas["db"])})
+    if areas["e2e"]:
+        out.append({"name": "tests", "owns": areas["e2e"], "check": "", "why": "end-to-end tests"})
+    if areas["infra"]:
+        out.append({"name": "infra", "owns": areas["infra"], "check": "", "why": "CI and deployment files"})
     out.append({"name": "reviewer", "owns": [], "check": "", "why": "goes into every review"})
     one_ui = len(apps) < 2 and bool(UI_STACKS & set(stack_of(root)[0]))   # one UI app: its Playwright line goes in `all`
     keys = paid_keys(root, ["", *(rel for _, rel in apps)])
@@ -6596,6 +6926,8 @@ def onboard_report_lines(r):
                    if p.get("skills_fit") else "")
                 + ("\n      Rules:" + "".join(f"\n      - {x}" for x in p["rules"]) if p.get("rules") else "")
                 + (f"\n      Hide keys: {', '.join(p['hide_keys'])}" if p.get("hide_keys") else "") for p in r["profiles"]]
+    if r.get("profiles_have"):
+        out.append(f"Profiles you have: {', '.join(r['profiles_have'])} (not offered again)")
     if r.get("part_lines"):
         out.append("AGENTS.md / CLAUDE.md lines about one part only (suggest moving each to that profile; orch never "
                    "edits these files):")
@@ -6611,7 +6943,10 @@ def onboard_plan_note(cwd=None):
         return ""
     try:
         root = onboard_root(cwd)
-        if root is None or find_workspace(Path.cwd()) is not None:
+        ws = find_workspace(Path.cwd())
+        if ws is not None:                    # 6.52.1: a workspace checks each of its repos
+            return onboard_ws_note(ws)
+        if root is None:
             return ""
         r = onboard_scan(root)
     except Exception as e:                    # a problem here never stops the plan
@@ -6619,8 +6954,8 @@ def onboard_plan_note(cwd=None):
     out = []
     if r["decide"] in ("full", "gaps"):
         why = ("this project has no skills for its agents yet" if r["decide"] == "full"
-               else "this project was never checked for its agents: " + "; ".join(g["say"] for g in r["gaps"]
-                                                                                  if g["id"] != "clash"))
+               else ("new since the last project setup: " if r["state"] in ("done", "skipped") else
+                     "this project was never checked for its agents: ") + "; ".join(r["new_gaps"]))
         out += [f"PROJECT SETUP: {why}.",
                 "  Do this right after step 1 (preflight), before step 2: run `orch lead onboard` and follow it. It asks the developer in one "
                 "list and writes nothing without their tick; the developer can say skip.",
@@ -6631,6 +6966,28 @@ def onboard_plan_note(cwd=None):
         if r["clash"]:
             out.append(f"  Never give a milestone these (orch does their job in a run): {', '.join(r['clash'])}")
     return ("\n".join(out) + "\n\n") if out else ""
+
+
+def onboard_ws_note(ws):
+    """onboard_plan_note for a workspace: one PROJECT SETUP line per repo that needs it ("" when none does)."""
+    try:
+        cfg, _ = parse_plan((Path(ws) / ".orchestrate" / "plan.md").read_text())
+        repos = ws_plan_repos(ws, cfg)
+    except Exception:
+        return ""
+    out = []
+    for name, path in sorted(repos.items()):
+        with contextlib.suppress(Exception):
+            wsp = {n: x for n, x in existing_profiles(ws).items() if x.get("repo", "").lower() in ("", name)}
+            r = onboard_scan(Path(path), extra_profiles=wsp)
+            if r["decide"] in ("full", "gaps"):
+                out.append(f"  {name}: " + ("no skills for its agents yet" if r["decide"] == "full"
+                                             else "; ".join(r["new_gaps"])))
+    if not out:
+        return ""
+    return ("PROJECT SETUP (repos of this workspace):\n" + "\n".join(out) + "\n  Right after step 1 (preflight): in "
+            "each repo named, `cd <repo> && orch lead onboard` and follow it (the developer can say skip). Then plan "
+            "here as usual.\n\n")
 
 
 def profiles_plan_note():
@@ -6773,9 +7130,10 @@ def cmd_onboard(args):
         return
     if sub == "skip":
         d = onboard_state(root)
-        d.update({"status": "skipped", "when": time.strftime("%Y-%m-%d")})
+        d.update({"status": "skipped", "when": time.strftime("%Y-%m-%d"), "seen": gap_keys(onboard_scan(root, reg))})
         onboard_save(root, d)
-        print("SKIPPED project setup: orch won't ask again here (`orch lead onboard` still sets it up by hand)")
+        print("SKIPPED project setup: orch won't ask about these again here; only something new in the code brings it "
+              "back (`orch lead onboard` sets it up by hand)")
         return
     if sub == "status":
         d = onboard_state(root)
@@ -6850,6 +7208,8 @@ def cmd_onboard_done(root, args):
               + [{"path": p, "type": "file"} for p in new]})
     if pr:
         d["branch"] = pr["branch"]
+    with contextlib.suppress(Exception):      # what is still open now was offered and not ticked: not asked again
+        d["seen"] = gap_keys(onboard_scan(root, registry(required=False) or {}))
     onboard_save(root, d)
     print(f"DONE project setup ({'only on this machine' if mode == 'local' else 'shared with the repo'}): "
           f"{len(new)} new, {len(links)} link(s)" + (f", notes for {', '.join(p for p, _ in notes)}" if notes else ""))

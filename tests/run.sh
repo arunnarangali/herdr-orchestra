@@ -3316,6 +3316,7 @@ PH="$WORK/prof-home"; mkdir -p "$PH/.claude/skills/react-patterns"
 printf -- '---\nname: react-patterns\ndescription: Use when writing React components\n---\nx\n' > "$PH/.claude/skills/react-patterns/SKILL.md"
 PO(){ HOME="$PH" "$ORCH" "$@"; }
 mkdir -p apps/web apps/api supabase/migrations .github/workflows
+printf "create table t (id int);\n" > supabase/migrations/20240101000000_init.sql; printf "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n" > .github/workflows/ci.yml
 printf '{"scripts":{"test":"vitest"},"dependencies":{"react":"18"}}\n' > apps/web/package.json
 printf '{"scripts":{"test":"vitest"},"dependencies":{"hono":"4"}}\n' > apps/api/package.json
 touch pnpm-lock.yaml
@@ -3399,7 +3400,7 @@ newrepo prof1
 printf '{"scripts":{"test":"vitest"},"dependencies":{"react":"18"}}\n' > package.json; mkdir -p src .github/workflows; git add -A; git commit -qm one
 out=$(PO onboard --json)
 check "a repo with one app: no part profiles, only reviewer and the every-coder no-cost profile (its Playwright line there)" 'python3 -c "import json,sys; r=json.loads(sys.argv[1]); assert [p[\"name\"] for p in r[\"profiles\"]]==[\"reviewer\", \"all\"], r[\"profiles\"]; assert any(\"Playwright\" in x for x in r[\"profiles\"][1][\"rules\"])" "$out"'
-check "the onboard playbook: one item per suggested profile, never a line AGENTS.md has, only on this machine" 'grep -q "one item per profile under .Profiles you could add. (never another)" "$ROOT/playbooks/onboard.md" && grep -q "Never a line AGENTS.md, CLAUDE.md or coding-standards.md has" "$ROOT/playbooks/onboard.md" && grep -q "It stays on this machine whatever the answer to question 2" "$ROOT/playbooks/onboard.md"'
+check "the onboard playbook: one item per suggested profile, never a line AGENTS.md has, only on this machine" 'grep -q "one item per profile under .Profiles you could add., plus one for an area you found in step 1" "$ROOT/playbooks/onboard.md" && grep -q "Never a line AGENTS.md, CLAUDE.md or coding-standards.md has" "$ROOT/playbooks/onboard.md" && grep -q "It stays on this machine whatever the answer to question 2" "$ROOT/playbooks/onboard.md"'
 cd "$WORK" || exit
 
 echo "74. agent profiles, after review: orch fix keeps the profile, outside skills get the clash check and the installed plugin copy, profiles.md never reaches git, Owns checked against the real diff"
@@ -3582,7 +3583,7 @@ many(){ for i in $(seq 1 $2); do mk "$1/f$i.${3:-ts}" "${4:-export const x$i = 1
 parts_of(){ HOME="$WORK/parts-home" "$ORCH" onboard --json | python3 -c '
 import json,sys
 for p in json.load(sys.stdin)["profiles"]:
-    if p["name"] not in ("reviewer","all","database","tests","infra"): print(p["name"]+"="+"|".join(p["owns"])+"="+p["why"])'; }
+    if p["name"] not in ("reviewer","all","database","tests","infra") and not p.get("layer"): print(p["name"]+"="+"|".join(p["owns"])+"="+p["why"])'; }
 newrepo one-js
 mk package.json '{"dependencies":{"react":"18","express":"4"},"scripts":{"start":"node src/index.js","lint":"eslint src lib server"}}\n'
 many src 40; many src/components 12 tsx; many lib 8; many utils 6; many hooks 5; many server 7 js 'require("express")\n'
@@ -3702,6 +3703,118 @@ newrepo skl3
 printf "$P1"'## [x] M1: Thing\nDepends on: none\nLikely files: a.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1)
 check "a repo without skills: no SKILLS lines, no skills saved" '! grep -q "^SKILL" <<<"$out" && [ "$(SKS M1)" = "-" ] && ! grep -q "\"skills\"" .orchestrate/state.json'
+cd "$WORK" || exit
+
+echo "78. onboard follows the code of any repo: every part, area, profile and skill that is missing is a gap, also after setup was done (6.52.1)"
+OH="$WORK/ob78-home"; mkdir -p "$OH"
+O8(){ HOME="$OH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" ORCH_AGENT=codex "$ORCH" "$@"; }
+mk8(){ mkdir -p "$(dirname "$1")"; printf -- "$2" > "$1"; }
+J8(){ O8 onboard --json | python3 -c "import json,sys; r=json.load(sys.stdin); $1"; }
+# shape 1: a frontend + two Python parts + migrations, profiles.md with only all/frontend/reviewer, set up before
+newrepo ob78a
+mk8 frontend/package.json '{"dependencies":{"next":"15","react":"18"},"scripts":{"test":"vitest"}}\n'; mk8 frontend/src/page.tsx 'export default 1\n'
+for i in 1 2 3 4 5; do mk8 core/m$i.py 'import pydantic\n'; done
+mk8 worker/tasks.py 'from celery import Celery\nfrom core.m1 import x\n'; mk8 worker/Dockerfile 'FROM python\n'
+mk8 schema_changes/0001_init.sql 'create table a (id int);\n'
+mk8 .agents/skills/dash/SKILL.md '---\nname: dash\ndescription: Use when building dashboard pages\n---\nDashboard pages live in frontend/src/app. Use the shared Card component and run vitest before you are done.\n'
+mk8 .agents/skills/blank/SKILL.md '---\nname: blank\ndescription: Use for anything\n---\ntodo\n'
+mk8 AGENTS.md '# Rules\ncd frontend && npm test\n'
+git add -A; git commit -qm parts
+mk8 .orchestrate/profiles.md '## all\nRules:\n- no paid calls\n\n## frontend\nOwns: frontend/\nCheck: cd frontend && npm test\n\n## reviewer\nRules:\n- check tests\n'
+mk8 .orchestrate/onboard.json '{"status": "done", "when": "2026-12-01", "mode": "local", "files": []}\n'
+check "set up before, but parts have no profile: a gap again (not quiet), naming each missing part and area by its folder" 'J8 "ids=[g[\"id\"] for g in r[\"gaps\"]]; assert r[\"decide\"]==\"gaps\" and \"profiles\" in ids, r[\"gaps\"]; g=[x for x in r[\"gaps\"] if x[\"id\"]==\"profiles\"][0][\"say\"]; assert \"core (core/)\" in g and \"worker (worker/)\" in g and \"database (schema_changes/)\" in g, g"'
+check "the profiles you have are not offered again, and are listed as yours" 'J8 "names=[p[\"name\"] for p in r[\"profiles\"]]; assert \"frontend\" not in names and \"core\" in names and r[\"profiles_have\"]==[\"all\",\"frontend\",\"reviewer\"], (names, r[\"profiles_have\"])"'
+check "a profile without the skill whose SKILL.md names its folder is a gap; an empty skill never fits" 'J8 "g=[x for x in r[\"gaps\"] if x[\"id\"]==\"profile-skills\"]; assert g and \"frontend + dash\" in g[0][\"say\"] and \"blank\" not in g[0][\"say\"], r[\"gaps\"]"'
+check "parts no skill covers, and parts with no test command, are gaps" 'J8 "s={x[\"id\"]: x[\"say\"] for x in r[\"gaps\"]}; assert \"core (core/)\" in s[\"uncovered\"] and \"worker (worker/)\" in s[\"no-check\"] and \"frontend\" not in s[\"no-check\"], s"'
+out=$(cd "$APP" && HOME="$OH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" ORCH_AGENT=codex "$ORCH" lead plan 2>&1)
+check "orch lead plan brings setup back with only what is new, in short" 'grep -q "^PROJECT SETUP: new since the last project setup: .*profile(s) the code needs are missing" <<<"$out" && grep -q "no skill covers .* part(s)" <<<"$out"'
+O8 onboard done --mode local >/dev/null 2>&1
+check "after onboard done, what was offered and not ticked is not asked again" 'J8 "assert r[\"decide\"]==\"quiet\", r[\"gaps\"]"'
+mk8 api/package.json '{"dependencies":{"hono":"4"},"scripts":{"test":"vitest"}}\n'
+check "…but a new part in the code brings it back" 'J8 "assert r[\"decide\"]==\"gaps\" and \"api (api/)\" in [x for x in r[\"gaps\"] if x[\"id\"]==\"profiles\"][0][\"say\"], r[\"gaps\"]"'
+O8 onboard skip >/dev/null; mk8 billing/package.json '{"dependencies":{"express":"4"}}\n'
+check "a skip works the same: something new comes back, the rest stays quiet" 'J8 "assert r[\"decide\"]==\"gaps\" and r[\"new_gaps\"], r"'
+cat >> .orchestrate/profiles.md <<'P'
+
+## gone
+Owns: old-app/
+Skills: dash, nope-skill, blank (not dash2: too broad)
+P
+check "profiles.md is checked: a folder that is gone, a skill not in the repo, an empty skill; (not x: why) is not a name" 'J8 "s=[x[\"say\"] for x in r[\"gaps\"] if x[\"id\"]==\"profile-file\"][0]; assert \"gone owns old-app/\" in s and \"skill nope-skill\" in s and \"skill blank, whose SKILL.md is empty\" in s and \"too\" not in s and \"dash2\" not in s, s"'
+# shape 2: one Next.js app with migrations, e2e tests and a Dockerfile, a rule file naming only some commands
+newrepo ob78b
+mk8 package.json '{"dependencies":{"next":"15","react":"18"},"devDependencies":{"@playwright/test":"1"},"scripts":{"test":"vitest","lint":"eslint ."}}\n'
+for i in 1 2 3 4 5 6; do mk8 src/f$i.ts "export const a$i = 1\n"; done
+mk8 sqlchanges/20240101_init.sql 'create table x (id int);\n'; mk8 checks/login.spec.ts 'import { test } from "@playwright/test"\n'
+mk8 Dockerfile 'FROM node\n'; mk8 AGENTS.md '# Rules\nRun npm run lint.\n'
+git add -A; git commit -qm one
+check "one app: database, end-to-end tests and infra profiles from the files, whatever the folders are called" 'J8 "p={x[\"name\"]: x[\"owns\"] for x in r[\"profiles\"]}; assert p.get(\"database\")==[\"sqlchanges/\"] and p.get(\"tests\")==[\"checks/\"] and p.get(\"infra\")==[\"Dockerfile\"], p"'
+check "the rule files naming one command is not enough: the missing one is a gap" 'J8 "s=[x[\"say\"] for x in r[\"gaps\"] if x[\"id\"]==\"commands\"][0]; assert \"npm test\" in s and \"lint\" not in s, s"'
+check "no profiles.md yet, and the code has areas for one: a gap" 'J8 "assert any(x[\"id\"]==\"profiles\" and \"database\" in x[\"say\"] for x in r[\"gaps\"]), r[\"gaps\"]"'
+# shape 3: a Python repo: Django and Alembic migrations, a Kubernetes manifest, nothing named like the old lists
+newrepo ob78c
+mk8 requirements.txt 'django\nalembic\n'; mk8 manage.py 'import django\n'
+mk8 shop/history/0002_add.py 'from django.db import migrations\nclass Migration(migrations.Migration):\n    pass\n'
+mk8 dbrev/versions/ab12cd.py 'def upgrade():\n    pass\n'
+mk8 deploycfg/app.yaml 'apiVersion: apps/v1\nkind: Deployment\n'
+mk8 notes/readme.yaml 'title: x\n'
+git add -A; git commit -qm py
+check "Python: Django and Alembic migrations found by their code, Kubernetes by its manifest; other YAML is not infra" 'J8 "p={x[\"name\"]: x[\"owns\"] for x in r[\"profiles\"]}; assert sorted(p[\"database\"])==[\"dbrev/versions/\",\"shop/history/\"] and p[\"infra\"]==[\"deploycfg/\"], p"'
+# shape 4: a Go and Python monorepo: parts without their own test command get the repo's runner on their folder
+newrepo ob78d
+mk8 go.mod 'module x\n'; mk8 pyproject.toml '[project]\nname="x"\ndependencies=["pytest"]\n'
+mk8 svca/Dockerfile 'FROM golang\n'; mk8 svca/main.go 'package main\n'; mk8 svca/main_test.go 'package main\n'
+for i in 1 2 3 4 5; do mk8 pylib/m$i.py 'import os\n'; done; mk8 pylib/test_m.py 'import pytest\n'; mk8 pylib/pyproject.toml '[project]\nname="pylib"\n'
+mk8 svcb/Dockerfile 'FROM node\n'; mk8 svcb/index.js 'x\n'
+git add -A; git commit -qm mono
+check "a part with no test command of its own gets the repo's runner on its folder; one with none at all is a gap" 'J8 "p={x[\"name\"]: x[\"check\"] for x in r[\"profiles\"]}; assert p[\"svca\"]==\"go test ./svca/...\" and p[\"pylib\"]==\"pytest pylib\" and p[\"svcb\"]==\"\", p; assert \"svcb (svcb/)\" in [x for x in r[\"gaps\"] if x[\"id\"]==\"no-check\"][0][\"say\"]"'
+for i in 1 2 3 4 5 6 7 8; do mk8 "extra$i/package.json" '{}\n'; done
+check "more parts than orch offers: the ones left out are said, never dropped quietly" 'J8 "g=[x for x in r[\"gaps\"] if x[\"id\"]==\"parts-hidden\"]; assert g and len(r[\"hidden_parts\"])>=1 and r[\"hidden_parts\"][0] in g[0][\"say\"], r[\"gaps\"]"'
+# an agent that sees only some of the skills
+newrepo ob78e
+mk8 .agents/skills/one/SKILL.md '---\nname: one\ndescription: Use when x\n---\nPages live in src/app and use the Card component from src/ui always.\n'
+mk8 .claude/skills/two/SKILL.md '---\nname: two\ndescription: Use when y\n---\nRoutes live in src/api and every route has a test next to it, always.\n'
+git add -A; git commit -qm sk
+check "an agent that sees some skills but not all is a gap (before, only seeing none was)" 'J8 "s=[x[\"say\"] for x in r[\"gaps\"] if x[\"id\"]==\"see:codex\"][0]; assert \"1 of the 2 skills: two (in .claude/skills; it reads .agents/skills)\" in s, s"'
+# one app: its layers from what the files do (API routes, UI components, an MCP server), whatever the folders are called
+newrepo ob78f
+mk8 package.json '{"dependencies":{"next":"15","react":"18","@supabase/supabase-js":"2"},"scripts":{"test":"vitest"}}\n'
+mk8 web/endpoints/users/route.ts 'export async function GET(req) { return Response.json([]) }\n'
+mk8 web/endpoints/orders/route.ts 'export async function POST(req) { return Response.json({}) }\n'
+for f in web/page web/dash/page widgets/Button widgets/Card widgets/Header widgets/Footer; do mk8 "$f.tsx" 'export default function X() { return <div className="x">hi</div> }\n'; done
+mk8 widgets/Button.test.tsx 'export default function T() { return <div/> }\n'
+mk8 tooling/server.ts 'import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"\nconst s = new McpServer({ name: "x" })\n'
+mk8 helpers/fmt.ts 'export const fmt = (x) => String(x)\n'
+mk8 .agents/skills/frontend-developer/SKILL.md '---\nname: frontend-developer\ndescription: Use when building React and Next.js screens\n---\nBuild React components with hooks, keep them small, use Next.js server components where you can, test with vitest.\n'
+git add -A; git commit -qm app
+check "one app: API routes, UI components and an MCP server become profiles, found from the code, each owning its real folders" 'J8 "p={x[\"name\"]: (x[\"owns\"], x[\"why\"]) for x in r[\"profiles\"]}; assert p[\"api\"]==([\"web/endpoints/\"], \"HTTP routes (2 files)\") and p[\"mcp\"][0]==[\"tooling/\"] and sorted(p[\"ui\"][0])==[\"web/\",\"widgets/\"] and \"helpers\" not in str(p), p"'
+check "a general skill fits the UI layer but doesn't cover it: only a skill naming this repo's folders does, so the gap stays" 'J8 "ui=[x for x in r[\"profiles\"] if x[\"name\"]==\"ui\"][0]; assert ui[\"skills_fit\"]==[\"frontend-developer\"] and ui[\"skills_cover\"]==[], ui; s=[x[\"say\"] for x in r[\"gaps\"] if x[\"id\"]==\"uncovered\"][0]; assert \"ui (web/; only general: frontend-developer)\" in s and \"mcp (tooling/)\" in s, s"'
+mk8 .agents/skills/our-widgets/SKILL.md '---\nname: our-widgets\ndescription: Use when adding a widget\n---\nEvery widget lives in widgets/ as one file, takes typed props, and gets a story next to it.\n'
+check "…a skill that names the folder covers it" 'J8 "ui=[x for x in r[\"profiles\"] if x[\"name\"]==\"ui\"][0]; assert ui[\"skills_cover\"]==[\"our-widgets\"], ui; assert \"ui (\" not in [x[\"say\"] for x in r[\"gaps\"] if x[\"id\"]==\"uncovered\"][0]"'
+check "the onboard playbook: one skill per uncovered part (no cap of 3), and the lead may add a profile for an area it found" '! grep -q "At most 3 new skills" "$ROOT/playbooks/onboard.md" && grep -q "One skill per uncovered part" "$ROOT/playbooks/onboard.md" && grep -q "plus one for an area you found in step 1" "$ROOT/playbooks/onboard.md"'
+# nothing by folder name: what git ignores is skipped, helper folders are found from their code, CI and Docker from their content
+newrepo ob78g
+mk8 .gitignore 'deps_cache/\n'
+mk8 deps_cache/lib/package.json '{"dependencies":{"react":"18"}}\n'
+mk8 svc1/package.json '{"dependencies":{"express":"4"}}\n'; mk8 svc1/index.js 'require("express")\n'
+mk8 svc2/requirements.txt 'fastapi\n'; mk8 svc2/main.py 'import fastapi\n'
+for i in 1 2 3 4 5; do mk8 checks/test_a$i.py 'def test_x(): pass\n'; done
+mk8 demo/package.json '{"name":"demo"}\n'; mk8 demo/run.js 'require("svc1-kit")\n'; mk8 svc1/../package.json '{"name":"svc1-kit","workspaces":["svc1","svc2"]}\n'
+for i in 1 2 3 4 5 6; do mk8 loose/s$i.py 'x = 1\n'; done
+mk8 ship/build.container 'FROM node:20\nCOPY . .\n'
+mk8 pipeline-defs/main.yml 'on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n'
+mk8 stack.yml 'services:\n  api:\n    build: ./svc1\n'
+git add -A; git commit -qm names
+check "folders git ignores are skipped, whatever their name" 'J8 "assert not any(\"deps_cache\" in str(x[\"owns\"]) for x in r[\"profiles\"]), r[\"profiles\"]"'
+check "a folder of tests only, an example that imports the repo's own package, and loose files nothing imports are not components" 'J8 "n={x[\"name\"] for x in r[\"profiles\"]}; assert {\"svc1\",\"svc2\"} <= n and not n & {\"checks\",\"demo\",\"loose\"}, n"'
+check "a Dockerfile, a CI file and a compose file are found by what they say, not their names" 'J8 "p={x[\"name\"]: x[\"owns\"] for x in r[\"profiles\"]}; assert set(p[\"infra\"])=={\"ship/build.container\",\"pipeline-defs/\",\"stack.yml\"}, p.get(\"infra\")"'
+check "orch has no list of folder names for parts any more" '! grep -q "^NOT_PARTS\|^SKIP_WALK\|^DB_DIRS\|^CI_DIRS" "$ORCH" && ! grep -q "supabase/migrations\|frontend-developer\|Next.js + Supabase" "$ROOT/playbooks/onboard.md"'
+# a workspace: each repo is checked, profiles of the workspace count for its repos
+WS8="$WORK/ws78"; mkdir -p "$WS8/.orchestrate"; ln -s "$WORK/ob78b/app" "$WS8/web"; ln -s "$WORK/ob78e/app" "$WS8/api"
+printf '# Plan: w\nRepos: web, api\n' > "$WS8/.orchestrate/plan.md"
+out=$(cd "$WS8" && HOME="$OH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" ORCH_AGENT=codex "$ORCH" lead plan 2>&1)
+check "a workspace plan checks each of its repos (before: nothing at all)" 'grep -q "^PROJECT SETUP (repos of this workspace):" <<<"$out" && grep -q "^  web: " <<<"$out" && grep -q "^  api: " <<<"$out" && grep -q "cd <repo> && orch lead onboard" <<<"$out"'
+check "the onboard playbook: profiles you have are never offered again; a partial view links each missing skill" 'grep -q "Profiles you have. are never offered again" "$ROOT/playbooks/onboard.md" && grep -q "link each missing skill.s own folder" "$ROOT/playbooks/onboard.md"'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"
