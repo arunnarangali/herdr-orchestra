@@ -19,7 +19,7 @@ hold() {  # hold <message...>: show why the board ended, save it, wait for a key
 }
 orch=$(command -v orch || echo "$HOME/.local/bin/orch")
 [ -x "$orch" ] || hold "orch not found on PATH — install herdr-orchestra (npx herdr-orchestra@latest)"
-git rev-parse --show-toplevel >/dev/null 2>&1 \
+{ git rev-parse --show-toplevel >/dev/null 2>&1 || [ -f .orchestrate/workspace.json ]; } \
   || hold "This folder ($(pwd)) is not a git repo with an orch run. Open the board from a pane inside the repo."
 { [ -t 0 ] && [ -t 1 ]; } || hold "The popup has no terminal to draw in (stdin or stdout is not a terminal)."
 err=$(mktemp 2>/dev/null || echo "/tmp/orch-board.$$")
