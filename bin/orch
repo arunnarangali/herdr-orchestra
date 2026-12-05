@@ -2579,6 +2579,20 @@ def commit_message(st, tid):
     return f"{subject}\n\nMilestone: {tid}"
 
 
+def task_done_lines(tasks):
+    """One line per milestone for the summary and the lead's ALL_DONE message: what it gives the developer
+    (its Plain: line) and what the coder changed (its COMMIT: line), in plain words."""
+    out = []
+    for k, v in tasks.items():
+        plain = (v.get("plain") or "").strip().rstrip(".")
+        did = (v.get("commit_msg") or "").strip().rstrip(".")
+        line = f"- {k} {v['title']}" + (f": {plain}" if plain else "")
+        if did and did != v["title"]:
+            line += f". Changed: {did}"
+        out.append(line + f" ({v['status']}, last coder {v.get('worker') or v.get('last_worker') or '-'})")
+    return out
+
+
 def report_commit_line(path):
     p = Path(path)
     if not p.exists():
@@ -10150,8 +10164,7 @@ def _autopilot(args):
                 f"# Summary: {st.get('title') or st['branch']}\n\nBranch `{st['branch']}` into `{base}`. "
                 f"Final check on the branch: {'PASS' if ok else 'FAIL'}\n\n"
                 + (f"Quick run because: {st.get('quick_because') or '-'}\n\n" if quick_run else "") +
-                "## Tasks\n" + "\n".join(f"- {k}: {v['title']} ({v['status']}, last coder {v.get('worker') or v.get('last_worker') or '-'})"
-                                         for k, v in tasks.items()) +
+                "## Tasks: what each milestone did\n" + "\n".join(task_done_lines(tasks)) +
                 f"\n\n## Commits\n```\n{log_}```\n\n## Files changed\n```\n{stat}```\n\n"
                 "## Changed outside Likely files\n" + ("\n".join(scope) or "none") + "\n\n"
                 "## Reviewer suggestions not applied\n" + ("\n".join(sugg) or "none") + "\n\n"
