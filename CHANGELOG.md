@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.55.0] - 2026-12-05
+
+At the end of a run, the lead now tells you in chat what each milestone did, one line each, instead of only "all tasks landed, read summary.md". Example:
+
+```
+All tasks landed on feature/expenses:
+- M1 Model: the money model every other part uses. Changed: add Expense model and migration (merged, last coder codex-1)
+- M2 Categories: the screen where you see and add categories. Changed: add category list and form (merged, last coder claude-1)
+```
+
+- The lines are written by orch (no AI work): the milestone's `Plain:` line from the plan, plus the coder's own `COMMIT:` line. They are the "Tasks" section of `.orchestrate/summary.md`, so the PR description gets them too.
+- Wake-up text is the same. Only the lead's last message of the run is a little longer (one line per milestone).
+
 ## [6.54.0] - 2026-12-05
 
 One board for a workspace of several repos. Example: a plan in `entaura/` with `Repos: insight=entaura-insight, ask=faqBot, watch=watch`. The board in the faqBot tab showed only faqBot's milestones and agents, and the board in the entaura-insight tab said "No run in this repo yet". Now both show the same picture: `[insight] M1`, `[ask] M2 waits for M1`, every repo's agents, and one line per repo (`watch  no work in this plan`).

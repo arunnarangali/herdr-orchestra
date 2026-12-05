@@ -127,6 +127,7 @@ timeout 120 "$ORCH" autopilot > "$WORK/wt2.log" 2>&1; code=$?
 check "ALL_DONE (exit 0)" '[ $code -eq 0 ]'
 check "M4 merged with the answer" '[ "$(status_of M4)" = merged ] && [ -f d.txt ]'
 check "summary written" 'grep -q "Final check on the branch: PASS" .orchestrate/summary.md'
+check "the summary says what each milestone changed, from the coder's COMMIT line" 'grep -q "^## Tasks: what each milestone did" .orchestrate/summary.md && grep -qE "^- M[0-9] .*\. Changed: feat\(api\): add the categories endpoint \(merged, last coder" .orchestrate/summary.md'
 git init -q --bare "$WORK/remote.git"; git remote add origin "$WORK/remote.git"
 git update-ref refs/orch/feature-cat/M9 HEAD   # a leftover hidden ref
 "$ORCH" sync >/dev/null   # a second sync keeps the reviewer's state readable
@@ -679,7 +680,7 @@ check "fix refuses a milestone that has not landed" '[ $code -eq 2 ] && grep -q 
 timeout 180 "$ORCH" autopilot > "$WORK/lr2.log" 2>&1; code=$?
 check "the fix ran through the check and landed (exit 0)" '[ $code -eq 0 ] && [ "$(status_of M5)" = merged ] && [ -f e.txt ]'
 check "only the coder who built M1 was prompted for it" 'grep -q "^claude-1 <- .*M5/task.md" "$FH/prompts.log" && ! grep -q "^codex-1 <- .*M5/" "$FH/prompts.log"'
-check "the summary was written again and the earlier one kept" 'grep -q "M5: Fix for M1" .orchestrate/summary.md && grep -q "summary.prev.md" .orchestrate/summary.md && grep -q "check totals by hand" .orchestrate/summary.prev.md'
+check "the summary was written again and the earlier one kept" 'grep -q "^- M5 Fix for M1" .orchestrate/summary.md && grep -q "summary.prev.md" .orchestrate/summary.md && grep -q "check totals by hand" .orchestrate/summary.prev.md'
 out=$("$ORCH" fix M4 "totals need a header" --to claude-1 2>&1)
 check "--to sends a fix to another coder" 'grep -q "^FIX M6 .*-> claude-1" <<<"$out"'
 
@@ -1566,6 +1567,8 @@ check "orch story: what happened and what the lead did, in time order" 'grep -q 
 "$ORCH" sync >/dev/null 2>&1
 check "orch sync keeps the diary (the plan is synced again after every answer)" '"$ORCH" story | qgrep -q "the lead did: M5 (e) was sent to start$"'
 check "the diary is saved in .orchestrate/story.md" 'grep -q "^# Run diary: Totals (feature/pw)" .orchestrate/story.md && grep -q "^- .*what happened: Every milestone is done" .orchestrate/story.md'
+check "the summary has one line per milestone with its Plain: words, for the lead to say at ALL_DONE" 'grep -q "^- M5 e: the page that lists every expense" .orchestrate/summary.md && grep -q "^- M4 Totals" .orchestrate/summary.md'
+check "the ALL_DONE step tells the lead to say those lines in its chat" '"$ORCH" lead run --section ALL_DONE | qgrep -q "then the lines under \"Tasks\" in summary.md, word for word"'
 out=$("$ORCH" plan show 2>&1)
 check "after the run, the cards say each milestone is done" '[ "$(grep -c "^   Now: done, on the branch$" <<<"$out")" -eq 2 ]'
 "$ORCH" fix M5 "the list shows newest first" >/dev/null 2>&1
