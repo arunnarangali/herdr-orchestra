@@ -3378,6 +3378,10 @@ assert t[\"M1\"][\"profile\"]==\"web\" and t[\"M1\"][\"role\"].startswith(\"seni
 assert t[\"M2\"][\"profile\"]==\"api\" and t[\"M2\"][\"role\"]==\"api person who writes tests\" and \"pcheck\" not in t[\"M2\"]
 assert \"profile\" not in t[\"M3\"] and t[\"M3\"][\"role\"]==\"\"
 "'
+stpy "st['workers']['claude-1']['task'] = 'M1'"; out=$(PO board --once --no-color --tab agents); D=$(PO board --once --no-color --agent claude-1)
+check "board: a busy coder shows its milestone's profile and the folders it owns, in the Agents tab and its details (6.52.2)" 'grep -q "^    profile: web (owns apps/web/)$" <<<"$out" && grep -qE "^  profile: +web \(owns apps/web/\)$" <<<"$D"'
+stpy "st['workers']['claude-1']['task'] = 'M3'"; out=$(PO board --once --no-color --tab agents); stpy "st['workers']['claude-1']['task'] = None"
+check "…a milestone without a profile says profile: none" 'grep -q "^    profile: none$" <<<"$out"'
 T=$(prof_task M1)
 check "coder brief: the role, the profile's folders and house rules, its personal skill (Claude reads it itself), its check" 'grep -q "^For this task you are: \*\*senior frontend engineer with a designer.s eye\*\*\.$" <<<"$T" && grep -q "^House rules for this part of the repo (profile .web.; the review checks them). Your folders: apps/web/ (ask before you change anything outside them)." <<<"$T" && grep -q "^- New screens go in apps/web/src/features/<feature>/, like the others$" <<<"$T" && grep -q "^- react-patterns (your tool lists it; .*/react-patterns/SKILL.md): Use when writing React components$" <<<"$T" && grep -q "^.cd apps/web && true.$" <<<"$T" && ! grep -q "^Profile:" <<<"$T" && ! grep -q "profile .api." <<<"$T" && ! grep -q "For the reviewer" <<<"$T"'
 stpy "st['workers']['claude-1']['kind'] = 'codex'"; T=$(prof_task M1); stpy "st['workers']['claude-1']['kind'] = 'claude'"

@@ -3289,6 +3289,9 @@ def agent_steps(st):
     except OSError:
         skills = []
     names = {s["name"] for s in skills}
+    has_prof = False                      # "profile: none" only in a repo that has profiles
+    with contextlib.suppress(Exception):
+        has_prof = bool(load_profiles(st)[1])
     out = {}
     for n, (tid, kind) in busy.items():
         t = st["tasks"].get(tid) or {}
@@ -3296,7 +3299,12 @@ def agent_steps(st):
         v = reg.get(kind) if kind else None
         sees = ({s["name"] for s in agent_project_view(ROOT, kind, v, skills)["skills"]}
                 if v and v.get("project_skills_reads") else None)
+        pr = None
+        with contextlib.suppress(Exception):
+            pr = task_profile(st, tid)
         out[n] = {"task": tid, "role": t.get("role") or "",
+                  "profile": (pr["name"] + (f" (owns {', '.join(pr['owns'])})" if pr.get("owns") else "")) if pr
+                  else "none" if has_prof else "",
                   "skills": [{"name": w_, "note": "not in this repo" if w_ not in names else
                               f"{kind} can't see its folder" if sees is not None and w_ not in sees else ""}
                              for w_ in want]}
@@ -11803,7 +11811,7 @@ def view_model(st=None, recent=40):
         a["pane"], a["label"] = agent_info(st, a["name"]).get("pane"), labels.get(a["name"])   # the board's details
         sp = steps.get(a["name"])
         if sp and sp["task"] == a.get("task"):
-            a["step_role"], a["skills"] = sp["role"], sp["skills"]
+            a["step_role"], a["skills"], a["profile"] = sp["role"], sp["skills"], sp.get("profile")
     try:
         atok = agent_tokens(st)
     except Exception:
@@ -12819,8 +12827,10 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None, height=
             out.append(f"{mark}{c(col, '◆' if a['role'] == 'lead' else '●' if busy else '○')} "
                        f"{_named(a['name'], a['role']):<{nw_}} {str(a.get('kind') or ''):<8} {str(a.get('tier') or ''):<7} "
                        + c(col if busy else "d", (f"{a['task']} · " if a.get("task") else "") + a["state"]))
-            if a.get("step_role") or a.get("skills"):
+            if a.get("step_role") or a.get("skills") or a.get("profile"):
                 sk = ", ".join(x["name"] + (f" ({x['note']})" if x.get("note") else "") for x in a.get("skills") or [])
+                if a.get("profile"):
+                    out.append(c("d", "    profile: ") + cut(a["profile"], width - 14))
                 if a.get("step_role"):
                     out.append(c("d", "    role: ") + cut(a["step_role"], width - 11))
                 out.append(c("d", "    skills: ") + (cut(sk, width - 13) if sk else c("d", "none for this step")))
@@ -13105,6 +13115,8 @@ def render_agent(vm, name, width=100, color=True, note=""):
     rows = [("tool", kind or "not known"),
             ("model", model + (f" ({a['tier']})" if a.get("tier") else "")),
             ("state", (f"{task} · " if task and role != "lead" else "") + (a.get("state") or ("working" if task else "free")))]
+    if a.get("profile"):
+        rows.append(("profile", a["profile"]))
     if a.get("step_role"):
         rows.append(("step role", a["step_role"]))
     if role == "coder":
