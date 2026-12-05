@@ -13,7 +13,7 @@ Task status flow (every change goes through move(), which checks TRANSITIONS)
   side states: needs-answer, paused, failed, conflict, needs-fix, held (waiting for `orch approve`, from the developer or, for some reasons, the lead), skipped
 Also: .orchestrate/events.jsonl (one line per transition), driver.lock (held by autopilot while it drives).
 """
-import atexit, contextlib, fcntl, fnmatch, hashlib, json, os, posixpath, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, time
+import atexit, contextlib, fcntl, fnmatch, hashlib, json, os, posixpath, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, threading, time
 from pathlib import Path
 
 HERDR = os.environ.get("HERDR", "herdr")
@@ -5029,7 +5029,7 @@ def cmd_set(args):
 
 def cmd_status(args):
     if "--json" in args:
-        print(json.dumps(view_model(load() if STATE.exists() else None), indent=2))
+        print(json.dumps(view_model(None if board_workspace() else load() if STATE.exists() else None), indent=2))
         return
     st = load()
     dead = None if driver_alive() else note_dead_manager(st)
@@ -11722,7 +11722,17 @@ def run_notices(st):
 
 
 def view_model(st=None, recent=40):
-    """The run in one stable shape ("view": 1). Adding fields is fine; renaming one needs "view": 2."""
+    """The run in one stable shape ("view": 1). Adding fields is fine; renaming one needs "view": 2. In a workspace of
+    several repos (6.54.0): every repo of its `Repos:` line in one, each milestone with its "repo"."""
+    if st is None:
+        w = board_workspace()
+        if w:
+            return ws_view_model(*w, recent=recent)
+    return repo_view_model(st, recent)
+
+
+def repo_view_model(st=None, recent=40):
+    """view_model of the run in ROOT only."""
     if st is None:
         try:
             st = json.loads(STATE.read_text())
@@ -11779,6 +11789,7 @@ def view_model(st=None, recent=40):
                           "tier": a.get("tier"), "secs": a.get("secs"), "outcome": a.get("outcome")}
                          for a in atts[-12:]],
             "files": t.get("files", [])[:20], "by_agent": by_agent,
+            "ext": [f"{e['repo']}:{e['id']}" for e in t.get("ext_deps") or []],
         })
     agents = []
     if st.get("lead"):
@@ -11845,6 +11856,152 @@ def view_model(st=None, recent=40):
     }
 
 
+# ---- one board for a workspace of several repos (6.54.0). Each repo of a workspace is its own run, so its board
+# showed only that repo, and a repo whose run wasn't made showed "No run". Now `orch board` / `orch view` in any repo
+# of the workspace, or in the workspace folder, shows every repo named on the plan's `Repos:` line (never another).
+def board_workspace():
+    """(workspace folder, {repo: path}) when the run in ROOT belongs to a workspace of several repos, else None."""
+    if ROOT is None or ORCH is None:
+        return None
+    here = ROOT.resolve()
+    if (ORCH / "workspace.json").is_file():
+        repos = workspace_repos(here)
+        return (here, repos) if repos else None
+    st, cands = None, []
+    with contextlib.suppress(OSError, ValueError):
+        st = json.loads(STATE.read_text())
+    if isinstance(st, dict) and st.get("workspace"):
+        cands.append(Path(st["workspace"]))
+    elif isinstance(st, dict) and st.get("tasks"):
+        return None                       # a run of its own, not the workspace's
+    with contextlib.suppress(OSError):
+        m = re.search(r"^Workspace:\s*(\S.*?)\s*$", (ORCH / "plan.md").read_text(), re.M)
+        if m:
+            cands.append(Path(m.group(1)))
+    cands += list(here.parents)[:3]       # a repo of the workspace with no run (yet): the folder above lists it
+    for ws in cands:
+        repos = workspace_repos(ws)
+        if repos and any(Path(p).resolve() == here for p in repos.values()):
+            return Path(ws).resolve(), repos
+    return None
+
+
+_VIEW_LOCK = threading.RLock()     # `orch view` serves from threads: one reads another repo's run at a time
+
+
+@contextlib.contextmanager
+def in_repo(path, ws=None):
+    """Read the run of another repo (ROOT, ORCH, STATE point there inside the block). With ws: a run of that workspace
+    that `orch finish` moved to drafts is read from there."""
+    global ROOT, ORCH, STATE, BG_DIR
+    _VIEW_LOCK.acquire()
+    old = ROOT, ORCH, STATE, BG_DIR
+    ROOT = Path(path)
+    ORCH, STATE, BG_DIR = ROOT / ".orchestrate", ROOT / ".orchestrate" / "state.json", ROOT / ".orchestrate" / "bg"
+    try:
+        if ws is not None and not STATE.exists():
+            for d, _ in drafts_list():
+                with contextlib.suppress(OSError):
+                    if f"Workspace: {ws}" in (d / "plan.md").read_text():
+                        ORCH, STATE = d, d / "state.json"
+                        break
+        yield
+    finally:
+        ROOT, ORCH, STATE, BG_DIR = old
+        _VIEW_LOCK.release()
+
+
+def ws_task_root(tid):
+    """The repo folder a milestone of this workspace belongs to (None outside a workspace)."""
+    w = board_workspace()
+    if not w:
+        return None
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        name = json.loads((w[0] / ".orchestrate" / "workspace.json").read_text())["tasks"].get(tid)
+        return w[1].get(name)
+    return None
+
+
+def ws_view_model(ws, repos, recent=40):
+    """view_model of a whole workspace: each repo's run, read in place, put together."""
+    try:
+        planned = set((json.loads((ws / ".orchestrate" / "workspace.json").read_text()).get("tasks") or {}).values())
+    except (OSError, ValueError, AttributeError):
+        planned = set()
+    here = ROOT.resolve()
+    parts, rows = [], []
+    for name, path in repos.items():
+        with in_repo(path, ws):
+            vm = repo_view_model(None, recent)
+        mine = Path(path).resolve() == here
+        row = {"name": name, "path": path, "here": mine}
+        if not vm.get("empty"):
+            c_ = vm["counts"]
+            row.update(state="run", branch=vm.get("branch"), landed=c_["landed"], total=c_["total"],
+                       needs_you=c_["needs_you"], all_done=vm.get("all_done"))
+        elif name not in planned:
+            row.update(state="no work", text="no work in this plan")
+        else:
+            row.update(state="no run", text="no run, though the plan gives it milestones: `orch sync` in the "
+                                            "workspace folder says why")
+        rows.append(row)
+        parts.append((name, vm, mine))
+    skills = next((vm for _, vm, mine in parts if mine), parts[0][1] if parts else {})
+    sroot = next((r["path"] for r in rows if r["here"]), rows[0]["path"] if rows else str(ws))
+    runs = [(n, vm) for n, vm, _ in parts if not vm.get("empty")]
+    base = {"view": VIEW_SCHEMA, "repo": here.name, "workspace": str(ws), "repos": rows,
+            "skills": skills.get("skills"), "skills_root": sroot}
+    if not runs:
+        return dict(base, empty=True, notices=[], text="No run in this workspace yet: the lead writes the plan "
+                    f"in {ws}/.orchestrate/plan.md, then `orch sync` / `orch start` there.")
+    ms, agents, atok, seen, seen_t, recent_ = [], [], [], set(), set(), []
+    by_model, notices = {}, []
+    lead_tok, tot = None, 0
+    for name, vm in runs:
+        for m in vm["milestones"]:
+            ms.append(dict(m, repo=name, deps=list(m["deps"]) + [e.split(":", 1)[-1] for e in m.get("ext") or []]))
+        for a in vm["agents"]:
+            if a["name"] not in seen:
+                seen.add(a["name"])
+                agents.append(dict(a, repo=None if a["role"] == "lead" else name))
+        for r in vm.get("agent_tokens") or []:
+            if r["name"] not in seen_t:
+                seen_t.add(r["name"])
+                atok.append(r)
+        ld = (vm.get("tokens") or {}).get("lead") or {}
+        tot += (vm.get("tokens") or {}).get("total") or 0
+        if ld.get("total"):
+            tot -= ld["total"] if lead_tok else 0
+            lead_tok = lead_tok or vm["tokens"]["lead"]
+        for k, v in ((vm.get("usage") or {}).get("by_model") or {}).items():
+            by_model.setdefault(k, []).append(v)
+        recent_ += [dict(e, repo=name) for e in vm.get("recent") or []]
+        notices += [dict(n, text=f"{name}: {n['text']}") for n in vm.get("notices") or []]
+    ms.sort(key=lambda m: (int(m["id"][1:]) if re.fullmatch(r"M\d+", m["id"]) else 1 << 30, m["id"]))
+    vms = [vm for _, vm in runs]
+    keys = ("total", "landed", "needs_you", "active", "waiting")
+    branches = list(dict.fromkeys(vm.get("branch") for vm in vms if vm.get("branch")))
+    est = [vm["time"].get("estimate_s") for vm in vms if vm["time"].get("estimate_s")]
+    leads = [vm["lead"] for vm in vms if vm.get("lead")]
+    return dict(
+        base, title=vms[0].get("title"), branch=", ".join(branches) or None, base=vms[0].get("base"),
+        mode=vms[0].get("mode"), orch_mode=vms[0].get("orch_mode"), updated=now(),
+        manager={"running": any(vm["manager"]["running"] for vm in vms),
+                 "beat": max([vm["manager"].get("beat") or 0 for vm in vms]) or None,
+                 "applies": any(vm["manager"]["applies"] for vm in vms)},
+        counts={k: sum(vm["counts"][k] for vm in vms) for k in keys},
+        time={"driven_s": max(vm["time"]["driven_s"] for vm in vms), "estimate_s": max(est) if est else None},
+        tokens={"total": tot, "partial": any(vm["tokens"]["partial"] for vm in vms), "lead": lead_tok},
+        usage={"total": _usage_sum([u for vm in vms for u in [(vm.get("usage") or {}).get("total")] if u]),
+               "by_model": {k: _usage_sum(v) for k, v in by_model.items()}},
+        milestones=ms, agents=agents, agent_tokens=atok,
+        lead=({"name": leads[0]["name"], "unread": sum(x["unread"] for x in leads),
+               "open": sum(x["open"] for x in leads)} if leads else None),
+        recent=sorted(recent_, key=lambda e: e.get("ts") or 0, reverse=True)[:recent],
+        all_done=all(vm.get("all_done") for vm in vms) and not any(r["state"] == "no run" for r in rows),
+        notices=notices)
+
+
 def view_info():
     """The running `orch view` of this repo ({pid, port, url, ...}), or None."""
     try:
@@ -11873,10 +12030,12 @@ def _lan_ip():
 
 def _view_snapshot_key():
     k = []
-    for f in ("state.json", "events.jsonl"):
-        with contextlib.suppress(OSError):
-            s = (ORCH / f).stat()
-            k.append((s.st_mtime_ns, s.st_size))
+    w = board_workspace()
+    for d in [Path(p) / ".orchestrate" for p in w[1].values()] if w else [ORCH]:   # a workspace: every repo's run
+        for f in ("state.json", "events.jsonl"):
+            with contextlib.suppress(OSError):
+                s = (d / f).stat()
+                k.append((s.st_mtime_ns, s.st_size))
     return tuple(k)
 
 
@@ -11917,18 +12076,27 @@ def serve_view(port, lan, token, opened):
             if u.path in ("/", "/index.html"):
                 return self._send(200, page.read_text(), "text/html; charset=utf-8")
             if u.path == "/api/state":
-                return self._send(200, json.dumps(view_model()), "application/json")
+                with _VIEW_LOCK:
+                    vm_ = view_model()
+                return self._send(200, json.dumps(vm_), "application/json")
             if u.path in ("/api/changes", "/api/diff"):     # read-only git; a file must be one the milestone changed
+                tid = q.get("m", [""])[0]
                 try:
-                    st = _board_state()
-                    tid = q.get("m", [""])[0]
-                    if tid not in st.get("tasks", {}):
+                    with _VIEW_LOCK:
+                        rp = ws_task_root(tid)                # a workspace: the milestone's own repo
+                        with (in_repo(rp) if rp else contextlib.nullcontext()):
+                            st = _board_state()
+                            known = tid in st.get("tasks", {})
+                            path = q.get("f", [""])[0]
+                            if known and u.path == "/api/changes":
+                                ch_ = milestone_changes(st, tid)
+                            elif known:
+                                lines, err = file_diff(st, tid, path)
+                    if not known:
                         return self._send(404, json.dumps({"error": f"no milestone {tid!r} in this run"}),
                                           "application/json")
                     if u.path == "/api/changes":
-                        return self._send(200, json.dumps(milestone_changes(st, tid)), "application/json")
-                    path = q.get("f", [""])[0]
-                    lines, err = file_diff(st, tid, path)
+                        return self._send(200, json.dumps(ch_), "application/json")
                     cut = len(lines) > CHANGES_MAX_DIFF
                     return self._send(200, json.dumps({"id": tid, "path": path, "lines": lines[:CHANGES_MAX_DIFF],
                                                        "cut": cut, "total": len(lines), "error": err}),
@@ -11936,7 +12104,9 @@ def serve_view(port, lan, token, opened):
                 except Exception as e:  # noqa: BLE001 - the page shows it; the server keeps serving
                     return self._send(500, json.dumps({"error": f"{type(e).__name__}: {e}"}), "application/json")
             if u.path == "/api/history":
-                return self._send(200, json.dumps({"events": view_events()}), "application/json")
+                with _VIEW_LOCK:
+                    evs = view_events()
+                return self._send(200, json.dumps({"events": evs}), "application/json")
             if u.path == "/api/stream":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -11945,10 +12115,12 @@ def serve_view(port, lan, token, opened):
                 last, beat, running = None, time.time(), False
                 try:
                     while True:
-                        k = _view_snapshot_key()
+                        with _VIEW_LOCK:
+                            k = _view_snapshot_key()
                         if k != last or running and time.time() - beat > 10:     # live tokens: again every 10s
                             last = k
-                            vm_ = view_model()
+                            with _VIEW_LOCK:
+                                vm_ = view_model()
                             running = any(r.get("task") for r in vm_.get("agent_tokens") or [])
                             self.wfile.write(f"event: state\ndata: {json.dumps(vm_)}\n\n".encode())
                             self.wfile.flush()
@@ -12737,6 +12909,25 @@ def _fmt_min(s):
     return f"{s // 3600}h {s % 3600 // 60}m" if s >= 3600 else f"{max(0, s) // 60}m"
 
 
+def board_repo_lines(vm, c, cut, width):
+    """A workspace of several repos: one line per repo of its `Repos:` line (6.54.0); [] for a run of one repo."""
+    rows = vm.get("repos") or []
+    if not rows:
+        return []
+    nw = max(len(r["name"]) for r in rows)
+    out = [""]
+    for r in rows:
+        here = c("a", "  ◂ this repo") if r.get("here") else ""
+        if r["state"] == "run":
+            txt = f"{r['landed']} of {r['total']} landed" + (f" · {r['needs_you']} needs you" if r["needs_you"] else "") \
+                + f" · {r.get('branch')}"
+            out.append(f"  {c('B', r['name'].ljust(nw))}  " + c("g" if r.get("all_done") else "", txt) + here)
+        else:
+            out.append(f"  {c('B', r['name'].ljust(nw))}  "
+                       + c("r" if r["state"] == "no run" else "d", cut(r["text"], width - nw - 6)) + here)
+    return out
+
+
 def render_board(vm, width=100, color=True, sel=None, note="", tab=None, height=None):
     """The board as lines. tab None: every part one under the other (`orch board --once`); "m", "a" or "t": the top
     lines, the tab bar and that tab only (the live board)."""
@@ -12747,8 +12938,9 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None, height=
         return s if len(s) <= n else s[:max(0, n - 1)] + "…"
     notes = [c("a", ln) for n in vm.get("notices", [])
              for ln in textwrap.wrap("! " + n["text"], max(30, width - 2), subsequent_indent="  ")]
+    repo_lines = board_repo_lines(vm, c, cut, width)
     if vm.get("empty"):
-        head = [c("a", "orch board"), "", vm.get("text", "No run yet.")] + ([""] + notes if notes else [])
+        head = [c("a", "orch board"), "", vm.get("text", "No run yet.")] + repo_lines + ([""] + notes if notes else [])
         if tab != "s":                           # no run: the Skills tab still shows the repo's skills (6.52.2)
             return head + (["", c("d", "[4] this repo's skills  [q] close")] if tab else [])
         out = head + [""]
@@ -12758,7 +12950,8 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None, height=
         skills_part(vm, out, c, cut, width, pk, None if height is None else height - len(out) - len(foot))
         return BoardLines(out + foot, foot=len(foot))
     cn = vm["counts"]
-    out = [c("a", f"orch board · {vm.get('branch')}") + c("d", f"   {time.strftime('%H:%M')} · live"),
+    ws_name = f"workspace {Path(vm['workspace']).name} · " if vm.get("workspace") else ""
+    out = [c("a", f"orch board · {ws_name}{vm.get('branch')}") + c("d", f"   {time.strftime('%H:%M')} · live"),
            c("B", f"{cn['landed']} of {cn['total']} landed")
            + (" · " + c("r", f"{cn['needs_you']} needs you") if cn["needs_you"] else "")
            + c("d", f" · {_fmt_min(vm['time']['driven_s'])} so far"
@@ -12777,8 +12970,10 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None, height=
         out.append(c("d", f"tokens {_tk(tk.get('total'))}{'+' if tk.get('partial') else ''} so far{fr}"
                           + (f" · lead {_tk(ld['total'])}" if ld.get("total") else
                              " · lead: not available" if ld.get("na") else "")))
+    out += repo_lines
     if vm.get("all_done"):
-        out.append(c("g", "ALL DONE — `orch finish` pushes the branch and opens the PR"))
+        out.append(c("g", "ALL DONE — `orch finish` pushes the branch and opens the PR"
+                     + (" (in the workspace folder: one PR per repo)" if vm.get("workspace") else "")))
     out += notes
     if tab:
         out += ["", "  ".join(c("a", f"[{i} {w}]") if k == tab else c("d", f" {i} {w} ")
@@ -12807,7 +13002,8 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None, height=
         if g == "waiting" and m["deps"]:
             word = "waits for " + ",".join(d for d in m["deps"] if ms.get(d, {}).get("group") != "landed") \
                 if any(ms.get(d, {}).get("group") != "landed" for d in m["deps"]) else "ready"
-        head = cut(f"{pre}{_GROUP_ICON[g]} {m['id']} {m['title']}", name_w + 8)
+        tag = f"[{m['repo']}] " if m.get("repo") else ""
+        head = cut(f"{pre}{_GROUP_ICON[g]} {tag}{m['id']} {m['title']}", name_w + 8)
         out.append(("›" if picked == ("m", m["id"]) else " ")
                    + head.ljust(name_w + 9).replace(_GROUP_ICON[g], c(_GROUP_C[g], _GROUP_ICON[g]), 1)
                    + c(_GROUP_C[g], word.ljust(16) if g != "needs_you" else "NEEDS YOU".ljust(16))
@@ -13002,7 +13198,7 @@ def render_skill(vm, name, width=100, height=40, color=True, top=0):
     if sv.get("agents"):
         info += wrap("loads by itself: ", ", ".join(r["sees"]) or "none")
     try:
-        text = (ROOT / r["path"]).read_text(errors="replace")
+        text = (Path(vm.get("skills_root") or ROOT) / r["path"]).read_text(errors="replace")
     except OSError as e:
         text = f"(can't read it: {e})"
     info += ["", c("d", "── SKILL.md " + "─" * max(0, min(width, 80) - 12))]
@@ -13405,10 +13601,12 @@ def cmd_board(args):
                         fetched = time.time()
                         vm = view_model()
                         if screen in ("files", "diff"):
-                            st = _board_state()
-                            ch = milestone_changes(st, mid)
-                            if screen == "diff":
-                                dlines, derr = file_diff(st, mid, dfile["path"])
+                            rp = ws_task_root(mid)     # a workspace: the milestone's own repo
+                            with (in_repo(rp) if rp else contextlib.nullcontext()):
+                                st = _board_state()
+                                ch = milestone_changes(st, mid)
+                                if screen == "diff":
+                                    dlines, derr = file_diff(st, mid, dfile["path"])
                     need = redraw = False
                     if screen == "run":
                         lines = render_board(vm, size.columns, color, sel, note, tab, size.lines)
@@ -15575,8 +15773,8 @@ def find_workspace(start):
             return None                       # the nearest plan is an ordinary run's
         repos = [Path(r).resolve() for r in ws_plan_repos(d, cfg).values()]
         top = _git_top(p)
-        if top and top in repos:
-            return None
+        if top and top != d.resolve():
+            return None                       # a repo of the workspace, or one its `Repos:` line doesn't name (6.54.0)
         if any(p == r or r in p.parents for r in repos):
             return None
         return d
@@ -15757,9 +15955,15 @@ WS_TASK_FREE = {"autopilot", "events", "status", "start", "finish", "resume", "s
 
 def workspace_main(ws, cmd, args):
     """Carry out one orch command in a workspace: in the repo its milestone belongs to, or in every repo."""
+    global ROOT, ORCH, STATE, BG_DIR
     me = [sys.executable, os.path.abspath(__file__)]
     if cmd == "sync":
         ws_sync(ws)
+    if cmd in ("view", "board"):          # 6.54.0: every repo of the workspace on one board
+        ROOT = Path(ws).resolve()
+        ORCH, STATE, BG_DIR = ROOT / ".orchestrate", ROOT / ".orchestrate" / "state.json", ROOT / ".orchestrate" / "bg"
+        COMMANDS[cmd](args)
+        sys.exit(0)
     runs = ws_runs(ws)
     if not runs:
         die(f"{ws} is a workspace of several repos (its plan has `Repos:`), and no repo has a run of it yet — "
@@ -15775,8 +15979,6 @@ def workspace_main(ws, cmd, args):
         return subprocess.run(me + [cmd, *a], cwd=paths[name]).returncode
     if cmd == "onboard":
         die(f"project setup is per repo: run `orch onboard` inside each repo ({', '.join(paths.values())})")
-    if cmd in ("view", "board"):
-        die(f"`orch {cmd}` shows one repo's run: run it inside one of the repos ({', '.join(paths.values())})")
     if cmd == "sub":
         die("subagent mode works in one folder, one milestone at a time: a workspace of several repos runs in panes "
             f"mode. For subagent mode, plan and run inside one repo ({', '.join(paths.values())})")

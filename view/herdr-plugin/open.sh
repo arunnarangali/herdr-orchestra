@@ -22,7 +22,10 @@ def has_run(d):
     common = os.path.normpath(os.path.join(d, r.stdout.strip()))
     return os.path.isfile(os.path.join(os.path.dirname(common), ".orchestrate", "state.json"))
 
-pick = next((c for c in cands if has_run(c)), None) or next((c for c in cands if toplevel(c)), None) or (cands[0] if cands else "")
+def is_ws(d):  # a workspace of several repos (its folder need not be a git repo): the board shows every repo
+    return os.path.isfile(os.path.join(d, ".orchestrate", "workspace.json"))
+
+pick = next((c for c in cands if has_run(c) or is_ws(c)), None) or next((c for c in cands if toplevel(c)), None) or (cands[0] if cands else "")
 print(pick)
 PY
 )

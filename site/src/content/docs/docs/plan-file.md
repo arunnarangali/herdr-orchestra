@@ -166,4 +166,6 @@ shop/frontend-wt/frontend-claude-1/        the frontend coder's worktree
 
 Run orch in `shop/`: `orch sync` writes and syncs each repo's plan (don't edit those), milestone commands such as `orch dispatch M2` go to that milestone's repo, and `orch start`, `status`, `events`, `team up`, `autopilot` and `finish` run in every repo. `orch finish` opens one PR per repo.
 
+**One board for the whole workspace (6.54.0).** `orch board` and `orch view` show every repo on the `Repos:` line, from `shop/` or from inside any of its repos: each milestone carries its repo (`[backend] M1`, `[frontend] M2`), every repo's agents are listed, and there is one line per repo (`backend  1 of 1 landed · feature/discounts`). A repo with no milestone in this plan says `no work in this plan`. A repo not on the `Repos:` line never shows, and inside it orch works on that repo's own run.
+
 **Agent names.** herdr finds agents by name, so two runs on one machine can't share one: `orch sync` refuses a name another going run uses, and `orch team <kind>` names the team after the repo (`frontend-codex-1`) while another run is going (`--prefix <name>` to choose).

@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.54.0] - 2026-12-05
+
+One board for a workspace of several repos. Example: a plan in `entaura/` with `Repos: insight=entaura-insight, ask=faqBot, watch=watch`. The board in the faqBot tab showed only faqBot's milestones and agents, and the board in the entaura-insight tab said "No run in this repo yet". Now both show the same picture: `[insight] M1`, `[ask] M2 waits for M1`, every repo's agents, and one line per repo (`watch  no work in this plan`).
+
+- **Every repo on one board:** `orch board` and `orch view` (and `orch status --json`) show every repo named on the workspace plan's `Repos:` line, from the workspace folder or from inside any of those repos. Each milestone shows its repo, and a milestone that waits for one in another repo says so. [f] and [enter] open the changed files of a milestone from another repo, read in that repo.
+- **One line per repo:** how many of its milestones landed and its branch, `◂ this repo` for the one you are in, `no work in this plan` for a repo with no milestone, and in red, `no run, though the plan gives it milestones` when a repo's run is missing (for example when `orch sync` failed there).
+- **Only the workspace's repos:** a repo that is not on the `Repos:` line never shows, even when it sits in the same folder. Inside such a repo, every orch command now works on that repo's own run (before, it was taken as part of the workspace).
+- **The board key in the workspace folder:** the popup (prefix+a) opens on the workspace folder of a lead pane that sits there, even when that folder is not a git repo. Before, `orch board` there was refused.
+- **Tokens:** only the board, the web view and `orch status --json` change. No agent gets any new text: lead, coder and reviewer text sizes are the same as 6.52.2.
+
 ## [6.52.2] - 2026-12-04
 
 The board's Skills tab now moves with keys, and a finished run gets out of the way. Example: a repo with 26 skills showed about 6, with no way to see the rest; now each skill is one line, ↓ picks one, and [enter] opens all of it. After `orch finish`, the board starts clean, and the run waits in `.orchestrate/drafts/2026-12-04-offline-pwa/` in case you need it later.

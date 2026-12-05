@@ -3854,5 +3854,43 @@ out=$("$ORCH" drafts restore 2026-01-01-old 2>&1); code=$?
 check "a run in .orchestrate/ is never replaced by an old one from drafts" '[ $code -ne 0 ] && grep -q "there is a run in .orchestrate/ now" <<<"$out" && [ -f .orchestrate/drafts/2026-01-01-old/state.json ]'
 cd "$WORK" || exit
 
+echo "80. one board for a workspace of several repos: every repo of its Repos: line, from any of them (6.54.0)"
+W="$WORK/ws80"; export FH="$WORK/ws80-fh"; mkdir -p "$W/.orchestrate" "$FH"
+for r in api web docs other; do mkdir -p "$W/$r"; (cd "$W/$r" && git init -q -b main && git config user.email t@t && git config user.name t && echo base > shared.txt && git add . && git commit -qm init); done
+printf '# Plan: Orders\nBranch: feature/orders\nRepos: api, web, docs\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: Orders endpoint\nRepo: api\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: Orders screen\nRepo: web\nDepends on: M1 (the endpoint)\nOpen questions:\n- none\n' > "$W/.orchestrate/plan.md"
+(cd "$W" && "$ORCH" sync >/dev/null 2>&1)
+out=$(cd "$W/web" && "$ORCH" board --once --no-color 2>&1)
+check "the board in one repo shows every repo's milestones, tagged with their repo, and one line per repo" 'grep -q "\[api\] M1 Orders endpoint" <<<"$out" && grep -q "\[web\] M2 Orders screen" <<<"$out" && grep -q "^  api   0 of 1 landed · feature/orders$" <<<"$out" && grep -q "^  web   0 of 1 landed · feature/orders  ◂ this repo$" <<<"$out" && grep -q "0 of 2 landed" <<<"$out" && grep -q "orch board · workspace ws80 · feature/orders" <<<"$out"'
+check "…a milestone that waits for another repo's says so" 'grep -q "M2 Orders screen.*waits for M1" <<<"$out"'
+check "…a repo of the workspace with no milestone says so; a repo not on the Repos: line never shows" 'grep -q "^  docs  no work in this plan$" <<<"$out" && ! grep -q "other" <<<"$out"'
+out=$(cd "$W/docs" && "$ORCH" board --once --no-color 2>&1)
+check "a repo with no work in the plan shows the whole workspace, not \"No run in this repo yet\"" 'grep -q "\[api\] M1" <<<"$out" && grep -q "^  docs  no work in this plan  ◂ this repo$" <<<"$out" && ! grep -q "No run in this repo" <<<"$out"'
+out=$(cd "$W" && "$ORCH" board --once --no-color 2>&1); code=$?
+check "the workspace folder (not a git repo) has the board too (before: refused)" '[ $code -eq 0 ] && grep -q "\[web\] M2" <<<"$out" && ! grep -q "◂ this repo" <<<"$out"'
+out=$(cd "$W" && ORCH_BOARD_HOLD_S=0 PATH="$ROOT/bin:$PATH" sh "$ROOT/view/herdr-plugin/board.sh" 2>&1)
+check "…and the board popup accepts that folder (here it stops only for want of a terminal)" '! grep -q "not a git repo" <<<"$out" && grep -q "no terminal to draw in" <<<"$out"'
+OPEN="$ROOT/view/herdr-plugin/open.sh"
+check "…the board key picks the workspace folder of a lead pane that sits there" '[[ "$(: > "$FH/team.log"; HERDR_BIN_PATH="$HERDR" HERDR_PLUGIN_CONTEXT_JSON="{\"focused_pane_cwd\":\"$W\"}" sh "$OPEN" >/dev/null 2>&1; grep "^plugin pane open" "$FH/team.log")" == *"--cwd $W" ]]'
+out=$(cd "$W/other" && "$ORCH" board --once --no-color 2>&1)
+check "a repo outside the workspace's Repos: line keeps its own board" 'grep -q "No run in this repo yet" <<<"$out" && ! grep -q "\[api\]" <<<"$out"'
+out=$(cd "$W/web" && "$ORCH" status --json 2>&1)
+check "orch status --json and orch view carry the repos and each milestone's repo" 'python3 -c "import json,sys; v=json.loads(sys.argv[1]); assert [r[\"name\"] for r in v[\"repos\"]]==[\"api\",\"web\",\"docs\"] and [m[\"repo\"] for m in v[\"milestones\"]]==[\"api\",\"web\"] and v[\"milestones\"][1][\"deps\"]==[\"M1\"]" "$out"'
+check "a milestone's changed files are read in its own repo" 'cd "$W/web" && python3 -c "
+import importlib.machinery, importlib.util, pathlib
+l = importlib.machinery.SourceFileLoader(\"orch\", \"$ROOT/bin/orch\"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch\", l)); l.exec_module(m)
+m.ROOT = pathlib.Path(\"$W/web\"); m.ORCH = m.ROOT / \".orchestrate\"; m.STATE = m.ORCH / \"state.json\"
+assert m.ws_task_root(\"M1\") == \"$W/api\", m.ws_task_root(\"M1\")
+with m.in_repo(m.ws_task_root(\"M1\")):
+    assert \"M1\" in m._board_state()[\"tasks\"]
+assert m.ROOT == pathlib.Path(\"$W/web\")"'
+mv "$W/api/.orchestrate/state.json" "$W/api/.orchestrate/state.lost"
+out=$(cd "$W/web" && "$ORCH" board --once --no-color 2>&1)
+check "a repo whose run is missing is named in red, with what to do" 'grep -q "^  api   no run, though the plan gives it milestones: .orch sync. in the workspace folder says why$" <<<"$out" && grep -q "\[web\] M2" <<<"$out"'
+mv "$W/api/.orchestrate/state.lost" "$W/api/.orchestrate/state.json"
+newrepo one80; printf '# Plan: t\nBranch: feature/one\nCheck command: true\nIsolation: shared\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: a\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md; "$ORCH" sync >/dev/null 2>&1
+out=$("$ORCH" board --once --no-color 2>&1)
+check "a run of one repo draws its board as before (no repo lines, no tags)" 'grep -q "^ ○ M1 a" <<<"$out" && ! grep -q "◂ this repo" <<<"$out" && ! grep -q "\[app\]" <<<"$out"'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

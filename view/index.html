@@ -141,7 +141,7 @@ function render() {
   const c = v.counts;
   document.title = (c.needs_you ? `(${c.needs_you}) ` : "") + `orch view · ${v.title}`;
   $("t-title").textContent = v.title || v.branch;
-  $("t-branch").textContent = `${v.repo} · ${v.branch}${v.base ? " → " + v.base : ""}`;
+  $("t-branch").textContent = (v.repos ? `workspace: ${v.repos.map((r) => r.name + (r.state === "run" ? ` ${r.landed}/${r.total}` : ` (${r.text})`)).join(" · ")}` : v.repo) + ` · ${v.branch}${v.base ? " → " + v.base : ""}`;
   $("chips").innerHTML = `<span class="chip g">${c.landed} of ${c.total} landed</span>` +
     (c.needs_you ? `<span class="chip r">${c.needs_you} needs you</span>` : "") +
     `<span class="chip">${mins(v.time.driven_s)} so far${v.time.estimate_s ? " · est. ~" + mins(v.time.estimate_s) : ""}</span>` +
@@ -197,7 +197,7 @@ function nodeHTML(m, v) {
   const who = m.worker ? `${m.worker}${m.tier ? " · " + m.tier : ""}` : (m.tier || "");
   const tm = m.started && m.estimate_s ? `${mins(m.spent_s)} of ~${mins(m.estimate_s)}` : m.spent_s ? mins(m.spent_s) + (m.estimate_s ? ` (est. ${mins(m.estimate_s)})` : "") : m.estimate_s ? `est. ~${mins(m.estimate_s)}` : "";
   const pct = m.started && m.estimate_s && ["building","checking","review","landing"].includes(m.group) ? Math.min(100, Math.round(100 * m.spent_s / m.estimate_s)) : null;
-  return `<div><span class="id">${esc(m.id)}</span> <span class="nm">${esc(m.title)}</span></div>
+  return `<div><span class="id">${m.repo ? "[" + esc(m.repo) + "] " : ""}${esc(m.id)}</span> <span class="nm">${esc(m.title)}</span></div>
     ${m.desc && m.desc !== m.title ? `<div class="ds" title="${esc(m.desc)}">${esc(m.desc)}</div>` : ""}
     <div class="s">${ICON[m.group]} ${esc(m.group === "needs_you" ? "NEEDS YOU · " + m.word : word)}${m.attempt > 1 ? " · try " + m.attempt : ""}</div>
     <div class="m">${esc([who, tm, tokShort(m.tokens)].filter(Boolean).join(" · "))}</div>
@@ -244,7 +244,7 @@ function graph(v) {
 function list(v) {
   // phone: the graph as a list; "after M1" says what each waits for
   $("list").innerHTML = v.milestones.map((m) => `<div class="li" data-id="${esc(m.id)}"><i class="b" style="background:${GROUP_COLOR[m.group]}"></i>
-    <span class="id">${esc(m.id)}</span><div style="min-width:0">${esc(m.title)}${m.desc && m.desc !== m.title ? `<div class="sub">${esc(m.desc)}</div>` : ""}
+    <span class="id">${m.repo ? "[" + esc(m.repo) + "] " : ""}${esc(m.id)}</span><div style="min-width:0">${esc(m.title)}${m.desc && m.desc !== m.title ? `<div class="sub">${esc(m.desc)}</div>` : ""}
     <div class="sub">${esc([m.deps.length ? "after " + m.deps.join(", ") : "", m.worker || ""].filter(Boolean).join(" · "))}</div></div>
     <span class="st" style="color:${GROUP_COLOR[m.group]}">${esc(m.status === "needs-fix" && m.fix ? "fix round " + m.fix : m.word)}</span></div>`).join("");
   $("list").querySelectorAll(".li").forEach((el) => el.onclick = () => pick(el.dataset.id));
