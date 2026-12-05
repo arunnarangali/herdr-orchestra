@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.52.2] - 2026-12-04
+
+The board's Skills tab now moves with keys, and a finished run gets out of the way. Example: a repo with 26 skills showed about 6, with no way to see the rest; now each skill is one line, ↓ picks one, and [enter] opens all of it. After `orch finish`, the board starts clean, and the run waits in `.orchestrate/drafts/2026-12-04-offline-pwa/` in case you need it later.
+
+- **Skills tab with keys:** one line per skill (relevant ones first). ↑↓ picks a skill and PgUp/PgDn jump; the picked one opens under its line (what it is for, what it covers, who uses it). The list scrolls to keep it in view and shows "↑ 5 line(s) more" / "↓ 12 line(s) more". [enter] opens a screen with everything orch knows about the skill plus its SKILL.md, which you can scroll; esc, ⌫ or q goes back. With no run yet, [4] still shows the repo's skills. The board in the herdr app gets this too. `orch board --once --tab skills` still prints every skill in full.
+- **Finished runs move to drafts:** once `orch finish` is done and the lead has read FINISHED (right away with no lead), the run's files (plan, state, summary, reviews, logs) move to `.orchestrate/drafts/<day>-<branch>/`. Nothing is deleted. The project setup stays where it is (profiles.md, onboard files, workspace.json, the archive). The board's empty screen says where the last run went.
+- **The old run is still there when you need it:** `orch drafts` lists the old runs and `orch drafts restore [<folder>]` brings one back. `orch fix M2 "..."` and a second `orch finish` bring the last run back by themselves. `orch status`, `orch manual`, `orch report`, `orch story`, `orch tokens` and `orch changes` read the last run while no new plan has started.
+- **Fix:** the board no longer calls profiles.md or onboard-notes.md an unused plan file.
+
 ## [6.52.1] - 2026-12-04
 
 Onboard no longer says "fine" when something is missing. Everything it checks comes from the repo's own code, whatever its folders are called. Example: a repo with `frontend/`, `core/`, `worker/` and migrations, whose profiles.md has only `all`, `frontend` and `reviewer`, used to get "no gaps". Now it gets "3 profile(s) this repo's code needs are missing: core (core/), worker (worker/), database (schema_changes/)".

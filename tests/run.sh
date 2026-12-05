@@ -716,6 +716,8 @@ check "...and saves them in manual-tests.md" 'grep -q "^2. open /totals on a pho
 check "finish queues FINISHED for the lead and wakes it" 'grep -q "^TOLD THE LEAD (lead)" <<<"$out" && tail -1 "$FH/lead-wakes.log" | qgrep -q "orch finish. ran on feature/ll"'
 for _ in $(seq 20); do grep -q "^#[0-9]* FINISHED" "$FH/lead-events.log" && break; sleep 0.5; done
 check "the woken lead reads FINISHED with the list and the playbook row to post it in chat" 'grep -q "^#[0-9]* FINISHED: cleaned up, not pushed (--no-push).*2 manual test" "$FH/lead-events.log" && grep -q "^    MANUAL TESTS: 2 to try" "$FH/lead-events.log" && grep -q "^    SAY: The run is finished" "$FH/lead-events.log" && grep -q "^| \`FINISHED\` | .*Try these by hand before you merge" "$FH/lead-events.log"'
+for _ in $(seq 20); do ls .orchestrate/drafts/*-ll/state.json >/dev/null 2>&1 && break; sleep 0.5; done
+check "once the lead has read FINISHED, the run moves to .orchestrate/drafts/<day>-<branch>/ (6.52.2)" 'ls .orchestrate/drafts/*-ll/state.json >/dev/null 2>&1 && [ ! -e .orchestrate/state.json ] && [ ! -e .orchestrate/plan.md ]'
 check "orch manual prints the same list again" '"$ORCH" manual | qgrep -q "^  2. open /totals on a phone"'
 HERDR_PANE_ID=w9:p1; echo w9:p1 > "$FH/lead.paneid"; export HERDR_PANE_ID
 nw=$(wc -l < "$FH/lead-wakes.log"); out=$("$ORCH" finish --no-push 2>&1)
@@ -1584,7 +1586,7 @@ mkdir -p "$WORK/ghbin"; printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/
 out=$(PATH="$WORK/ghbin:$PATH" "$ORCH" finish 2>&1); code=$?
 check "finish opens the PR with gh, from .orchestrate/pr-body.md" '[ $code -eq 0 ] && grep -q "^PR https://github.com/acme/app/pull/7" <<<"$out" && grep -qx -- "--body-file" "$WORK/gh-args.txt" && grep -q "pr-body.md" "$WORK/gh-args.txt"'
 check "the PR text is the summary without AI credit lines; a person's co-author stays" 'grep -q "Final check on the branch" "$WORK/gh-body.txt" && ! grep -qi "noreply@anthropic\|generated with\|claude.ai/code/session" "$WORK/gh-body.txt" && grep -q "Co-authored-by: Jane" "$WORK/gh-body.txt"'
-check "the summary itself is left as written" 'grep -q "Generated with \[Claude Code\]" .orchestrate/summary.md'
+check "the summary itself is left as written (finish moved the run to .orchestrate/drafts/)" 'grep -q "Generated with \[Claude Code\]" .orchestrate/drafts/*/summary.md'
 check "a commit an agent made with its own credit is named, and only that one" 'grep -q "^WARN 1 commit(s) on feature/prc credit an AI tool" <<<"$out" && grep -q "chore: by an agent" <<<"$out"'
 git remote remove origin; git init -q --bare "$WORK/prc-remote2.git"; git remote add origin "$WORK/prc-remote2.git"
 out=$("$ORCH" finish 2>&1)
@@ -1673,7 +1675,7 @@ check "orch finish works on a subagent run, reusing the passing check" '[ $code 
 check "subagent finish tells the lead to post the manual tests in its chat" 'grep -q "^LEAD: post the MANUAL TESTS list above in your chat" <<<"$out"'
 out=$(AI_AGENT=agy "$ORCH" lead run 2>&1)
 check "this repo's last run was Pi's subagent run, yet Antigravity's orch lead run gets the panes playbook" 'grep -q "lead playbook: run$" <<<"$out" && ! grep -q "subagent" <<<"$out"'
-cp .orchestrate/plan.md "$WORK/pis-plan.md"
+cp .orchestrate/drafts/*/plan.md "$WORK/pis-plan.md"; cp "$WORK/pis-plan.md" .orchestrate/plan.md
 sed -i 's/^Branch: feature\/pis$/Branch: feature\/pis-agy/; s/^Lead: lead (pi)$/Lead: lead (agy)/; s/^Workers: coder (pi)$/Workers: agy-1 (agy)/; s/^Reviewer: reviewer (pi)$/Reviewer: none (developer: test)/; s/^Review: yes$/Review: no/' .orchestrate/plan.md
 AI_AGENT=agy "$ORCH" sync >/dev/null 2>&1
 check "a new Antigravity-led plan synced over Pi's subagent run is a panes run" '[ "$(python3 -c "import json;print(json.load(open(\".orchestrate/state.json\"))[\"orch_mode\"])")" = panes ] && [ "$(AI_AGENT=agy "$ORCH" mode | head -1)" = "mode: panes (this repo'"'"'s run)" ]'
@@ -3669,7 +3671,7 @@ NEWM=$(grep -oE "^FIX M[0-9]+" <<<"$out" | cut -d" " -f2)
 check "orch fix: the follow-up gets the skills its milestone was built with (in plan.md and saved)" '[ -n "$NEWM" ] && sed -n "/^## \[x\] $NEWM:/,\$p" .orchestrate/plan.md | qgrep -q "^Skills: design-system, frontend-development$" && [ "$(SKS "$NEWM")" = "design-system:plan frontend-development:plan" ]'
 "$ORCH" stop >/dev/null 2>&1
 out=$("$ORCH" board --once --tab skills 2>&1)
-check "board Skills tab: relevant (who uses it, why), available, general, what loads it by itself; nothing from outside the repo" 'grep -q "\[4 Skills\]" <<<"$out" && grep -q "● frontend-development  relevant" <<<"$out" && grep -q "used by: M2 (auto: covers src/app" <<<"$out" && grep -q "○ accessibility \[general\]  relevant\|● accessibility \[general\]  relevant" <<<"$out" && grep -q "loads by itself: none; agy, claude get its path in the task" <<<"$out" && ! grep -q "ext-skill" <<<"$out" && grep -q "1 skill(s) linked from outside this repo are not listed" <<<"$out"'
+check "board Skills tab: relevant (who uses it, why), available, general, what loads it by itself; nothing from outside the repo" 'grep -q "\[4 Skills\]" <<<"$out" && grep -q "● frontend-development  relevant" <<<"$out" && grep -q "used by: M2 (auto: covers src/app" <<<"$out" && grep -q "● accessibility *relevant  \[general\]$" <<<"$out" && grep -q "○ ui-designer *available \[empty\]$" <<<"$out" && grep -q "loads by itself: none; agy, claude get its path in the task" <<<"$out" && ! grep -q "ext-skill" <<<"$out" && grep -q "1 skill(s) linked from outside this repo are not listed" <<<"$out"'
 # a missing skill: the milestone waits, the lead is told, dispatch refuses; fixed, it goes on
 newrepo skl2
 mkdir -p .agents/skills/web && printf -- '---\nname: web\ndescription: pages\n---\nx\n' > .agents/skills/web/SKILL.md
@@ -3815,6 +3817,37 @@ printf '# Plan: w\nRepos: web, api\n' > "$WS8/.orchestrate/plan.md"
 out=$(cd "$WS8" && HOME="$OH" PATH="$FAKEBIN:/usr/local/bin:/usr/bin:/bin" ORCH_AGENT=codex "$ORCH" lead plan 2>&1)
 check "a workspace plan checks each of its repos (before: nothing at all)" 'grep -q "^PROJECT SETUP (repos of this workspace):" <<<"$out" && grep -q "^  web: " <<<"$out" && grep -q "^  api: " <<<"$out" && grep -q "cd <repo> && orch lead onboard" <<<"$out"'
 check "the onboard playbook: profiles you have are never offered again; a partial view links each missing skill" 'grep -q "Profiles you have. are never offered again" "$ROOT/playbooks/onboard.md" && grep -q "link each missing skill.s own folder" "$ROOT/playbooks/onboard.md"'
+echo "79. the board's Skills tab moves with keys; orch finish moves the run to .orchestrate/drafts/ (6.52.2)"
+newrepo sk79
+for i in $(seq -w 1 30); do mkdir -p .agents/skills/s$i && printf -- "---\nname: s$i\ndescription: skill number $i for pages\n---\nStep one for s$i.\nStep two.\n" > .agents/skills/s$i/SKILL.md; done; git add .agents && git commit -qm skills
+INPTY="python3 -I $ROOT/tests/sim/inpty.py"
+NOESC(){ python3 -c 'import re,sys; print(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]","",sys.argv[1]))' "$1"; }
+out=$(NOESC "$(INPTY_SIZE=20x90 $INPTY '4|\x1b[6~|\x1b[6~' 1.5 4 "$ORCH" board)")
+last=${out##*No run in this repo yet}
+check "no run yet: [4] shows the repo's skills, one line each, in a window with how many lines are above and below" 'grep -q "^this repo.s skills (30)" <<<"$last" && grep -q "^  ↑ [0-9]* line(s) more" <<<"$last" && grep -q "^  ↓ [0-9]* line(s) more" <<<"$last" && grep -q "^ ○ s10 *available" <<<"$last" && ! grep -q "s30" <<<"$last"'
+check "…PgDn moves the pick; only the picked skill opens under its line" 'grep -q "^›○ s09 " <<<"$last" && grep -q "^    for: skill number 09 for pages" <<<"$last" && [ "$(grep -c "^    for:" <<<"$last")" -eq 1 ]'
+out=$(NOESC "$(INPTY_SIZE=20x90 $INPTY '4|\x1b[B|\x1b[B|\r' 1.5 4 "$ORCH" board)")
+check "↓ picks the first skill, ↓ the next; [enter] opens the picked skill: what orch knows, then its SKILL.md" 'grep -q "orch board · skill" <<<"$out" && grep -q "^s02  available" <<<"$out" && grep -q "── SKILL.md" <<<"$out" && grep -q "^Step one for s02\." <<<"$out" && [[ "$out" == *RUNNING ]]'
+out=$(NOESC "$(INPTY_SIZE=20x90 $INPTY '4|\x1b[B|\r|\x1b|q' 1.5 6 "$ORCH" board)")
+check "…Esc goes back to the list, q closes the board" 'i=${out##*orch board · skill}; grep -q "^this repo.s skills (30)" <<<"$i" && [[ "$out" == *"EXIT 0" ]]'
+out=$("$ORCH" board --once --no-color --tab skills)
+check "orch board --once --tab skills prints every skill in full (for the lead and for pipes)" '[ "$(grep -c "^    for: skill number" <<<"$out")" -eq 30 ] && ! grep -q "line(s) more" <<<"$out"'
+# a finished run without a lead moves to drafts at once; the setup files stay
+printf '## web\nRole: web engineer\nOwns: src/\n' > .orchestrate/profiles.md; echo '{}' > .orchestrate/onboard.json
+printf '# Plan: t\nBranch: feature/sk79\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: none (developer: test)\n\n## [x] M1: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+timeout 120 "$ORCH" autopilot > "$WORK/sk79.log" 2>&1
+out=$("$ORCH" finish --no-push 2>&1); code=$?
+D=$(ls -d .orchestrate/drafts/*-sk79 2>/dev/null | head -1)
+check "orch finish moves the run (state, plan, summary ...) to .orchestrate/drafts/<day>-<branch>/, nothing deleted" '[ $code -eq 0 ] && grep -q "^MOVED this run to .orchestrate/drafts/" <<<"$out" && [[ "$D" == .orchestrate/drafts/20??-??-??-sk79 ]] && [ -f "$D/state.json" ] && [ -f "$D/plan.md" ] && [ -f "$D/summary.md" ] && [ -f "$D/run.json" ] && [ ! -e .orchestrate/state.json ] && [ ! -e .orchestrate/plan.md ]'
+check "…the project setup stays in .orchestrate/" '[ -f .orchestrate/profiles.md ] && [ -f .orchestrate/onboard.json ]'
+out=$("$ORCH" board --once --no-color)
+check "the board starts clean and names where the last run went; profiles.md is not called an unused plan" 'grep -q "No run is going" <<<"$out" && grep -q "is in .orchestrate/drafts/.*-sk79/ (.orch drafts.)" <<<"$out" && ! grep -q "profiles.md" <<<"$out"'
+check "orch drafts lists it; orch status and orch manual still read it" '"$ORCH" drafts | qgrep -q -- "-sk79  t " && "$ORCH" status | qgrep -q "M1" && "$ORCH" manual >/dev/null 2>&1'
+out=$("$ORCH" fix M1 "one more thing" 2>&1)
+check "orch fix brings the finished run back first" 'grep -q "^BROUGHT BACK the finished run from .orchestrate/drafts/.*-sk79" <<<"$out" && [ -f .orchestrate/state.json ] && [ ! -e "$D" ]'
+mkdir -p .orchestrate/drafts/2026-01-01-old && echo '{}' > .orchestrate/drafts/2026-01-01-old/state.json
+out=$("$ORCH" drafts restore 2026-01-01-old 2>&1); code=$?
+check "a run in .orchestrate/ is never replaced by an old one from drafts" '[ $code -ne 0 ] && grep -q "there is a run in .orchestrate/ now" <<<"$out" && [ -f .orchestrate/drafts/2026-01-01-old/state.json ]'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

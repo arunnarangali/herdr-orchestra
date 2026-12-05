@@ -130,7 +130,10 @@ BG_DIR = None          # .orchestrate/bg: logs and exit files of the event manag
 
 def load():
     if not STATE.exists():
-        die("no .orchestrate/state.json — run `orch sync` after writing plan.md")
+        ds = drafts_list() if ORCH else []
+        die("no .orchestrate/state.json — run `orch sync` after writing plan.md"
+            + (f" (the last finished run is in .orchestrate/drafts/{ds[0][0].name}: `orch drafts restore` brings it "
+               f"back)" if ds else ""))
     return migrate(json.loads(STATE.read_text()))
 
 
@@ -185,7 +188,7 @@ def state_lock():
 # usable while autopilot drives: reads, and the lead's requests (the event manager carries them out)
 LEASE_FREE = {"status", "ready", "pick", "report", "approve", "autopilot", "events", "dispatch", "answer", "defer",
               "fix", "team", "resume", "bench", "stop", "doctor", "plan", "story", "check", "free", "manual", "view",
-              "board", "changes", "onboard"}
+              "board", "changes", "onboard", "drafts"}
 _LEASE = None
 
 
@@ -5367,7 +5370,18 @@ def cmd_finish(args):
     outcome = finish_push(st, base, title, pr_body, args)
     lines, count = manual_block(st)
     print("\n".join(lines))
+    with state_lock():
+        s_ = load()
+        s_["finished_at"] = now()
+        save(s_)
     tell_lead_finished(st, outcome, count)
+    d = run_to_drafts()                 # 6.52.2: the board starts clean; nothing is deleted
+    if d:
+        print(f"MOVED this run to .orchestrate/drafts/{d.name}/ (plan, summary, reviews, logs): the board starts "
+              f"clean for the next plan. `orch fix` brings it back; `orch drafts` lists the old runs")
+    elif lead_on(st):
+        print("This run moves to .orchestrate/drafts/ once the lead has read FINISHED (`orch events`): the board then "
+              "starts clean")
 
 
 # ---------------------------------------------------------------- v4: task files, nudge, autopilot
@@ -7595,7 +7609,7 @@ def skills_view(st):
         c = cards.get(x["name"])
         rows.append({"name": x["name"], "path": x["path"] + "/SKILL.md", "purpose": x["description"],
                      "covers": (c["heads"][1:] or c["heads"]) if c else [], "general": bool(c and c["general"]),
-                     "empty": bool(c and c["empty"]),
+                     "empty": bool(c and c["empty"]), "names": {k: (c or {}).get(k) or [] for k in ("paths", "exts", "terms")},
                      "clash": x["name"] in clash, "sees": sees.get(x["name"], []),
                      "status": "relevant" if x["name"] in used else "available", "used": used.get(x["name"], [])})
     missing = [{"task": tid, "name": n, "why": why} for n, why in skills_missing(list(named), skills)
@@ -8106,6 +8120,9 @@ def cmd_fix(args):
         to = args[i + 1] if len(args) > i + 1 else die("--to needs a value")
         del args[i:i + 2]
     need(args, 2, "fix <Mn> <what should change> [--to <worker>]")
+    if not STATE.exists() and drafts_list():  # the finished run is in drafts (6.52.2): bring the newest back
+        d = draft_restore()
+        print(f"BROUGHT BACK the finished run from .orchestrate/drafts/{d.name} for this fix")
     tid, text = args[0], " ".join(" ".join(args[1:]).split())
     if not text:
         die("say what should change: orch fix <Mn> \"<what should change>\"")
@@ -8642,7 +8659,15 @@ def cmd_plan(args):
 
 
 def cmd_events(args):
-    """orch events [--peek] -> what the lead was woken for. Reading the events acknowledges them (not with --peek)."""
+    """orch events [--peek] -> what the lead was woken for. Reading the events acknowledges them (not with --peek).
+    Once the lead has read FINISHED, the finished run moves to .orchestrate/drafts/ (6.52.2; nothing more printed)."""
+    _cmd_events(args)
+    if "--peek" not in args:
+        with contextlib.suppress(Exception):
+            run_to_drafts()
+
+
+def _cmd_events(args):
     peek = "--peek" in args
     with state_lock():
         st = load()
@@ -11459,7 +11484,8 @@ def view_events(limit=None):
 
 
 ORCH_OWN_MD = {"plan.md", "summary.md", "summary.prev.md", "story.md", "pr-body.md", "manual-tests.md",
-               "questions.md"}   # questions.md: the lead writes it, orch reads it (asked_before_plan)
+               "questions.md", "profiles.md", "onboard-notes.md"}   # questions.md: the lead writes it, orch reads it
+# (asked_before_plan); profiles.md and onboard-notes.md: the project's setup, read by every run
 
 
 def other_plan_files(newer_than=0):
@@ -11511,6 +11537,117 @@ def finished_plan(orch_dir):
         return None
 
 
+# 6.52.2: after `orch finish`, the run's own files move to .orchestrate/drafts/<day>-<branch>/ (nothing is deleted),
+# so the board starts clean for the next plan. The project's setup stays: profiles, onboard, the archive, the drafts.
+DRAFTS_DIR = "drafts"
+RUN_KEEP = {"profiles.md", "onboard.json", "onboard-notes.md", "workspace.json", "archive", DRAFTS_DIR, "state.lock",
+            "driver.lock"}
+
+
+def run_to_drafts(orch_dir=None, force=False):
+    """Move a finished run's files (state, plan, summary, reviews, logs ...) to .orchestrate/drafts/<day>-<branch>/.
+    Only when `orch finish` ran (its FINISHED event), nothing is left to do, the event manager is gone and the lead
+    has read FINISHED (force: don't wait for that). Returns the new folder, or None."""
+    orch_dir = Path(orch_dir or ORCH)
+    state = orch_dir / "state.json"
+    try:
+        st = migrate(json.loads(state.read_text()))
+    except (OSError, ValueError):
+        return None
+    fin = [e for e in st.get("lead_events", []) if e.get("kind") == "finished"]
+    if not st.get("finished_at") and not fin:
+        return None
+    if not run_finished(st, orch_dir) or (not force and any(not e.get("read") for e in fin) and lead_on(st)):
+        return None
+    day = time.strftime("%Y-%m-%d", time.localtime(st.get("finished_at") or state.stat().st_mtime))
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", (st.get("branch") or "run").split("/")[-1]).strip("-") or "run"
+    base = orch_dir / DRAFTS_DIR
+    dest, n = base / f"{day}-{slug}", 2
+    while dest.exists():
+        dest, n = base / f"{day}-{slug}-{n}", n + 1
+    try:
+        dest.mkdir(parents=True)
+        (dest / "run.json").write_text(json.dumps({"branch": st.get("branch"), "title": st.get("title"),
+                                                   "moved": now()}) + "\n")
+        for f in sorted(orch_dir.iterdir()):
+            if f.name not in RUN_KEEP:
+                f.rename(dest / f.name)
+    except OSError as e:
+        print(f"WARN could not move the finished run to {dest} ({e}); it stays in .orchestrate/")
+        return None
+    return dest
+
+
+def drafts_list(orch_dir=None):
+    """The runs in .orchestrate/drafts/, newest first: [(folder, {branch, title, moved})]."""
+    base = Path(orch_dir or ORCH) / DRAFTS_DIR
+    out = []
+    for d in base.iterdir() if base.is_dir() else []:
+        if d.is_dir() and (d / "state.json").is_file():
+            with contextlib.suppress(OSError, ValueError):
+                out.append((d, json.loads((d / "run.json").read_text()) if (d / "run.json").is_file() else {}))
+    return sorted(out, key=lambda x: (x[1].get("moved") or 0, x[0].name), reverse=True)
+
+
+def draft_restore(name=None, orch_dir=None):
+    """Bring a run back from drafts (the newest, or the named folder) so `orch fix`, `orch summary` ... work on it
+    again. Refuses when .orchestrate/ already has a run. Returns the folder it came from."""
+    orch_dir = Path(orch_dir or ORCH)
+    if (orch_dir / "state.json").exists():
+        die("there is a run in .orchestrate/ now: finish it (or move it) before bringing another one back")
+    ds = drafts_list(orch_dir)
+    if not ds:
+        die("no runs in .orchestrate/drafts/")
+    d = next((x for x, _ in ds if x.name == name), None) if name else ds[0][0]
+    if d is None:
+        die(f"no draft {name!r}: " + ", ".join(x.name for x, _ in ds))
+    if (orch_dir / "plan.md").exists():
+        die(".orchestrate/plan.md is a new plan: bringing back an old run would replace it. Move it first.")
+    for f in sorted(d.iterdir()):
+        if f.name != "run.json":
+            f.rename(orch_dir / f.name)
+    with contextlib.suppress(OSError):
+        (d / "run.json").unlink()
+        d.rmdir()
+    return d
+
+
+def cmd_drafts(args):
+    """orch drafts [restore [<folder>]] -> the finished runs orch finish moved to .orchestrate/drafts/, or bring one
+    back."""
+    if args and args[0] == "restore":
+        d = draft_restore(args[1] if len(args) > 1 else None)
+        print(f"BROUGHT BACK the run from .orchestrate/drafts/{d.name}: `orch fix`, `orch summary` ... work on it again;"
+              f" the next `orch finish` moves it back")
+        return
+    ds = drafts_list()
+    if not ds:
+        print("no finished runs in .orchestrate/drafts/ yet (`orch finish` moves each run there)")
+        return
+    for d, info in ds:
+        print(f"{d.name}  {info.get('title') or info.get('branch') or ''}  (.orchestrate/drafts/{d.name}/plan.md)")
+    print("`orch drafts restore <folder>` brings one back (for `orch fix`)")
+
+
+DRAFT_READ = {"status", "manual", "report", "story", "tokens", "changes", "summary"}
+
+
+def use_draft_for(cmd):
+    """After `orch finish` moved the run to drafts: `orch finish` again brings it back (and moves it back after);
+    commands that only read the run (status, manual, report ...) read the newest draft in place."""
+    global ORCH, STATE
+    if STATE.exists() or (ORCH / "plan.md").exists():
+        return
+    ds = drafts_list()
+    if not ds:
+        return
+    if cmd == "finish":
+        d = draft_restore()
+        print(f"BROUGHT BACK the finished run from .orchestrate/drafts/{d.name}")
+    elif cmd in DRAFT_READ:
+        ORCH, STATE = ds[0][0], ds[0][0] / "state.json"
+
+
 def archive_finished_plan():
     """`orch lead plan`: when plan.md is still the finished run's plan, move it to .orchestrate/archive/ so the lead
     writes the new plan in plan.md. Without this a lead kept the old plan and wrote the new one under another name,
@@ -11523,6 +11660,10 @@ def archive_finished_plan():
     if not found:
         return ""
     plan, st = found
+    d = run_to_drafts(orch_dir, force=True)   # `orch finish` ran: the whole run goes to drafts (6.52.2)
+    if d:
+        return (f"MOVED the finished run ({st.get('title') or st.get('branch')}) to .orchestrate/drafts/{d.name}/\n"
+                f"Write the new plan in .orchestrate/plan.md. Never use another file name: orch reads only plan.md.\n\n")
     day = time.strftime("%Y-%m-%d", time.localtime((orch_dir / "state.json").stat().st_mtime))
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", (st.get("branch") or "run").split("/")[-1]).strip("-") or "run"
     arch = orch_dir / "archive"
@@ -11578,8 +11719,15 @@ def view_model(st=None, recent=40):
         try:
             st = json.loads(STATE.read_text())
         except (OSError, ValueError):
+            ds = []
+            with contextlib.suppress(Exception):
+                ds = drafts_list()
             return {"view": VIEW_SCHEMA, "empty": True, "repo": ROOT.name,
-                    "text": "No run in this repo yet: the lead writes the plan, then `orch sync` / `orch start`.",
+                    "text": ("No run is going: the lead writes the next plan, then `orch sync` / `orch start`. The last "
+                             f"run ({ds[0][1].get('title') or ds[0][1].get('branch') or ds[0][0].name}) is in "
+                             f".orchestrate/drafts/{ds[0][0].name}/ (`orch drafts`)." if ds else
+                             "No run in this repo yet: the lead writes the plan, then `orch sync` / `orch start`."),
+                    "skills": _safe_skills_view(None),
                     "notices": run_notices(None)}
     tasks, t_now = st.get("tasks", {}), now()
     ms, by_model = [], {}
@@ -12581,7 +12729,7 @@ def _fmt_min(s):
     return f"{s // 3600}h {s % 3600 // 60}m" if s >= 3600 else f"{max(0, s) // 60}m"
 
 
-def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
+def render_board(vm, width=100, color=True, sel=None, note="", tab=None, height=None):
     """The board as lines. tab None: every part one under the other (`orch board --once`); "m", "a" or "t": the top
     lines, the tab bar and that tab only (the live board)."""
     def c(k, s):
@@ -12592,7 +12740,15 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
     notes = [c("a", ln) for n in vm.get("notices", [])
              for ln in textwrap.wrap("! " + n["text"], max(30, width - 2), subsequent_indent="  ")]
     if vm.get("empty"):
-        return [c("a", "orch board"), "", vm.get("text", "No run yet.")] + ([""] + notes if notes else [])
+        head = [c("a", "orch board"), "", vm.get("text", "No run yet.")] + ([""] + notes if notes else [])
+        if tab != "s":                           # no run: the Skills tab still shows the repo's skills (6.52.2)
+            return head + (["", c("d", "[4] this repo's skills  [q] close")] if tab else [])
+        out = head + [""]
+        rows_ = board_rows(vm, "s")
+        pk = sel if sel is not None and sel < len(rows_) else None
+        foot = ["", c("d", "[↑↓] pick  [enter] the skill: all of it  [1] back  [q] close")]
+        skills_part(vm, out, c, cut, width, pk, None if height is None else height - len(out) - len(foot))
+        return BoardLines(out + foot, foot=len(foot))
     cn = vm["counts"]
     out = [c("a", f"orch board · {vm.get('branch')}") + c("d", f"   {time.strftime('%H:%M')} · live"),
            c("B", f"{cn['landed']} of {cn['total']} landed")
@@ -12725,7 +12881,8 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
         tokens_part()
     if tab == "s":
         out.append("")
-        skills_part(vm, out, c, cut, width)
+        skills_part(vm, out, c, cut, width, picked[1] if picked and picked[0] == "s" else None,
+                    None if height is None else height - len(out) - 3 - (2 if note else 0))
     if tab in (None, "m") and vm.get("recent"):
         out += ["", c("d", "LAST EVENTS")]
         for e in vm["recent"][:6]:
@@ -12737,46 +12894,114 @@ def render_board(vm, width=100, color=True, sel=None, note="", tab=None):
             "a": "[tab ←→ 1-4] switch  [↑↓] pick  [enter] details ([j] there: jump to that agent)  [f] files  [w] web  "
                  "[q] close",
             "t": "[tab ←→ 1-4] switch  [↑↓] pick  [enter] that agent's details  [f] files  [w] web  [q] close",
-            "s": "[tab ←→ 1-4] switch  [f] files  [w] web  [q] close"}[tab]
+            "s": "[tab ←→ 1-4] switch  [↑↓ PgUp PgDn] pick  [enter] the skill: all of it  [w] web  [q] close"}[tab]
     foot = (["", c("a", note)] if note else []) + ["", c("d", keys)]
     return BoardLines(out + foot, foot=len(foot))
 
 
-def skills_part(vm, out, c, cut, width):
-    """The board's Skills tab: this repo's skills, relevant / available, then what is missing (6.52.0)."""
+def skill_rows(vm):
+    """The Skills tab's skills in its order: the ones this run uses first, then by name."""
+    return sorted((vm.get("skills") or {}).get("list") or [], key=lambda r: (r["status"] != "relevant", r["name"]))
+
+
+def skills_part(vm, out, c, cut, width, picked=None, room=None):
+    """The board's Skills tab: one line per skill (relevant first); the picked one ([↑↓]) opens up under its line
+    with what it is for, covers, who uses it and who loads it. With `room` lines, the list scrolls to keep the picked
+    one in view (6.52.2: before, 4-5 lines per skill and no keys: 26 skills were cut after 6). Then what is missing."""
     sv = vm.get("skills") or {}
-    rows = sv.get("list") or []
+    rows = skill_rows(vm)
     if not rows:
         out.append(c("d", "No skills in this repo (`orch lead onboard` can propose some from its code)."))
     else:
         out.append(c("d", f"this repo's skills ({len(rows)}): relevant = a milestone of this run uses it"))
-    for r in sorted(rows, key=lambda r: (r["status"] != "relevant", r["name"])):
+    nw = min(36, max([len(r["name"]) for r in rows] + [8]))
+    body, at = [], 0
+    for i, r in enumerate(rows):
         col = "g" if r["status"] == "relevant" else "d"
-        tag = (" [clashes with orch]" if r["clash"] else " [empty: almost nothing in it]" if r.get("empty")
-               else " [general]" if r["general"] else "")
-        out.append(c(col, "● " if r["status"] == "relevant" else "○ ") + c("B", r["name"]) + c("d", tag)
-                   + "  " + c(col, r["status"]) + c("d", "  " + cut(r["path"], max(10, width - len(r["name"]) - 30))))
-        out.append(c("d", "    for: ") + cut(r["purpose"] or "(no description)", width - 10))
+        tag = ("[clashes with orch]" if r["clash"] else "[empty]" if r.get("empty") else "[general]" if r["general"]
+               else "")
+        mark = "›" if picked == i else " "
+        if picked == i:
+            at = len(body)
+        body.append(mark + c(col, "● " if r["status"] == "relevant" else "○ ") + c("B", r["name"].ljust(nw))
+                    + "  " + c(col, r["status"].ljust(9) if tag else r["status"]) + (c("d", f" {tag}") if tag else ""))
+        if picked != i and not (picked is None and room is None):     # --once: every skill in full
+            continue
+        body.append(c("d", "    for: ") + cut(r["purpose"] or "(no description)", width - 10))
         if r["covers"]:
-            out.append(c("d", "    covers: ") + cut(", ".join(r["covers"]), width - 13))
+            body.append(c("d", "    covers: ") + cut(", ".join(r["covers"]), width - 13))
         if r["used"]:
-            out.append(c("d", "    used by: ") + cut(", ".join(
+            body.append(c("d", "    used by: ") + cut(", ".join(
                 u["task"] + (f" ({u['from']}: {u['why']})" if u["from"] == "auto" else f" ({u['from']})")
                 for u in r["used"]), width - 14))
         if sv.get("agents"):
             no = [k for k in sv["agents"] if k not in r["sees"]]
-            out.append(c("d", "    loads by itself: ") + cut((", ".join(r["sees"]) or "none")
-                       + (f"; {', '.join(no)} get its path in the task" if no else ""), width - 21))
+            body.append(c("d", "    loads by itself: ") + cut((", ".join(r["sees"]) or "none")
+                        + (f"; {', '.join(no)} get its path in the task" if no else ""), width - 21))
+        body.append(c("d", "    " + cut(r["path"], width - 5) + ("   [enter] all of it" if picked == i else "")))
+    tail = []
     if sv.get("missing") or sv.get("gaps"):
-        out += ["", c("r", "MISSING")]
+        tail += ["", c("r", "MISSING")]
         for m in sv.get("missing") or []:
-            out.append(c("r", "✗ ") + cut(f"{m['task']} {m['name']}: {m['why']} (the milestone waits until it is fixed)",
-                                          width - 3))
+            tail.append(c("r", "✗ ") + cut(f"{m['task']} {m['name']}: {m['why']} (the milestone waits until it is fixed)",
+                                           width - 3))
         for g in sv.get("gaps") or []:
-            out.append(c("a", "? ") + cut(f"{g['task']}: {g['what']} — `orch lead onboard` can propose a skill "
-                                          "(only with your OK)", width - 3))
+            tail.append(c("a", "? ") + cut(f"{g['task']}: {g['what']} — `orch lead onboard` can propose a skill "
+                                           "(only with your OK)", width - 3))
     if sv.get("outside"):
-        out.append(c("d", f"{sv['outside']} skill(s) linked from outside this repo are not listed."))
+        tail.append(c("d", f"{sv['outside']} skill(s) linked from outside this repo are not listed."))
+    if room is not None and len(body) + len(tail) > room:
+        tail = tail[:max(0, room // 3)]          # the list first; MISSING keeps a third of the screen at most
+        fit = max(3, room - len(tail) - 3)        # the heading line and the two "more" lines
+        if len(body) > fit:
+            top = max(0, min(at - 2, len(body) - fit))
+            if picked is not None and at + 6 > top + fit:   # the picked skill and its lines in view
+                top = max(0, min(at, len(body) - fit))
+            up, down = top, max(0, len(body) - top - fit)
+            body = ([c("d", f"  ↑ {up} line(s) more")] if up else []) + body[top:top + fit] \
+                + ([c("d", f"  ↓ {down} line(s) more")] if down else [])
+    out.extend(body + tail)
+
+
+def render_skill(vm, name, width=100, height=40, color=True, top=0):
+    """The board's screen for one skill ([enter] on the Skills tab): all of what orch knows about it, then its
+    SKILL.md, scrolled with [↑↓]. Returns (lines, top)."""
+    def c(k, s):
+        return f"\x1b[{_C[k]}m{s}\x1b[0m" if color and k else s
+    sv = vm.get("skills") or {}
+    r = next((x for x in sv.get("list") or [] if x["name"] == name), None)
+    keys = "[↑↓ PgUp PgDn] scroll  [esc ⌫ q] back"
+    if r is None:
+        return [c("a", "orch board · skill"), "", f"{name} is not in this repo any more.", "", c("d", keys)], 0
+    wrap = lambda label, text: textwrap.wrap(text, max(20, width - 4), initial_indent=label,
+                                             subsequent_indent=" " * len(label)) or [label]
+    info = [c("a", "orch board · skill") + c("d", f"   {time.strftime('%H:%M')}"),
+            c("B", name) + "  " + c("g" if r["status"] == "relevant" else "d", r["status"])
+            + c("d", "  [clashes with orch]" if r["clash"] else "  [empty: almost nothing in it]" if r.get("empty")
+                else "  [general: names no folder, file type or library]" if r["general"] else ""),
+            c("d", r["path"]), ""]
+    info += wrap("for: ", r["purpose"] or "(no description)")
+    nm = r.get("names") or {}
+    for label, k in (("folders it names: ", "paths"), ("file types: ", "exts"), ("libraries and tools: ", "terms")):
+        if nm.get(k):
+            info += wrap(label, ", ".join(nm[k]))
+    if r["covers"]:
+        info += wrap("covers: ", ", ".join(r["covers"]))
+    info += wrap("used by: ", ", ".join(u["task"] + (f" ({u['from']}: {u['why']})" if u.get("why") else
+                                                      f" ({u['from']})") for u in r["used"]) or "no milestone of this run")
+    if sv.get("agents"):
+        info += wrap("loads by itself: ", ", ".join(r["sees"]) or "none")
+    try:
+        text = (ROOT / r["path"]).read_text(errors="replace")
+    except OSError as e:
+        text = f"(can't read it: {e})"
+    info += ["", c("d", "── SKILL.md " + "─" * max(0, min(width, 80) - 12))]
+    info += [ln[:width] for ln in text.splitlines()]
+    page = max(3, height - 3)
+    top = max(0, min(top, len(info) - page))
+    shown = info[top:top + page]
+    more = len(info) - top - page
+    return shown + ["", c("d", (f"↓ {more} more line(s)   " if more > 0 else "") + keys)], top
 
 
 class BoardLines(list):
@@ -12829,6 +13054,8 @@ def board_rows(vm, tab=None):
     ms = [("m", tid) for tid, _, _ in board_tree(vm)] if tab in (None, "m") else []
     if tab == "t":
         return [("t", i) for i in range(len(vm.get("agent_tokens") or []))]
+    if tab == "s":
+        return [("s", i) for i in range(len(skill_rows(vm)))]
     return ms + ([("a", i) for i in range(len(vm.get("agents", [])))] if tab in (None, "a") else [])
 
 
@@ -13148,6 +13375,7 @@ def cmd_board(args):
     mid, ch, fsel, ftop = None, None, 0, 0       # the changed-files screen: milestone, its changes, picked file, scroll
     dfile, dlines, derr, dtop = None, [], None, 0   # the diff screen
     aname, back = None, "run"                    # the agent details screen; where q on the changed files goes
+    sname, stop_ = None, 0                       # the skill screen (6.52.2): which skill, how far scrolled
     try:
         # TCSANOW, not the default TCSAFLUSH: that throws away every key typed while the board was starting up
         tty.setcbreak(fd, termios.TCSANOW)
@@ -13171,7 +13399,9 @@ def cmd_board(args):
                                 dlines, derr = file_diff(st, mid, dfile["path"])
                     need = redraw = False
                     if screen == "run":
-                        lines = render_board(vm, size.columns, color, sel, note, tab)
+                        lines = render_board(vm, size.columns, color, sel, note, tab, size.lines)
+                    elif screen == "skill":
+                        lines, stop_ = render_skill(vm, sname, size.columns, size.lines, color, stop_)
                     elif screen == "agent":
                         lines = render_agent(vm, aname, size.columns, color, note)
                     elif screen == "files":
@@ -13183,7 +13413,8 @@ def cmd_board(args):
                 except Exception as e:  # noqa: BLE001 - a popup closes when its program ends: show it, keep going
                     need = redraw = False
                     lines = board_error_lines(e, "this run" if screen == "run" else f"{aname}'s details"
-                                              if screen == "agent" else f"{mid}'s changes",
+                                              if screen == "agent" else f"skill {sname}" if screen == "skill"
+                                              else f"{mid}'s changes",
                                               "[q] close" if screen == "run" else "[q] back")
                 sys.stdout.write("\x1b[H\x1b[2J" + "\n".join(fit_screen(lines, size.lines)))
                 sys.stdout.flush()
@@ -13227,6 +13458,22 @@ def cmd_board(args):
                     dfile, dtop, screen, need = ch["files"][fsel], 0, "diff", True
                 redraw = True
                 continue
+            if screen == "skill":
+                page = max(3, size.lines - 6)
+                if key in ("q", "Q", "\x1b", "\x7f", "\x08", LEFT, "h"):
+                    screen = "run"
+                elif key in (UP, "k"):
+                    stop_ = max(0, stop_ - 1)
+                elif key in (DOWN, "j"):
+                    stop_ += 1
+                elif key in (" ", PGDN):
+                    stop_ += page
+                elif key in ("u", "U", PGUP):
+                    stop_ = max(0, stop_ - page)
+                elif key == "g":
+                    stop_ = 0
+                redraw = True
+                continue
             if screen == "agent":
                 if key in ("q", "Q", "\x1b", "\x7f", "\x08", LEFT, "h"):
                     screen, note, back = "run", "", "run"
@@ -13266,6 +13513,13 @@ def cmd_board(args):
                 sel = (n - 1 if sel is None else max(0, sel - 1)) if n else None
             elif key in (DOWN, "j"):
                 sel = (0 if sel is None else min(n - 1, sel + 1)) if n else None
+            elif key in (PGDN, PGUP, " ") and tab == "s" and n:     # a screen of skills at a time
+                step = max(3, (size.lines - 12) // 2)
+                sel = min(n - 1, (sel or 0) + step) if key != PGUP else max(0, (sel or 0) - step)
+            elif key in ("\r", "\n") and tab == "s" and sel is not None and sel < n:
+                sname, stop_, screen = skill_rows(vm)[sel]["name"], 0, "skill"
+            elif tab == "s" and key in ("f", "F", "\r", "\n"):
+                note = "pick a skill with [↑↓] first" if key in ("\r", "\n") else ""
             elif key in ("f", "F") or (key in ("\r", "\n") and sel is not None and n and rows[sel][0] == "m"):
                 mid = board_default_milestone(vm, rows[sel] if sel is not None and sel < n else None)
                 if mid:
@@ -13307,11 +13561,11 @@ COMMANDS = {
     "escalate": cmd_escalate, "fix": cmd_fix, "plan": cmd_plan, "story": cmd_story, "manual": cmd_manual, "team": cmd_team, "bench": cmd_bench, "stop": cmd_stop,
     "free": cmd_free, "doctor": lambda a: cmd_doctor_crash(a), "check": lambda a: cmd_check(a), "sub": lambda a: cmd_sub(a),
     "view": lambda a: cmd_view(a), "board": lambda a: cmd_board(a), "changes": lambda a: cmd_changes(a),
-    "onboard": lambda a: cmd_onboard(a),
+    "onboard": lambda a: cmd_onboard(a), "drafts": lambda a: cmd_drafts(a),
 }
 # they lock per step instead of for the whole command (long-running, or they start the event manager after)
 UNLOCKED = {"manual", "autopilot", "poll", "merge", "events", "dispatch", "answer", "defer", "fix", "team", "resume", "bench", "stop",
-            "doctor", "check", "free", "view", "board", "changes", "onboard"}
+            "doctor", "check", "free", "view", "board", "changes", "onboard", "drafts"}
 
 USAGE = """usage: orch <command> [args]
   version                  print the installed herdr-orchestra version
@@ -15397,6 +15651,9 @@ def ws_runs(ws):
     out = []
     for name, path in workspace_repos(ws).items():
         plan = Path(path) / ".orchestrate" / "plan.md"
+        if not plan.exists() and not (plan.parent / "state.json").exists():   # finished: its run is in drafts/
+            ds = drafts_list(plan.parent)
+            plan = ds[0][0] / "plan.md" if ds else plan
         try:
             if f"Workspace: {ws}" in plan.read_text():
                 out.append((name, path))
@@ -15831,6 +16088,7 @@ if __name__ == "__main__":
     ORCH.mkdir(exist_ok=True)
     STATE = ORCH / "state.json"
     BG_DIR = ORCH / "bg"
+    use_draft_for(sys.argv[1])
     if sys.argv[1] not in LEASE_FREE:
         require_driver()
     try:
