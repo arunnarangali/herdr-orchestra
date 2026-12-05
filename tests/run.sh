@@ -3232,6 +3232,7 @@ echo "71. fewer tokens for the lead: orch lead run in parts, short rules on late
 newrepo tk; echo "$APP" > "$FH/lead.dir"; PB="$ROOT/playbooks/run.md"
 go=$("$ORCH" lead run 2>&1)
 check "at go, orch lead run prints the start and the hard rules, not the event table, the developer's part or ALL_DONE" 'grep -q "^## 1. Start the run" <<<"$go" && grep -q "^## Hard rules" <<<"$go" && grep -q "^## Later in the run" <<<"$go" && ! grep -q "^## 2. When you are woken" <<<"$go" && ! grep -q "^## 2b\." <<<"$go" && ! grep -q "^## 3. ALL_DONE" <<<"$go" && ! grep -q "^## Rules in short" <<<"$go"'
+check "at go, the lead records where test services run and tells worktree coders to look in the original checkout, never a credential's value" 'grep -q "Tests that need running services.*where they run and where their test settings are.*check the original checkout (<path>) for runtime settings (.\.env.) before pausing; still missing: name it, never its value" <<<"$go"'
 check "size budget: orch lead run at go stays under 10,000 characters (the whole playbook is over 22,000)" '[ ${#go} -lt 10000 ] && [ "$(wc -c < "$PB")" -gt 22000 ]'
 check "nothing lost: every line of run.md reaches the lead (go, a wake-up part, the developer part or ALL_DONE)" 'GO="$go" python3 - "$PB" "$ORCH" <<'"'"'PY'"'"'
 import os, re, subprocess, sys

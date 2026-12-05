@@ -4,7 +4,7 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 
 ## [6.55.1] - 2026-12-05
 
-The reviewer's second round now gets the first round's blockers, so the target does not move. Before, round 2 started blind: round 1 said "check the input", the coder fixed it, and round 2 could block on something new, like a variable name. Round 2 is the last one, so that sent the milestone to a stronger model for nothing. Now round 2 starts with:
+The reviewer's second round now gets the first round's blockers, so the target does not move, and the lead records where test services run before dispatching. Before, round 2 started blind: round 1 said "check the input", the coder fixed it, and round 2 could block on something new, like a variable name. Round 2 is the last one, so that sent the milestone to a stronger model for nothing. Now round 2 starts with:
 
 ```
 Round 1 blockers are in .orchestrate/review/M2/review-1.json; the coder has worked on them. Check each one: still there is a blocker again. A new blocker must be a real problem, not taste.
@@ -12,7 +12,8 @@ Round 1 blockers are in .orchestrate/review/M2/review-1.json; the coder has work
 
 - Only review rounds that come after a round with blockers get this line. Round 1, and a review after a merge-conflict fix of an approved milestone, are unchanged.
 - The coder side is unchanged: each fix round already gets only the open problems plus task.md, not the history, and fix rounds stay capped (2 review rounds, 3 check-fix rounds, then one go on a stronger model).
-- Tokens: lead, coder and wake-up text are the same. A round 2+ review gets about 45 more tokens.
+- **Tests that need running services** (a database, an API): at go, before dispatching such a milestone, the lead writes in its `Context:` where the services run and where their test settings are. With worktrees it also tells the coder to look in the original checkout for runtime settings like `.env` before pausing, and, if one is still missing, to name it (`TEST_DATABASE_URL not set`), never its value. Example: a coder in a worktree paused on a missing `.env` that sat in the main checkout, and every retry hit the same wall.
+- Tokens: coder and wake-up text are the same. A round 2+ review gets about 48 more tokens. `orch lead run` at go is 260 characters (about 65 tokens) longer (read once per run; part of step 4 was trimmed to make room).
 
 ## [6.55.0] - 2026-12-05
 
