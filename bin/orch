@@ -4281,6 +4281,11 @@ def cmd_review(args):
         shutil.copy(task_json, rd / "task.json")
     k = t["review_round"] + 1
     rel = f".orchestrate/review/{tid}"
+    earlier = ""                              # round 2+: the blockers of the round before, so the target stays put
+    if k > 1 and review_findings(tid, k - 1)[0]:
+        ef = f"review-{k - 1}.json" if (rd / f"review-{k - 1}.json").exists() else f"review-{k - 1}.md"
+        earlier = (f"Round {k - 1} blockers are in {rel}/{ef}; the coder has worked on them. Check each one: still "
+                   f"there is a blocker again. A new blocker must be a real problem, not taste.\n\n")
     dfr = deferred_of(t)
     deferred_txt = ("DEFERRED by the developer (approved; NOT part of this milestone): "
                     + "; ".join(f"{c} \"{v.get('text', '')}\" (why: {v.get('reason', '')})" for c, v in dfr.items())
@@ -4310,7 +4315,7 @@ def cmd_review(args):
     (rd / f"review-task-{k}.md").write_text(
         f"# Review {tid}: {t['title']} (round {k})\n\n"
         f"Spec and acceptance criteria: {rel}/task.md (criteria ids AC1, AC2… in {rel}/task.json)\n"
-        f"Changes: {rel}/diff.patch\n\n" + resolution.replace("{rel}", rel) + deferred_txt
+        f"Changes: {rel}/diff.patch\n\n" + resolution.replace("{rel}", rel) + earlier + deferred_txt
         + (rules_txt + "\n" if rules_txt else "") +
         "Answer two questions, separately, and give every finding the `axis` of the one it answers:\n"
         "1. `spec`: did it build what the task asks, no more and no less? Every acceptance criterion met, nothing "

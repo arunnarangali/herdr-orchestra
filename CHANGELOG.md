@@ -2,6 +2,18 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.55.1] - 2026-12-05
+
+The reviewer's second round now gets the first round's blockers, so the target does not move. Before, round 2 started blind: round 1 said "check the input", the coder fixed it, and round 2 could block on something new, like a variable name. Round 2 is the last one, so that sent the milestone to a stronger model for nothing. Now round 2 starts with:
+
+```
+Round 1 blockers are in .orchestrate/review/M2/review-1.json; the coder has worked on them. Check each one: still there is a blocker again. A new blocker must be a real problem, not taste.
+```
+
+- Only review rounds that come after a round with blockers get this line. Round 1, and a review after a merge-conflict fix of an approved milestone, are unchanged.
+- The coder side is unchanged: each fix round already gets only the open problems plus task.md, not the history, and fix rounds stay capped (2 review rounds, 3 check-fix rounds, then one go on a stronger model).
+- Tokens: lead, coder and wake-up text are the same. A round 2+ review gets about 45 more tokens.
+
 ## [6.55.0] - 2026-12-05
 
 At the end of a run, the lead now tells you in chat what each milestone did, one line each, instead of only "all tasks landed, read summary.md". Example:
