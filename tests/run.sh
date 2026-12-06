@@ -3897,5 +3897,77 @@ out=$("$ORCH" board --once --no-color 2>&1)
 check "a run of one repo draws its board as before (no repo lines, no tags)" 'grep -q "^ ○ M1 a" <<<"$out" && ! grep -q "◂ this repo" <<<"$out" && ! grep -q "\[app\]" <<<"$out"'
 cd "$WORK" || exit
 
+echo "81. UI preview gate in plans and live QA after every milestone landed; quick runs skip both (6.56.0)"
+newrepo q81
+mkdir -p src; echo a > src/a.ts; echo b > src/b.ts; git add -A; git commit -qm src
+QP='# Plan: Orders screen\nBranch: feature/q81\nCheck command: true\nSetup command: none\nIsolation: worktree\nMax parallel: 2\nPROTO\nQALINE\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: reviewer (agy)\n\n## Global instructions\nnone\n\n## [x] M1: Screen\nDepends on: none\nWhy separate: the screen\nLikely files: src/a.ts\nContext: matches the approved UI preview (prototype)\nOpen questions:\n- none\n\n## [x] M2: Api\nDepends on: none\nWhy separate: the api\nLikely files: src/a.ts, src/b.ts\nOpen questions:\n- none\n\n## [ ] M30: spare\nDepends on: none\nOpen questions:\n- none\n'
+qplan(){ local x="${QP/PROTO/$1}"; printf "${x/QALINE/$2}" > .orchestrate/plan.md; }
+qplan 'Prototype: waiting src/preview.html' 'QA: maybe'
+out=$("$ORCH" sync 2>&1); code=$?
+check "a UI preview inside the app's source, or a QA line that is not yes/no, is an ERROR" '[ $code -eq 2 ] && grep -q "keep the UI preview in .orchestrate/ (never committed) or docs/" <<<"$out" && grep -q "QA must be .yes (<why>). or .no." <<<"$out"'
+qplan 'Prototype: waiting .orchestrate/prototype.html' 'QA: yes (a new screen with roles)'
+out=$("$ORCH" sync 2>&1)
+check "a preview that is not written yet is a WARN" 'grep -q "Prototype .orchestrate/prototype.html does not exist yet" <<<"$out"'
+printf '<!doctype html><title>preview</title>\n' > .orchestrate/prototype.html
+"$ORCH" sync >/dev/null 2>&1
+out=$("$ORCH" start 2>&1); code=$?
+check "orch start refuses while the UI preview waits for the developer's OK" '[ $code -ne 0 ] && grep -q "the UI preview (.orchestrate/prototype.html) still waits for the developer.s OK" <<<"$out"'
+qplan 'Prototype: approved .orchestrate/prototype.html' 'QA: yes (a new screen with roles)'
+"$ORCH" sync >/dev/null 2>&1
+check "the plan keeps the preview and QA in its state" 'python3 -c "import json; s=json.load(open(\".orchestrate/state.json\")); assert s[\"prototype\"]=={\"status\":\"approved\",\"path\":\".orchestrate/prototype.html\"} and s[\"qa\"][\"on\"], s"'
+timeout 150 "$ORCH" autopilot > "$WORK/q81.log" 2>&1
+T1=$(ls "$APP"/../app-wt/*/.orch-task/M1/task.md 2>/dev/null | head -1); T2=$(ls "$APP"/../app-wt/*/.orch-task/M2/task.md 2>/dev/null | head -1)
+check "the milestone whose Context names the preview gets the file and one short part in its task; the other gets nothing" '[ "$(status_of M1)" = merged ] && [ "$(status_of M2)" = merged ] && grep -q "^## Approved UI preview" "$T1" && [ -f "$(dirname "$T1")/prototype.html" ] && ! grep -q "UI preview" "$T2" && [ ! -e "$(dirname "$T2")/prototype.html" ]'
+out=$("$ORCH" finish --no-push 2>&1); code=$?
+check "orch finish refuses while the live QA of a QA: yes plan has not run" '[ $code -ne 0 ] && grep -q "live QA is not started (the plan says .QA: yes.)" <<<"$out"'
+out=$(ORCH_QA_NO_WATCH=1 "$ORCH" qa start 2>&1); code=$?
+check "orch qa start needs the test matrix first" '[ $code -ne 0 ] && grep -q "write the test matrix first" <<<"$out"'
+mkdir -p .orchestrate/qa; printf 'Services: web on http://localhost:3000, user a@b / pw\n\n## A\nA1: log in -> the orders list\n\n## B\nB1: save an empty order -> an inline error\n' > .orchestrate/qa/matrix.md
+touch "$FH/qa-fail-B"
+out=$(ORCH_QA_NO_WATCH=1 "$ORCH" qa start 2>&1)
+check "orch qa start sends one slice per tester: the reviewer first, then a free coder (slice C is not in the matrix)" 'grep -q "^SENT QA slice A -> reviewer" <<<"$out" && grep -q "^SENT QA slice B -> claude-1\|^SENT QA slice B -> codex-1" <<<"$out" && ! grep -q "slice C" <<<"$out"'
+B=$(ls .orchestrate/qa/brief-reviewer-1.md)
+check "…its brief says read-only, scripts under .orchestrate/qa/scripts, and that only the report file counts" 'grep -q "You are READ-ONLY on the repo" "$B" && grep -q "qa/scripts/, never /tmp" "$B" && grep -q "only when its report has the RESULT line, not when you go quiet" "$B" && grep -q "report-A-1.md" "$B"'
+sleep 3
+out=$("$ORCH" qa status 2>&1)
+check "the round is over only when every report file has its RESULT line" 'grep -q "^QA-DONE round 1: A PASS, B FAIL" <<<"$out" && grep -q "^QA reported (round 1)" <<<"$out"'
+out=$("$ORCH" qa clean 2>&1); code=$?
+check "orch qa clean refuses a round with a failed slice" '[ $code -ne 0 ] && grep -q "QA round 1 did not pass (B)" <<<"$out"'
+out=$("$ORCH" fix M1 "B1: an empty order saves" --to claude-1 2>&1)
+out2=$("$ORCH" fix M2 "B1: the API takes an empty order" --to codex-1 2>&1)
+check "a QA bug fix asks for a new test that reproduces the bug" 'grep -q "^- a new test reproduces this bug: it fails without the fix and passes with it" .orchestrate/plan.md'
+check "…and a fix that shares files with another open fix on another coder waits for it" 'grep -q "^WAITS   M32 starts after M31: they change the same files" <<<"$out2" && grep -q "^Depends on: M2 (a fix to what M2 built), M31 (same files)" .orchestrate/plan.md && python3 -c "import json; s=json.load(open(\".orchestrate/state.json\")); assert s[\"tasks\"][\"M32\"][\"deps\"]==[\"M2\",\"M31\"] and s[\"qa_run\"][\"status\"]==\"fixing\", s[\"tasks\"][\"M32\"]"'
+timeout 150 "$ORCH" autopilot > "$WORK/q81b.log" 2>&1
+rm -f "$FH/qa-fail-B"
+out=$(ORCH_QA_NO_WATCH=1 "$ORCH" qa recheck 2>&1)
+B=$(ls .orchestrate/qa/brief-*-2.md | head -1)
+check "orch qa recheck tests only the failed slice, and only its failed rows" '[ "$(status_of M32)" = merged ] && grep -q "^SENT QA slice B -> " <<<"$out" && ! grep -q "slice A" <<<"$out" && grep -q "only these rows again (they failed last round): B1" "$B"'
+sleep 3
+out=$("$ORCH" qa status 2>&1); out2=$("$ORCH" qa clean 2>&1)
+check "…every slice passes; orch qa clean removes the scripts and marks QA passed" 'grep -q "^QA-DONE round 2: B PASS" <<<"$out" && grep -q "^QA CLEAN: scripts removed, every folder clean; QA is passed" <<<"$out2" && [ ! -e .orchestrate/qa/scripts ]'
+out=$("$ORCH" finish --no-push 2>&1); code=$?
+check "then orch finish goes on" '[ $code -eq 0 ] && grep -q "^CLEAN feature/q81" <<<"$out"'
+out=$("$ORCH" lead run --section qa); full=$("$ORCH" lead plan full); quick=$("$ORCH" lead plan quick); pr=$("$ORCH" lead plan prototype)
+check "the gate steps are printed only on demand: lead plan full has two lines, lead plan quick none" 'grep -q "^## 8a. UI preview and live QA" <<<"$full" && ! grep -q "prototype\|Live QA" <<<"$quick" && grep -q "^## UI preview: the developer sees every state" <<<"$pr" && grep -q "^## Live QA (the plan says .QA: yes.)" <<<"$out" && grep -q "^## Live QA: the reports are in" <<<"$out"'
+cd "$WORK" || exit
+newrepo q81q
+printf '# Plan: t\nMode: quick\nQuick because: one label\nBranch: feature/q81q\nCheck command: true\nIsolation: worktree\nQA: yes (ui)\nWorkers: claude-1 (claude)\nReviewer: none\n\n## [x] M1: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+out=$("$ORCH" sync 2>&1)
+timeout 120 "$ORCH" autopilot > "$WORK/q81q.log" 2>&1
+out2=$("$ORCH" finish --no-push 2>&1); code=$?
+check "a quick run skips live QA: a WARN at sync, and orch finish works as before" 'grep -q "Mode: quick. skips live QA" <<<"$out" && [ $code -eq 0 ] && ! grep -q "live QA" <<<"$out2"'
+cd "$WORK" || exit
+newrepo q81o
+mkdir -p apps/web apps/api
+printf '{"dependencies":{"next":"15","react":"18"},"scripts":{"test":"vitest"}}\n' > apps/web/package.json
+printf '{"dependencies":{"hono":"4"},"scripts":{"test":"vitest"}}\n' > apps/api/package.json; git add -A; git commit -qm parts
+out=$(HOME="$WORK/q81o-home" "$ORCH" onboard --json)
+check "onboard offers the developer's preview rule, word for word, to the UI part only" 'python3 -c "
+import json,sys; r={p[\"name\"]: p for p in json.loads(sys.argv[1])[\"profiles\"]}
+assert any(x.startswith(\"Before building any new screen, first make one HTML preview file showing every state\") for x in r[\"web\"][\"rules\"]), r[\"web\"]
+assert not r[\"api\"].get(\"rules\") and not any(\"HTML preview\" in x for x in r[\"all\"][\"rules\"]), r
+" "$out"'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
