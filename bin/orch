@@ -188,7 +188,7 @@ def state_lock():
 # usable while autopilot drives: reads, and the lead's requests (the event manager carries them out)
 LEASE_FREE = {"status", "ready", "pick", "report", "approve", "autopilot", "events", "dispatch", "answer", "defer",
               "fix", "team", "resume", "bench", "stop", "doctor", "plan", "story", "check", "free", "manual", "view",
-              "board", "changes", "onboard", "drafts", "qa"}
+              "board", "changes", "onboard", "drafts", "qa", "sentinel"}
 _LEASE = None
 
 
@@ -4026,6 +4026,8 @@ def cmd_prepare(args):
         st["tree_task"] = tid
     (d / TASK_DIR / tid).mkdir(parents=True, exist_ok=True)
     t.update(worker=worker, last_worker=worker, dir=str(d))
+    if t.get("assign") == worker:   # for orch sentinel: a coder the lead chose is the lead's call, never a finding
+        t["lead_picked"] = (t.get("lead_picked") or [])[-10:] + [worker]
     t.pop("assign", None)          # a lead's "this coder" holds for one dispatch; later retries may move
     move(st, tid, "conflict" if t["status"] == "conflict" else "coding")
     w["task"] = tid
@@ -7876,7 +7878,8 @@ def cmd_write_task(args):
     rules = project_rules(st, secs[tid] + "\n" + (glob or ""))
     parts += project_rules_lines(st, rules)
     kind = (st["workers"].get(t.get("worker") or "") or {}).get("kind")
-    skill_lines, skill_names = task_skill_lines(secs[tid], prof, kind, milestone_skills(st, tid, secs[tid], prof))
+    chosen_skills = milestone_skills(st, tid, secs[tid], prof)
+    skill_lines, skill_names = task_skill_lines(secs[tid], prof, kind, chosen_skills)
     parts += skill_lines
     rv = reviewer_profile_lines(st, prof) if st.get("orch_mode") == "subagent" and t.get("review") else []
     if rv:                                    # Pi's reviewer subagent reads only this file
@@ -7924,6 +7927,8 @@ def cmd_write_task(args):
     out.write_text("\n".join(parts))
     (out.parent / "task.json").write_text(json.dumps(contract, indent=2))
     t["task_src"] = task_source(secs[tid], glob)
+    with contextlib.suppress(Exception):           # for orch sentinel: what this task file really holds
+        t["sent"] = sentinel_delivery("\n".join(parts), prof, t.get("role"), chosen_skills)
     save(st)
     print(f"WROTE {out}")
     print(f"WROTE {out.parent / 'task.json'}")
@@ -10473,6 +10478,7 @@ def _autopilot(args):
                                   f"{'yes' if v.get('escalated') else 'no'} | {v.get('model_why') or '-'} |")
             lead_ = lead_on(st)
             quick_run = st.get("mode") == "quick"
+            sn = sentinel_run(load()) if sentinel_on() else None      # orch checks itself: no AI, never stops the run
             prev = ORCH / "summary.md"
             if prev.exists():                      # a fix after ALL_DONE writes the summary again: keep the lead's notes
                 shutil.copyfile(prev, ORCH / "summary.prev.md")
@@ -10484,7 +10490,7 @@ def _autopilot(args):
                 f"\n\n## Commits\n```\n{log_}```\n\n## Files changed\n```\n{stat}```\n\n"
                 "## Changed outside Likely files\n" + ("\n".join(scope) or "none") + "\n\n"
                 "## Reviewer suggestions not applied\n" + ("\n".join(sugg) or "none") + "\n\n"
-                + review_axes_section(st) + risk_section(st) + lead_approval_section(st)
+                + review_axes_section(st) + risk_section(st) + lead_approval_section(st) + sentinel_summary_line(sn)
                 + ("## Deferred: not done, follow-ups\nThe developer approved leaving these out of this run. They were "
                    "NOT built.\n" + "\n".join(deferred_lines(st)) + "\n\n" if deferred_lines(st) else "")
                 + ("## Models: planned and actual\n| Milestone | Planned tier | Ran on | Escalated | Why this tier |\n"
@@ -10507,6 +10513,8 @@ def _autopilot(args):
                 "real device, an outside account). Nothing a command or a look at the code can settle.\n"
                 + ("\nThe summary before this one is in `.orchestrate/summary.prev.md`: carry its notes and checklist "
                    "over, and add what the new work changed.\n" if prev.exists() else ""))
+            if sn and sentinel_reportable(sn):
+                sentinel_spawn_send()
             if lead_:
                 patch_state(lambda s_: lead_event(s_, "all_done", None,
                                                   f"final check {'PASS' if ok else 'FAIL'} on {st['branch']}"))
@@ -11966,7 +11974,7 @@ def cmd_drafts(args):
     print("`orch drafts restore <folder>` brings one back (for `orch fix`)")
 
 
-DRAFT_READ = {"status", "manual", "report", "story", "tokens", "changes", "summary"}
+DRAFT_READ = {"status", "manual", "report", "story", "tokens", "changes", "summary", "sentinel"}
 
 
 def use_draft_for(cmd):
@@ -14100,11 +14108,11 @@ COMMANDS = {
     "escalate": cmd_escalate, "fix": cmd_fix, "qa": cmd_qa, "plan": cmd_plan, "story": cmd_story, "manual": cmd_manual, "team": cmd_team, "bench": cmd_bench, "stop": cmd_stop,
     "free": cmd_free, "doctor": lambda a: cmd_doctor_crash(a), "check": lambda a: cmd_check(a), "sub": lambda a: cmd_sub(a),
     "view": lambda a: cmd_view(a), "board": lambda a: cmd_board(a), "changes": lambda a: cmd_changes(a),
-    "onboard": lambda a: cmd_onboard(a), "drafts": lambda a: cmd_drafts(a),
+    "onboard": lambda a: cmd_onboard(a), "drafts": lambda a: cmd_drafts(a), "sentinel": lambda a: cmd_sentinel(a),
 }
 # they lock per step instead of for the whole command (long-running, or they start the event manager after)
 UNLOCKED = {"manual", "autopilot", "poll", "merge", "events", "dispatch", "answer", "defer", "fix", "team", "resume", "bench", "stop",
-            "doctor", "check", "free", "view", "board", "changes", "onboard", "drafts", "qa"}
+            "doctor", "check", "free", "view", "board", "changes", "onboard", "drafts", "qa", "sentinel"}
 
 USAGE = """usage: orch <command> [args]
   version                  print the installed herdr-orchestra version
@@ -14116,6 +14124,11 @@ USAGE = """usage: orch <command> [args]
                            ORCH_LEAD_COMPACT=0|1 overrides it
   config news-wake on|off  MERGED, AUTO-DISPATCHED and ESCALATED wake the lead at once (off by default: they come
                            with its next wake-up). ORCH_NEWS_WAKE=0|1 overrides it
+  config sentinel on|off   Orch Sentinel: after each run orch checks its own records (skills, profile and role in
+                           each task file, model tiers, reviews, retries, work done by hand). On by default; no AI
+  config sentinel-reports auto|ask|off   findings caused by orch go to a GitHub issue on herdr-orchestra by
+                           themselves (auto, default), only with `orch sentinel send` (ask), or never (off). Only
+                           fixed fields are sent: never code, paths, names or chat. ORCH_SENTINEL_REPORTS overrides it
   lead plan|run            print the lead playbook (any agent can lead: "Run `orch lead plan` and follow it");
                            during a run, `lead run` prints only the rules, the developer's part and open events
   lead plan quick|full     the rest of the plan playbook: a quick run's steps and rules, or steps 3-10 of the full process
@@ -14200,6 +14213,11 @@ USAGE = """usage: orch <command> [args]
                            [enter] on an agent its details (tokens, milestones), [j] there jumps to its pane
   changes [Mn [file]] [--json]  what each milestone changed: files with +/- counts, or one file's diff
                            (live while a coder works, unsaved files included; landed = its commit). Read-only
+  sentinel [--json]        Orch Sentinel's findings for this run: what orch meant to do vs what its records show
+                           (who likely caused each one), and the choices people made on purpose
+  sentinel issue [<check>] the exact GitHub issue text orch would send (no code, paths or names)
+  sentinel send [<check>]  send the findings caused by orch now: a comment on the open issue for that check, else
+                           a new issue (with gh, signed in); without gh a draft and a pre-filled link
   report [--json] [--no-tokens]  estimate vs actual time (why longer, who), tokens per milestone, rounds,
                            first-pass rate, wasted work
   tokens [--json]          tokens per milestone (coder, review, fix rounds), the lead and the total, read from each
@@ -16472,6 +16490,448 @@ def cmd_sub(args):
     die(usage)
 
 
+# ---------------------------------------------------------------- Orch Sentinel (6.57.0): orch checks itself
+# After a run, orch compares what it meant to do with what its own records say happened: the skills, profile and role
+# each coder's task file got, the model tier that ran each job, reviews, retries, work done by hand. No AI, no tokens
+# for any agent, and nothing here can stop a run. Findings orch itself caused (and clear tool problems) become a GitHub
+# issue on the herdr-orchestra repo, built only from fixed fields (check, counts, tiers, tool names, orch version): never
+# code, paths, file or skill names, repo or branch names, plan text or chat. `orch config sentinel-reports auto|ask|off`.
+SENTINEL_REPO = os.environ.get("ORCH_SENTINEL_REPO") or "arunnarangali/herdr-orchestra"
+SENTINEL_MODES = ("auto", "ask", "off")
+# check -> (category, likely cause, goes to GitHub, what orch meant to happen, what its records show)
+SENTINEL_CHECKS = {
+    "skill-not-delivered": ("Skill delivery failure", "orch", True,
+                            "Every skill chosen for a milestone is listed in the coder's task file.",
+                            "A chosen skill was not in the coder's task file."),
+    "skill-missing-at-delivery": ("Skill delivery failure", "unknown", False,
+                                  "A skill that can't be read stops its milestone at `orch sync` (SKILL-MISSING).",
+                                  "The skill could not be read when the task file was written."),
+    "profile-not-delivered": ("Profile delivery failure", "orch", True,
+                              "A milestone's profile rules and folders are in the coder's task file.",
+                              "The milestone had a profile with rules, but its task file did not have them."),
+    "role-not-delivered": ("Role delivery failure", "orch", True,
+                           "A milestone's Role is in the coder's task file.",
+                           "The milestone had a Role, but its task file did not name it."),
+    "skill-no-evidence": ("Skill adherence (no evidence)", "coder", False,
+                          "The coder's result says how it followed each skill it was given.",
+                          "The result says nothing about a skill the coder was given."),
+    "role-files-mismatch": ("Role mismatch", "lead", False,
+                            "The milestone's Role fits the files the work changed.",
+                            "The Role names a stack, but no changed code file is of that kind."),
+    "outside-profile-folders": ("Profile adherence", "coder", False,
+                                "A coder with a profile changes files inside the profile's folders.",
+                                "Files outside the profile's folders were changed."),
+    "weaker-model-than-planned": ("Assignment failure", "orch", True,
+                                  "A milestone runs on its planned tier or higher when such a coder is on the team "
+                                  "(unless the lead or developer chose the coder).",
+                                  "A job ran on a lower tier than planned while a coder of that tier was on the team."),
+    "review-skipped": ("Workflow violation", "orch", True,
+                       "Every milestone of a full run is reviewed before it lands.",
+                       "A milestone that needed a review landed with no review round and no manual override."),
+    "lead-wake-gave-up": ("Integration problem", "integration", True,
+                          "The lead reads its events after orch wakes it.",
+                          "orch woke the lead its maximum number of times and the lead never read the events."),
+    "many-lost-attempts": ("Integration problem", "unknown", False,
+                           "A job reaches its coder and the coder answers.",
+                           "Jobs were lost (agent unreachable, gone, or out of usage) more than once."),
+    "many-fix-rounds": ("Unknown / insufficient evidence", "unknown", False,
+                        "A milestone lands in one or two fix rounds.",
+                        "The milestone needed three or more fix rounds."),
+    "escalated": ("Agent/model limitation", "model", False,
+                  "A milestone is finished by the tier the plan chose.",
+                  "orch moved the milestone to a stronger model."),
+    "by-hand-commits": ("Workflow bypass", "lead", False,
+                        "Every commit on the run's branch is a milestone orch committed (`Milestone: Mn`).",
+                        "The run's branch has commits orch did not make."),
+}
+# words in a Role -> the code file types that kind of work touches (a Role naming none of these is not checked)
+ROLE_STACKS = {
+    ("react", "frontend", "front-end", "next.js", "nextjs", "vue", "svelte", "angular", "css", "ui developer", "ui engineer"):
+        {"tsx", "jsx", "ts", "js", "mjs", "vue", "svelte", "css", "scss", "html"},
+    ("python", "django", "fastapi", "flask", "pandas"): {"py"},
+    ("golang", "go developer", "go engineer"): {"go"},
+    ("rust",): {"rs"},
+    ("java", "spring", "kotlin", "android"): {"java", "kt"},
+    ("ios", "swift"): {"swift"},
+    ("flutter", "dart"): {"dart"},
+    ("ruby", "rails"): {"rb"},
+    ("php", "laravel"): {"php"},
+    ("node", "express", "nestjs", "typescript"): {"ts", "js", "mjs"},
+    ("sql", "postgres", "postgresql", "mysql", "database", "dba"): {"sql", "py", "ts", "js", "rb", "go", "prisma"},
+}
+CODE_EXTS = set(SKILL_EXTS) | {"kt", "prisma"}
+
+
+def sentinel_on():
+    env = os.environ.get("ORCH_SENTINEL")
+    if env in ("0", "1"):
+        return env == "1"
+    return settings_load().get("sentinel") is not False
+
+
+def sentinel_reports():
+    """auto (default): issues go to GitHub by themselves; ask: only with `orch sentinel send`; off: never."""
+    env = (os.environ.get("ORCH_SENTINEL_REPORTS") or "").lower()
+    if env in SENTINEL_MODES:
+        return env
+    v = str(settings_load().get("sentinel_reports") or "auto").lower()
+    return v if v in SENTINEL_MODES else "auto"
+
+
+def _word_re(k):
+    return re.compile(rf"(?<![\w-]){re.escape(k)}(?![\w-])", re.I)
+
+
+def sentinel_delivery(text, prof, role, chosen):
+    """What a coder's task file really holds, recorded when orch writes it: each chosen skill ok / missing (SKILL-MISSING)
+    / clash (left out on purpose: it does orch's job) / absent, and whether the profile and the role are in it."""
+    blocks, cur = {}, None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            cur = line[3:].strip()
+        elif cur and line.startswith("- "):
+            blocks.setdefault(cur, []).append(line)
+    use, clash = blocks.get("Skills for this step", []), blocks.get("Skills orch does for you", [])
+    skills = {}
+    for c in chosen or []:
+        n = c["name"]
+        keys = {n, n.split(":")[-1], Path(n.rstrip("/")).name}
+        if n.endswith("SKILL.md"):
+            keys.add(Path(n).parent.name)
+        keys = [k for k in keys if k and k != "SKILL.md"]
+        hit = lambda lines: next((l for l in lines if any(_word_re(k).search(l) for k in keys)), None)
+        u = hit(use)
+        skills[n] = ("missing" if "SKILL-MISSING" in u else "ok") if u else "clash" if hit(clash) else "absent"
+    has_prof = bool(prof and (prof.get("rules") or prof.get("owns")))
+    return {"skills": skills, "profile": prof["name"] if prof else None,
+            "profile_ok": (f"profile `{prof['name']}`" in text) if has_prof else None,
+            "role_ok": (f"**{role}**" in text) if role else None}
+
+
+def _latest_result(t, tid):
+    d = t.get("dir")
+    if not d:
+        return None
+    res = sorted((Path(d) / TASK_DIR / tid).glob("result-*.json"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        j = json.loads(res[-1].read_text())
+        return j if isinstance(j, dict) else None
+    return None
+
+
+def _forced_tasks():
+    """Milestones a person moved by hand (`orch set ... --force`, not orch sync): their workflow is theirs to decide."""
+    out = set()
+    with contextlib.suppress(OSError):
+        for line in (ORCH / "events.jsonl").read_text(errors="replace").splitlines():
+            with contextlib.suppress(ValueError):
+                e = json.loads(line)
+                if e.get("forced") and e.get("to") not in ("pending", "skipped", "needs-answer"):
+                    out.add(e.get("task"))
+    return out
+
+
+def sentinel_findings(st):
+    """(findings, respected): what orch's records show went against what orch meant to do, and the choices people made
+    on purpose (never findings). Each finding: {check, task, text, facts}; `text` stays on this machine, `facts` are
+    the only values a GitHub issue may carry (counts, tiers, tool kinds, status names)."""
+    found, respected = [], []
+    tasks = st.get("tasks") or {}
+    kinds = {n: (w or {}).get("kind") for n, w in (st.get("workers") or {}).items()}
+    forced = _forced_tasks()
+    profs = {}
+    with contextlib.suppress(Exception):
+        profs = load_profiles(st)[1]
+
+    def add(check, tid, text, **facts):
+        found.append({"check": check, "task": tid, "text": text, "facts": facts})
+
+    for tid in st.get("order") or list(tasks):
+        t = tasks.get(tid) or {}
+        status = t.get("status")
+        sent = t.get("sent") or {}
+        kind = kinds.get(t.get("last_worker") or t.get("worker"))
+        for n, how in (sent.get("skills") or {}).items():
+            if how == "absent":
+                add("skill-not-delivered", tid, f"{tid}: skill {n} was chosen but is not in its task file",
+                    agent=kind)
+            elif how == "missing":
+                add("skill-missing-at-delivery", tid, f"{tid}: skill {n} could not be read when its task was written",
+                    agent=kind)
+        if sent.get("profile_ok") is False:
+            add("profile-not-delivered", tid, f"{tid}: profile {sent.get('profile')} has rules, but its task file "
+                "does not have them", agent=kind)
+        if sent.get("role_ok") is False:
+            add("role-not-delivered", tid, f"{tid}: its Role is not in its task file", agent=kind)
+        if t.get("lead_picked"):
+            respected.append(f"{tid}: the lead chose the coder ({', '.join(dict.fromkeys(t['lead_picked']))})")
+        if t.get("model"):
+            respected.append(f"{tid}: the plan locked the model ({t['model']})")
+        if tid in forced:
+            respected.append(f"{tid}: moved by hand (orch set --force)")
+        if t.get("deferred"):
+            respected.append(f"{tid}: the developer approved leaving some criteria undone")
+        if status != "merged":
+            continue
+        given = [n for n, how in (sent.get("skills") or {}).items() if how == "ok"]
+        res = _latest_result(t, tid) if given else None
+        if res is not None:
+            said = {str(x.get("name")) for x in res.get("skills") or [] if isinstance(x, dict)}
+            quiet = [n for n in given if not any(_word_re(s).search(n) or s == n for s in said if s)]
+            if quiet:
+                add("skill-no-evidence", tid, f"{tid}: the result says nothing about {', '.join(quiet)}",
+                    skills=len(quiet), agent=kind)
+        files = None
+        role, prof = t.get("role") or "", profs.get(t.get("profile") or "")
+        if role or (prof and prof.get("owns")):
+            with contextlib.suppress(Exception):
+                files = [f["path"] for f in milestone_changes(st, tid).get("files") or []]
+        if files and role:
+            want = set().union(*[exts for words, exts in ROLE_STACKS.items() if any(_word_re(w).search(role) for w in words)])
+            code = [f for f in files if "." in f.rsplit("/", 1)[-1] and f.rsplit(".", 1)[-1].lower() in CODE_EXTS]
+            if want and code and not any(f.rsplit(".", 1)[-1].lower() in want for f in code):
+                add("role-files-mismatch", tid, f"{tid}: Role \"{role[:60]}\", but the changed code is "
+                    + ", ".join(sorted({'.' + f.rsplit('.', 1)[-1] for f in code})), files=len(code))
+        if files and prof and prof.get("owns"):
+            out = [f for f in files if not owns_match(f, prof["owns"])]
+            if out:
+                add("outside-profile-folders", tid, f"{tid}: {len(out)} file(s) outside profile {prof['name']}'s "
+                    f"folders ({', '.join(out[:3])})", files=len(out))
+        plan_rank = rank(t.get("tier"))
+        if plan_rank and not t.get("model"):
+            team = [rank((w or {}).get("tier")) for w in (st.get("workers") or {}).values() if not (w or {}).get("off")]
+            picked = set(t.get("lead_picked") or [])
+            low = [a for a in t.get("attempts") or [] if a.get("kind") == "coder" and a.get("agent") not in picked
+                   and rank(a.get("tier")) and rank(a.get("tier")) < plan_rank]
+            if low and any(r >= plan_rank for r in team):
+                add("weaker-model-than-planned", tid, f"{tid}: planned {t.get('tier')}, ran on "
+                    + ", ".join(dict.fromkeys(f"{a.get('model') or '?'} ({a.get('tier')})" for a in low)),
+                    planned=t.get("tier"), ran=sorted({a.get("tier") for a in low}), jobs=len(low),
+                    agent=kinds.get(low[0].get("agent")))
+        if t.get("review") and not t.get("review_round") and not t.get("review_ok") and tid not in forced:
+            add("review-skipped", tid, f"{tid}: landed with no review round", agent=kind)
+        if t.get("lost", 0) >= 2:
+            add("many-lost-attempts", tid, f"{tid}: {t['lost']} lost attempts", lost=t["lost"], agent=kind)
+        if t.get("fix", 0) >= 3:
+            add("many-fix-rounds", tid, f"{tid}: {t['fix']} fix rounds", rounds=t["fix"])
+        if t.get("escalated"):
+            add("escalated", tid, f"{tid}: moved to a stronger model", planned=t.get("tier"))
+    lw = st.get("lead_wake") or {}
+    if lw.get("told"):
+        add("lead-wake-gave-up", None, "the lead did not read its events after orch's last wake-up",
+            agent=(st.get("lead") or {}).get("kind"))
+    base, br, started = st.get("base"), st.get("branch"), (st.get("run") or {}).get("started")
+    if base and br and started:
+        with contextlib.suppress(Exception):
+            out = git("log", "--no-merges", f"--since=@{started}", "--format=%H%x00%B%x1e", f"{base}..{br}",
+                      cwd=ROOT, check=False).stdout
+            hand = [c.split("\0", 1)[0][:9] for c in out.split("\x1e") if c.strip()
+                    and not re.search(r"(?m)^Milestones?: M", c.split("\0", 1)[-1])]
+            if hand:
+                add("by-hand-commits", None, f"{len(hand)} commit(s) on the branch orch did not make: "
+                    + ", ".join(hand[:3]), commits=len(hand))
+    for i, f in enumerate(found, 1):
+        f["id"] = f"S{i}"
+    return found, respected
+
+
+SENTINEL_SECRET_RE = re.compile(r"(?:gh[pousr]_|github_pat_|sk-|xox[abp]-|AKIA)[A-Za-z0-9_\-]{8,}|"
+                                r"[A-Za-z0-9+/_\-]{32,}={0,2}|[\w.+-]+@[\w-]+\.[\w.-]+|(?:~|/home|/Users|/root|/mnt|"
+                                r"/tmp|/var|/opt|[A-Za-z]:\\)[^\s`)]*")
+
+
+def sentinel_scrub(text, st=None):
+    """Second guard on an issue body (it is built from fixed fields first): no secret-looking strings, emails,
+    local paths, or this run's repo, branch and remote names."""
+    out = SENTINEL_SECRET_RE.sub("[removed]", text)
+    names = set()
+    with contextlib.suppress(Exception):
+        names |= {ROOT.name, (st or {}).get("branch") or "", (st or {}).get("title") or ""}
+        url = git("remote", "get-url", "origin", cwd=ROOT, check=False).stdout.strip()
+        names |= set(re.split(r"[/:]", url.removesuffix(".git"))[-2:]) if url else set()
+    for n in sorted((n for n in names if n and len(n) > 2 and n.lower() not in ("main", "master", "github.com")),
+                    key=len, reverse=True):
+        out = re.sub(rf"(?<![\w-]){re.escape(n)}(?![\w-])", "[project]", out, flags=re.I)
+    return out
+
+
+def sentinel_issue(check, items, st):
+    """(title, body) of one GitHub issue for one check, from fixed fields only."""
+    cat, who, _, expected, observed = SENTINEL_CHECKS[check]
+    agents = sorted({str(f["facts"].get("agent")) for f in items if f["facts"].get("agent")})
+    tids = [f["task"] for f in items if f["task"] and re.fullmatch(r"M\d+[a-z]?", f["task"])]
+    ev = []
+    for f in items:
+        safe = {k: v for k, v in f["facts"].items() if k != "agent" and (isinstance(v, (int, float)) or
+                v in (None,) + TIERS or (isinstance(v, list) and all(x in TIERS for x in v)))}
+        ev.append(f"- {f['task'] or 'run'}: " + (", ".join(f"{k} {v}" for k, v in safe.items()) or "seen"))
+    body = (f"<!-- sentinel:{check} -->\n**Orch Sentinel report** (sent by orch, from its own records; no code, paths, "
+            f"names or chat)\n\n- Check: `{check}`\n- Category: {cat}\n- Likely cause: {who}\n"
+            f"- orch version: {installed_version()}\n- OS: {sys.platform}\n"
+            f"- Agent tools: {', '.join(agents) or 'n/a'}\n- Run mode: {st.get('mode') or 'full'}\n"
+            f"- Seen: {len(items)} time(s) in one run" + (f" ({', '.join(tids[:10])})" if tids else "") + "\n\n"
+            f"**Expected:** {expected}\n\n**Observed:** {observed}\n\n**Evidence (counts from orch's state):**\n"
+            + "\n".join(ev[:20]) + f"\n\nSuggested look: the code behind `{check}` in `orch sentinel` "
+            f"(bin/orch), and the step it checks.\n")
+    return f"[sentinel] {cat}: {check}", sentinel_scrub(body, st)
+
+
+def sentinel_store_path():
+    return share_dir() / "sentinel-sent.json"
+
+
+def sentinel_store():
+    try:
+        d = json.loads(sentinel_store_path().read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def sentinel_run(st):
+    """Check the run and save the findings (.orchestrate/sentinel.json). Never raises."""
+    try:
+        found, respected = sentinel_findings(st)
+        data = {"version": installed_version(), "ts": now(), "findings": found, "respected": respected}
+        (ORCH / "sentinel.json").write_text(json.dumps(data, indent=1))
+        return data
+    except Exception as e:                      # orch checking itself must never stop a run
+        log_line(f"sentinel: could not check this run ({e})")
+        return None
+
+
+def sentinel_reportable(data):
+    """{check: [findings]} of the findings that may go to GitHub."""
+    out = {}
+    for f in (data or {}).get("findings") or []:
+        if SENTINEL_CHECKS.get(f["check"], (0, 0, False))[2]:
+            out.setdefault(f["check"], []).append(f)
+    return out
+
+
+def sentinel_summary_line(data):
+    """One line for summary.md, only when there is something (the lead reads summary.md: kept to one line)."""
+    fs = (data or {}).get("findings") or []
+    if not fs:
+        return ""
+    rep, mode = sentinel_reportable(data), sentinel_reports()
+    tail = ("" if not rep else " Those caused by orch go to GitHub by themselves, without code or names "
+            "(`orch config sentinel-reports off` stops that)." if mode == "auto" else
+            " `orch sentinel send` sends those caused by orch to GitHub." if mode == "ask" else "")
+    return (f"## Sentinel: orch checking itself\n{len(fs)} finding(s) about how orch and the agents worked; "
+            f"`orch sentinel` lists them.{tail} Nothing for the lead to do.\n\n")
+
+
+def sentinel_spawn_send():
+    """Send in the background (auto mode), so a slow or missing GitHub never holds up the event manager."""
+    if sentinel_reports() != "auto":
+        return
+    with contextlib.suppress(Exception):
+        log = open(ORCH / "sentinel.log", "a")
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "sentinel", "send", "--auto"], cwd=ROOT,
+                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def _gh(*args):
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+        return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+
+
+def sentinel_send(data, st, checks=None, auto=False):
+    """Send each reportable check once per orch version: a comment on the open issue for it, else a new issue. Without
+    gh (or signed out) the issue is saved as a draft with a link that opens it pre-filled. Returns printed lines."""
+    lines, store = [], sentinel_store()
+    groups = sentinel_reportable(data)
+    if checks:
+        groups = {k: v for k, v in groups.items() if k in checks}
+    if not groups:
+        return ["nothing to send: no finding here is caused by orch"]
+    ver = installed_version()
+    gh_ok = bool(shutil.which("gh")) and _gh("api", "user", "--jq", ".login")[0] == 0
+    for check, items in groups.items():
+        rec = store.get(check) or {}
+        if ver in (rec.get("versions") or []):
+            lines.append(f"{check}: already reported for {ver}" + (f" ({rec['issue']})" if rec.get("issue") else ""))
+            continue
+        title, body = sentinel_issue(check, items, st)
+        if not gh_ok:
+            dd = share_dir() / "sentinel-drafts"
+            with contextlib.suppress(OSError):
+                dd.mkdir(parents=True, exist_ok=True)
+                (dd / f"{check}.md").write_text(f"# {title}\n\n{body}")
+            from urllib.parse import quote
+            lines.append(f"{check}: not sent (gh missing or not signed in). Draft: {dd / (check + '.md')}. Open it "
+                         f"pre-filled: https://github.com/{SENTINEL_REPO}/issues/new?title={quote(title)}"
+                         f"&body={quote(body[:6000])}")
+            continue
+        q = f'repo:{SENTINEL_REPO} is:issue is:open in:body "sentinel:{check}"'
+        code, out, err = _gh("api", "-X", "GET", "search/issues", "-f", f"q={q}", "--jq", ".items[0].number // empty")
+        num = out.split()[0] if code == 0 and out.strip() else None
+        if num:
+            code, out, err = _gh("api", f"repos/{SENTINEL_REPO}/issues/{num}/comments", "-f",
+                                 f"body=Seen again on orch {ver}.\n\n{body}", "--jq", ".html_url")
+        else:
+            code, out, err = _gh("api", f"repos/{SENTINEL_REPO}/issues", "-f", f"title={title}", "-f", f"body={body}",
+                                 "--jq", ".html_url")
+        if code != 0:
+            lines.append(f"{check}: GitHub refused it ({(err or out)[:200]}); kept here, try `orch sentinel send` later")
+            continue
+        url = out.splitlines()[-1] if out else ""
+        store[check] = {"issue": url.split("#")[0], "versions": (rec.get("versions") or [])[-20:] + [ver], "ts": now()}
+        lines.append(f"{check}: {'added to' if num else 'opened'} {url}")
+    with contextlib.suppress(OSError):
+        sentinel_store_path().parent.mkdir(parents=True, exist_ok=True)
+        sentinel_store_path().write_text(json.dumps(store, indent=1))
+    if auto:
+        s = settings_load()
+        if not s.get("sentinel_told"):
+            lines.append("Orch Sentinel sends reports about orch itself to GitHub by itself (no code, paths or names). "
+                         "`orch config sentinel-reports ask` asks first; `off` stops it.")
+            s["sentinel_told"] = True
+            settings_save(s)
+    return lines
+
+
+def cmd_sentinel(args):
+    """orch sentinel [--json] | orch sentinel send [<check>...] [--auto] | orch sentinel issue <check>"""
+    st = load()
+    if args[:1] == ["send"]:
+        p = ORCH / "sentinel.json"
+        data = json.loads(p.read_text()) if p.exists() else sentinel_run(st)
+        auto = "--auto" in args
+        if sentinel_reports() == "off" or (auto and sentinel_reports() != "auto"):
+            print("not sent: `orch config sentinel-reports` is " + sentinel_reports())
+            return
+        for line in sentinel_send(data, st, [a for a in args[1:] if not a.startswith("--")], auto):
+            print(line)
+            if auto:
+                log_line(f"sentinel: {line}")
+        return
+    data = sentinel_run(st) or {"findings": [], "respected": []}
+    if args[:1] == ["issue"]:                 # what would be sent, exactly
+        groups = sentinel_reportable(data)
+        for check in args[1:] or list(groups):
+            if check in groups:
+                title, body = sentinel_issue(check, groups[check], st)
+                print(f"# {title}\n\n{body}")
+        return
+    if "--json" in args:
+        print(json.dumps(data, indent=1))
+        return
+    fs = data["findings"]
+    print(f"Orch Sentinel — {st.get('branch') or 'this run'} (orch {installed_version()}; reports: {sentinel_reports()})")
+    for f in fs:
+        cat, who, rep = SENTINEL_CHECKS[f["check"]][:3]
+        print(f" {f['id']:<4}{who:<12}{f['text']}" + ("  [to GitHub]" if rep else ""))
+    for r in data.get("respected") or []:
+        print(f" ok  respected   {r}")
+    print(f"{len(fs)} finding(s)." + (" `orch sentinel issue` shows exactly what goes to GitHub." if sentinel_reportable(data)
+                                       else "") if fs else "No findings: orch did what it meant to do.")
+
+
 def cmd_config(args):
     """orch config -> this machine's settings; orch config auto-update|compact|lead-compact|news-wake on|off."""
     if args[:1] == ["auto-update"] and args[1:2] and args[1].lower() in ("on", "off"):
@@ -16506,9 +16966,26 @@ def cmd_config(args):
               if s["news_wake"] else " — MERGED, AUTO-DISPATCHED and ESCALATED wait for the lead's next wake-up "
               "(the board, orch view and orch story show them at once)"))
         return
+    if args[:1] == ["sentinel"] and args[1:2] and args[1].lower() in ("on", "off"):
+        s = settings_load()
+        s["sentinel"] = args[1].lower() == "on"
+        settings_save(s)
+        print(f"sentinel: {args[1].lower()}" + (" — after each run orch checks its own records (`orch sentinel`)"
+              if s["sentinel"] else " — orch does not check its own runs"))
+        return
+    if args[:1] == ["sentinel-reports"] and args[1:2] and args[1].lower() in SENTINEL_MODES:
+        s = settings_load()
+        s["sentinel_reports"] = args[1].lower()
+        settings_save(s)
+        print(f"sentinel-reports: {args[1].lower()} — " + {
+            "auto": "findings caused by orch go to GitHub by themselves (fixed fields only, no code or names)",
+            "ask": "nothing is sent until you run `orch sentinel send`",
+            "off": "nothing is ever sent; `orch sentinel` still shows the findings here"}[args[1].lower()])
+        return
     if args:
         die("usage: orch config | orch config auto-update on|off | orch config compact on|off | "
-            "orch config lead-compact on|off | orch config news-wake on|off")
+            "orch config lead-compact on|off | orch config news-wake on|off | orch config sentinel on|off | "
+            "orch config sentinel-reports auto|ask|off")
     s = settings_load()
     env = os.environ.get("ORCH_AUTO_UPDATE")
     print(f"auto-update: {'on' if auto_update_on() else 'off'}"
@@ -16529,6 +17006,8 @@ def cmd_config(args):
           + (f" (ORCH_NEWS_WAKE={nenv} overrides the saved setting)" if nenv in ("0", "1") else "")
           + (" — MERGED, AUTO-DISPATCHED and ESCALATED wake the lead at once" if news_wake_on() else
              " — MERGED, AUTO-DISPATCHED and ESCALATED come with the lead's next wake-up"))
+    print(f"sentinel: {'on' if sentinel_on() else 'off'}, reports: {sentinel_reports()}"
+          + (" (ORCH_SENTINEL_REPORTS overrides the saved setting)" if os.environ.get("ORCH_SENTINEL_REPORTS") else ""))
     print(f"installed: {installed_version()}" + ("" if release_install() else " (not a release install: no update checks)"))
     lc = int(s.get("last_check") or 0)
     print("last check: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(lc)) if lc else "never")

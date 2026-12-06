@@ -17,6 +17,8 @@ export ORCH_NO_UPDATE_CHECK=1 ORCH_TTY=/dev/null ORCH_SHARE="$WORK/share"
 export ORCH_MODELS_DISCOVER=0
 # ...nor asks GitHub whether main is protected (section 55 tests the asking with a fake gh)
 export ORCH_GUARD_GITHUB=0
+# ...nor sends Orch Sentinel reports to GitHub (section 82 tests the sending with a fake gh)
+export ORCH_SENTINEL_REPORTS=off
 # ...nor takes a run another section left going for a run of the developer's that uses the same agent names
 # (section 61 tests that check)
 export ORCH_NAME_CHECK=0
@@ -3967,6 +3969,84 @@ import json,sys; r={p[\"name\"]: p for p in json.loads(sys.argv[1])[\"profiles\"
 assert any(x.startswith(\"Before building any new screen, first make one HTML preview file showing every state\") for x in r[\"web\"][\"rules\"]), r[\"web\"]
 assert not r[\"api\"].get(\"rules\") and not any(\"HTML preview\" in x for x in r[\"all\"][\"rules\"]), r
 " "$out"'
+cd "$WORK" || exit
+
+echo "82. Orch Sentinel: orch checks its own records after a run (skills, profile, role, tiers, reviews, work by hand), and sends only fixed fields to GitHub (6.57.0)"
+newrepo sn82
+mkdir -p src .agents/skills/web-pages
+printf -- '---\nname: web-pages\ndescription: How pages are built here\n---\n# Pages\nPages go in src/pages with one component per file. Use the shared layout and fetch data in loaders.\n' > .agents/skills/web-pages/SKILL.md
+printf '## web\nRole: senior React developer\nOwns: src/\nRules:\n- one component per file\n' > .orchestrate/profiles.md
+git add -A && git commit -qm skills
+printf '# Plan: t\nBranch: feature/sn82\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude: sonnet), codex-1 (codex: gpt-6-luna@high)\nReviewer: reviewer (agy)\n\n## [x] M5: Page\nDepends on: none\nProfile: web\nSkills: web-pages\nTier: medium\nLikely files: e.txt\nOpen questions:\n- none\n\n## [x] M6: Other\nDepends on: none\nTier: small\nLikely files: g.txt\nOpen questions:\n- none\n' > .orchestrate/plan.md
+"$ORCH" sync >/dev/null 2>&1
+timeout 150 "$ORCH" autopilot > "$WORK/sn82.log" 2>&1; code=$?
+check "the run lands as before" '[ $code -eq 0 ] && [ "$(status_of M5)$(status_of M6)" = mergedmerged ]'
+SENT(){ python3 -c "import json,sys; t=json.load(open('.orchestrate/state.json'))['tasks'][sys.argv[1]]; print(json.dumps(t.get('sent'), sort_keys=True))" "$1"; }
+check "orch records what each task file really holds: the skill, the profile and the role are in it" '[ "$(SENT M5)" = "{\"profile\": \"web\", \"profile_ok\": true, \"role_ok\": true, \"skills\": {\"web-pages\": \"ok\"}}" ]'
+check "summary.md: one Sentinel line (nothing for the lead to do), nothing sent while reports are off" 'grep -q "^## Sentinel: orch checking itself$" .orchestrate/summary.md && grep -q "finding(s) about how orch and the agents worked; .orch sentinel. lists them. Nothing for the lead to do.$" .orchestrate/summary.md && [ ! -f .orchestrate/sentinel.log ]'
+out=$("$ORCH" sentinel 2>&1)
+check "orch sentinel: the coder did not say how it followed its skill, and changed files outside its profile's folders; neither is orch's fault, nothing goes to GitHub" 'grep -q "coder *M5: the result says nothing about web-pages$" <<<"$out" && grep -q "coder *M5: 1 file(s) outside profile web.s folders (e.txt)$" <<<"$out" && ! grep -q "to GitHub" <<<"$out" && ! grep -qE "orch +M" <<<"$out"'
+check "the role fits (no code file changed): no role finding; no orch finding at all" '! grep -q "Role \"" <<<"$out" && [ "$("$ORCH" sentinel issue 2>&1)" = "" ]'
+# what orch would call its own mistakes: a skill not in the task file, a missing profile, a review skipped, a weaker model
+stpy 'm5 = st["tasks"]["M5"]; m6 = st["tasks"]["M6"]
+m5["sent"]["skills"]["web-pages"] = "absent"; m5["sent"]["profile_ok"] = False
+m6["review_round"] = 0; m6.pop("review_ok", None)
+m5["tier"] = "high"; st["workers"]["claude-1"]["tier"] = "high"
+for a in m5["attempts"]:
+    a["tier"], a["agent"] = "small", "codex-1"
+st["lead"] = {"name": "lead", "kind": "sk-abcdefghijklmnopqrstuvwx1234"}; st["lead_wake"] = {"told": True}'
+out=$("$ORCH" sentinel 2>&1)
+check "a skill or profile missing from the task file, a skipped review, a weaker model: orch's own mistakes, marked for GitHub" 'grep -q "orch *M5: skill web-pages was chosen but is not in its task file  \[to GitHub\]$" <<<"$out" && grep -q "orch *M5: profile web has rules, but its task file does not have them  \[to GitHub\]$" <<<"$out" && grep -q "orch *M6: landed with no review round  \[to GitHub\]$" <<<"$out" && grep -q "orch *M5: planned high, ran on .* (small)  \[to GitHub\]$" <<<"$out" && grep -q "integration *the lead did not read its events" <<<"$out"'
+stpy 'st["tasks"]["M5"]["lead_picked"] = ["codex-1"]
+st["tasks"]["M6"]["review_ok"] = True'
+out=$("$ORCH" sentinel 2>&1)
+check "a coder the lead chose, or a review a person approved by hand, is respected: never a finding" '! grep -q "planned high" <<<"$out" && ! grep -q "no review round" <<<"$out" && grep -q "ok  respected   M5: the lead chose the coder (codex-1)$" <<<"$out"'
+iss=$("$ORCH" sentinel issue 2>&1)
+check "the GitHub text: check, category, cause, orch version, tool kinds, counts; never skill, profile, repo or branch names, paths or secrets" 'grep -q "^- Check: .skill-not-delivered.$" <<<"$iss" && grep -q "^- Likely cause: orch$" <<<"$iss" && grep -q "^- orch version: " <<<"$iss" && grep -q "^- Agent tools: claude$" <<<"$iss" && grep -q "^<!-- sentinel:lead-wake-gave-up -->$" <<<"$iss" && ! grep -qiE "web-pages|profile web|sn82|e\.txt|$WORK|sk-abcdef" <<<"$iss" && grep -q "Agent tools: \[removed\]" <<<"$iss"'
+# sending: a fake gh that logs what it is asked
+GB="$WORK/ghbin"; mkdir -p "$GB"
+cat > "$GB/gh" <<'GH'
+#!/bin/sh
+echo "$*" >> "$GHLOG"
+case "$*" in
+  "api user"*) [ -f "$GHSTATE/signedout" ] && exit 1; echo me;;
+  *search/issues*) cat "$GHSTATE/found" 2>/dev/null;;
+  *issues/*/comments*) echo "https://github.com/o/r/issues/$(cat "$GHSTATE/found")#issuecomment-1";;
+  *repos/*/issues*) n=$(( $(cat "$GHSTATE/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$GHSTATE/n"; echo "https://github.com/o/r/issues/$n";;
+esac
+GH
+chmod +x "$GB/gh"; export GHLOG="$WORK/gh.log" GHSTATE="$WORK/ghs"; mkdir -p "$GHSTATE"
+out=$(PATH="$GB:$PATH" "$ORCH" sentinel send 2>&1)
+check "reports: off (the default in tests) sends nothing" 'grep -q "^not sent: .orch config sentinel-reports. is off$" <<<"$out" && [ ! -f "$GHLOG" ]'
+out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=ask "$ORCH" sentinel send --auto 2>&1)
+check "reports: ask never sends by itself" 'grep -q "is ask$" <<<"$out" && [ ! -f "$GHLOG" ]'
+out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send --auto 2>&1)
+check "auto: one issue per check, searched first, on the herdr-orchestra repo; told once how to turn it off" 'grep -q "^skill-not-delivered: opened https://github.com/o/r/issues/[0-9]$" <<<"$out" && grep -q "^lead-wake-gave-up: opened" <<<"$out" && grep -q "repo:arunnarangali/herdr-orchestra is:issue is:open in:body \"sentinel:skill-not-delivered\"" "$GHLOG" && grep -q "^api repos/arunnarangali/herdr-orchestra/issues -f title=\[sentinel\] Skill delivery failure: skill-not-delivered" "$GHLOG" && grep -q "orch config sentinel-reports ask. asks first" <<<"$out"'
+out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send --auto 2>&1)
+check "the same problem is never sent twice for the same orch version; the off-switch note is not repeated" 'grep -q "^skill-not-delivered: already reported for .* (https://github.com/o/r/issues/[0-9])$" <<<"$out" && [ "$(grep -c "^api repos/.*/issues -f title" "$GHLOG")" = 3 ] && ! grep -q "asks first" <<<"$out"'
+rm -f "$WORK/share/sentinel-sent.json"; echo 7 > "$GHSTATE/found"
+out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send skill-not-delivered 2>&1)
+check "an open issue for the same check gets a comment instead of a new issue" 'grep -q "^skill-not-delivered: added to https://github.com/o/r/issues/7#issuecomment-1$" <<<"$out" && grep -q "^api repos/arunnarangali/herdr-orchestra/issues/7/comments -f body=Seen again on orch" "$GHLOG"'
+rm -f "$WORK/share/sentinel-sent.json"; touch "$GHSTATE/signedout"
+out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send skill-not-delivered 2>&1)
+check "gh signed out: nothing is lost, a draft stays here with a pre-filled link" 'grep -q "^skill-not-delivered: not sent (gh missing or not signed in). Draft: .*sentinel-drafts/skill-not-delivered.md. Open it pre-filled: https://github.com/arunnarangali/herdr-orchestra/issues/new?title=" <<<"$out" && [ -f "$WORK/share/sentinel-drafts/skill-not-delivered.md" ]'
+rm -f "$GHSTATE/signedout"
+out=$("$ORCH" config sentinel-reports ask 2>&1); conf=$("$ORCH" config 2>&1)
+check "orch config sentinel-reports ask|auto|off is saved; orch config shows it" 'grep -q "^sentinel-reports: ask — nothing is sent until you run .orch sentinel send.$" <<<"$out" && grep -q "^sentinel: on, reports: off (ORCH_SENTINEL_REPORTS overrides the saved setting)$" <<<"$conf" && ORCH_SENTINEL_REPORTS= "$ORCH" config 2>&1 | qgrep -q "^sentinel: on, reports: ask$"'
+# by-hand work and an unclear role: noted for the lead's look at the end, never sent
+git checkout -q feature/sn82 2>/dev/null; echo x > hand.txt; git add hand.txt; git commit -qm "by hand"
+mkdir -p src; echo "def f(): pass" > src/api.py; git add src/api.py; git commit -qm "$(printf 'feat: api\n\nMilestone: M5')"
+stpy 'import subprocess; st["tasks"]["M5"]["landed"] = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()'
+out=$("$ORCH" sentinel 2>&1)
+check "a commit on the branch that orch did not make is noted (the lead's), never sent" 'grep -q "lead *1 commit(s) on the branch orch did not make" <<<"$out" && ! grep -q "commit(s) on the branch.*GitHub" <<<"$out"'
+check "a Role that names a stack the changed code is not in (React role, Python change) is noted for the lead, never sent" 'grep -q "lead *M5: Role \"senior React developer\", but the changed code is .py$" <<<"$out"'
+"$ORCH" config sentinel off >/dev/null 2>&1
+check "orch config sentinel off: shown in orch config" 'ORCH_SENTINEL_REPORTS= "$ORCH" config 2>&1 | qgrep -q "^sentinel: off, reports: ask$"'
+"$ORCH" config sentinel on >/dev/null 2>&1
+rm -f "$WORK/share/sentinel-sent.json" "$GHSTATE/found"; : > "$GHLOG"
+PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto timeout 60 "$ORCH" autopilot > "$WORK/sn82b.log" 2>&1
+for _ in $(seq 1 20); do grep -q "skill-not-delivered: opened" .orchestrate/sentinel.log 2>/dev/null && break; sleep 0.5; done
+check "at ALL_DONE with reports on auto, orch sends in the background (sentinel.log) and summary.md says how to stop it" 'grep -q "sentinel: skill-not-delivered: opened https://github.com/o/r/issues/" .orchestrate/autopilot.log && grep -q "skill-not-delivered: opened" .orchestrate/sentinel.log && grep -q "go to GitHub by themselves, without code or names (.orch config sentinel-reports off. stops that)" .orchestrate/summary.md'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

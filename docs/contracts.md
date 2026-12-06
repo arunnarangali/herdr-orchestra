@@ -207,3 +207,34 @@ never asks herdr, never takes the state lock and never writes.
 "error"}`: one file's diff, cut at 4000 lines. The path must be one of Mn's changed files, so no other file can be
 read through it. With
 `orch view --lan` every URL needs the `?t=<token>` the command printed.
+
+## Sentinel findings (orch → you, and GitHub)
+
+`orch sentinel` (and once at ALL_DONE) writes `.orchestrate/sentinel.json`:
+
+```json
+{"version": "6.57.0", "ts": 1731250000,
+ "findings": [{"id": "S1", "check": "skill-not-delivered", "task": "M3",
+               "text": "M3: skill postgres-migrations was chosen but is not in its task file", "facts": {"agent": "codex"}}],
+ "respected": ["M4: the lead chose the coder (codex-2)"]}
+```
+
+`text` stays on this machine. A GitHub issue carries only the check's fixed wording and `facts` that are numbers,
+tiers or tool kinds. Each check re-reads what orch itself recorded, so its expectation moves with the code:
+
+| Check | Compares | Likely cause | GitHub |
+|---|---|---|---|
+| `skill-not-delivered` | the milestone's saved skill set (`orch sync`) vs the task file orch wrote (`sent` on the task) | orch | yes |
+| `skill-missing-at-delivery` | a chosen skill that could not be read when the task file was written | unknown | no |
+| `profile-not-delivered`, `role-not-delivered` | the milestone's profile rules / Role vs the task file | orch | yes |
+| `skill-no-evidence` | skills in the task file vs the `skills` the coder's last result names | coder | no |
+| `role-files-mismatch` | a Role naming a stack (React, Python, Go...) vs the kinds of code files the milestone changed | lead | no |
+| `outside-profile-folders` | the profile's `Owns:` vs the files the milestone changed | coder | no |
+| `weaker-model-than-planned` | the plan's `Tier:` vs the tier each coder job ran on, when a coder of that tier was on the team (not a coder the lead chose, not a `Model:` lock) | orch | yes |
+| `review-skipped` | a milestone that needed a review vs its review rounds (not `orch review-ok`, not `orch set --force`) | orch | yes |
+| `lead-wake-gave-up` | orch's wake-ups vs the lead reading its events | integration | yes |
+| `many-lost-attempts`, `many-fix-rounds`, `escalated` | lost attempts (2+), fix rounds (3+), a move to a stronger model | unknown / model | no |
+| `by-hand-commits` | commits on the run's branch since it started without a `Milestone:` line | lead | no |
+
+Sent issues are remembered in `~/.local/share/herdr-orchestra/sentinel-sent.json` (one per check and orch version).
+
