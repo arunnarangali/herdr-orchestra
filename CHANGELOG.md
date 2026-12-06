@@ -2,6 +2,44 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.56.0] - 2026-12-06
+
+Two optional quality gates for full runs, and a preview rule for UI profiles. Both gates switch on only when the feature needs them; quick runs and backend-only work are unchanged.
+
+**1. UI preview before the run (orch-plan).** When a feature adds new screens, a big layout change or a multi-step flow, the lead runs `orch lead plan prototype` and writes one HTML file, `.orchestrate/prototype.html`, with live switches for every role (admin, member, read-only) and every state (with data, first-time empty, no results, loading, error with retry, session expired). You open it and approve it before anything is built. Example plan header:
+
+```
+Prototype: waiting .orchestrate/prototype.html     <- orch start refuses until you approve
+Prototype: approved .orchestrate/prototype.html    <- the run can start
+```
+
+- A milestone whose `Context:` names the preview gets the file next to its task, with a short "build to match it" note. Other milestones get nothing.
+- `orch sync` refuses a preview inside the app's source folders (only `.orchestrate/` or `docs/`).
+
+**2. Live QA after every milestone landed (orch-run).** A plan with `QA: yes (<why>)` (UI, full-stack or security work) gets the QA steps at ALL_DONE:
+
+- The lead writes a test matrix from the real code, with only the slices that apply: A login and session, B main flows and UI, C permissions and API.
+- `orch qa start` sends one slice to each free agent (the reviewer first, then idle coders). Each tester is read-only on the repo and writes a PASS/FAIL report to `.orchestrate/qa/`. orch wakes the lead with `QA-DONE` only when every report file has its `RESULT:` line, never because a pane went quiet.
+- Each bug goes back with `orch fix Mn`. In a QA round orch adds "a new test reproduces this bug" to the fix. A fix that shares files with another open fix on another coder waits for it, so two coders never touch the same files.
+- `orch qa recheck` tests only the failed rows again. `orch qa clean` deletes the QA scripts, checks that every folder is clean and marks QA passed. `orch finish` refuses until QA is passed, or until the developer accepts it as it is (`orch qa accept "<why>"`).
+
+**3. Preview rule in onboard.** `orch onboard` now offers this rule, word for word, to every UI part it finds in the code (any project, any folder name): "Before building any new screen, first make one HTML preview file showing every state: … Small fixes to an existing screen do not need a preview." Backend parts don't get it.
+
+Tokens (characters, about 4 per token; main → this version):
+
+| What the lead reads | main | 6.56.0 | change |
+|---|---|---|---|
+| `lead plan` | 16,569 | 16,569 | 0 |
+| `lead plan quick` | 11,262 | 11,262 | 0 |
+| `lead plan full` | 31,567 | 32,070 | +503 (step 8a, two bullets; once per full plan) |
+| `lead run` (go) | 9,778 | 9,778 | 0 |
+| ALL_DONE | 6,333 | 6,333 | 0 (+1,517 only in `QA: yes` runs) |
+| short rules, rules, developer (wake-ups) | 2,224 / 2,915 / 3,502 | same | 0 |
+| `lead plan prototype` (new) | - | 2,236 | read only by plans with new screens |
+| QA-DONE wake-up (new) | - | 1,188 | only in `QA: yes` runs |
+
+Coders and reviewer: task files, fix briefs and review prompts are unchanged. Only a milestone that builds a previewed screen gets about 200 more characters, and a QA bug fix gets one more acceptance criterion (about 75). Each QA tester gets a brief of about 1,160 characters, and only in `QA: yes` runs.
+
 ## [6.55.1] - 2026-12-05
 
 The reviewer's second round now gets the first round's blockers, so the target does not move, and the lead records where test services run before dispatching. Before, round 2 started blind: round 1 said "check the input", the coder fixed it, and round 2 could block on something new, like a variable name. Round 2 is the last one, so that sent the milestone to a stronger model for nothing. Now round 2 starts with:
