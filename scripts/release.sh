@@ -11,7 +11,7 @@ git rev-parse "v$NEW" >/dev/null 2>&1 && { echo "tag v$NEW already exists" >&2; 
 grep -q "^## \[$NEW\]" CHANGELOG.md || { echo "add a '## [$NEW] - $(date +%F)' section to CHANGELOG.md first" >&2; exit 1; }
 echo "$NEW" > VERSION
 sed -i -E "0,/\"version\": *\"[^\"]*\"/s//\"version\": \"$NEW\"/" package.json   # the npm package carries the same version
-bash tests/run.sh
+bash tests/parallel.sh
 git add VERSION CHANGELOG.md package.json
 git commit -m "Release v$NEW"
 echo "Committed v$NEW. Push it and merge the PR: the Release workflow tags v$NEW and publishes it."
