@@ -2,6 +2,7 @@
 # Opt-in smoke test with REAL agents (see tests/live/README.md). Not run in CI: needs herdr + signed-in agents.
 #   bash tests/live/run.sh <coder kind> [reviewer kind]
 set -uo pipefail
+export ORCH_SENTINEL_REPORTS=${ORCH_SENTINEL_REPORTS:-off}   # a smoke test never files real issues on GitHub
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 ORCH="$ROOT/bin/orch"; HERDR_BIN=${HERDR:-herdr}
 coder=${1:?usage: tests/live/run.sh <coder kind> [reviewer kind]}; reviewer=${2:-}

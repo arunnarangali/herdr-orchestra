@@ -667,6 +667,7 @@ check "the answer reached the coder: task.md for its second try has it under Not
 import re,sys; t=open(\"$APP/../app-wt/codex-1/.orch-task/M4/task.md\").read()
 sys.exit(not re.search(r\"^Notes from user:\\n(.*\\n)*- INR only\", t, re.M))"'
 check "the same coder got the milestone back" '[ "$(grep -c "^codex-1 <- .*M4/task.md" "$FH/prompts.log")" -eq 2 ] && ! grep -q "^claude-1 <- .*M4/" "$FH/prompts.log"'
+check "…which was orch's choice, not the lead's (orch sentinel does not list it as the lead's)" 'python3 -c "import json,sys; t=json.load(open(\".orchestrate/state.json\"))[\"tasks\"][\"M4\"]; sys.exit(bool(t.get(\"lead_picked\")) or \"assign_by\" in t)"'
 check "the lead was woken at ALL_DONE and finished the summary" 'grep -q "ALL_DONE" "$FH/lead-events.log" && grep -q "check totals by hand" .orchestrate/summary.md'
 check "no duplicate wake-ups: one per batch of events" '[ "$(wc -l < "$FH/lead-wakes.log")" -le 4 ]'
 check "every event was delivered and read" 'python3 -c "import json,sys;s=json.load(open(\".orchestrate/state.json\"));sys.exit(any(not e[\"read\"] for e in s[\"lead_events\"]) or not s[\"lead_events\"])"'
@@ -748,6 +749,7 @@ out=$(ORCH_NO_AUTOSTART=0 "$ORCH" dispatch M5 --to claude-1 2>&1)
 check "dispatch starts it and says so" 'grep -q "started the event manager" <<<"$out"'
 for _ in $(seq 60); do grep -q "ALL_DONE" .orchestrate/autopilot.log 2>/dev/null && break; sleep 1; done
 check "the run it started finishes" '[ "$(status_of M5)" = merged ] && grep -q "ALL_DONE" .orchestrate/autopilot.log'
+check "dispatch --to is recorded as the lead's choice (orch sentinel respects it)" '"$ORCH" sentinel 2>&1 | qgrep -q "ok  respected   M5: the lead chose the coder (claude-1)$"'
 
 echo "28. a reviewer herdr can't find: the lead and the developer hear it at once, review resumes after a rename"
 newrepo rl; echo "$APP" > "$FH/lead.dir"
@@ -3991,18 +3993,22 @@ check "the role fits (no code file changed): no role finding; no orch finding at
 stpy 'm5 = st["tasks"]["M5"]; m6 = st["tasks"]["M6"]
 m5["sent"]["skills"]["web-pages"] = "absent"; m5["sent"]["profile_ok"] = False
 m6["review_round"] = 0; m6.pop("review_ok", None)
-m5["tier"] = "high"; st["workers"]["claude-1"]["tier"] = "high"
 for a in m5["attempts"]:
-    a["tier"], a["agent"] = "small", "codex-1"
-st["lead"] = {"name": "lead", "kind": "sk-abcdefghijklmnopqrstuvwx1234"}; st["lead_wake"] = {"told": True}'
+    a["tier"], a["agent"], a["planned_tier"], a["team_top"] = "small", "codex-1", "high", 3
+st["workers"]["codex-1"]["kind"] = "sk-abcdefghijklmnopqrstuvwx1234"
+m6["attempts"] = [dict(a, tier="small", planned_tier="high", team_top=2) for a in m6.get("attempts") or [] if a.get("kind") == "coder"]
+st["lead"] = {"name": "lead", "kind": "claude"}; st["lead_wake"] = {"told": True}'
 out=$("$ORCH" sentinel 2>&1)
-check "a skill or profile missing from the task file, a skipped review, a weaker model: orch's own mistakes, marked for GitHub" 'grep -q "orch *M5: skill web-pages was chosen but is not in its task file  \[to GitHub\]$" <<<"$out" && grep -q "orch *M5: profile web has rules, but its task file does not have them  \[to GitHub\]$" <<<"$out" && grep -q "orch *M6: landed with no review round  \[to GitHub\]$" <<<"$out" && grep -q "orch *M5: planned high, ran on .* (small)  \[to GitHub\]$" <<<"$out" && grep -q "integration *the lead did not read its events" <<<"$out"'
+check "a skill or profile missing from the task file, a skipped review, a weaker model: orch's own mistakes, marked for GitHub" 'grep -q "orch *M5: skill web-pages was chosen but is not in its task file  \[to GitHub\]$" <<<"$out" && grep -q "orch *M5: profile web has rules, but its task file does not have them  \[to GitHub\]$" <<<"$out" && grep -q "orch *M6: landed with no review round  \[to GitHub\]$" <<<"$out" && grep -q "orch *M5: planned high, ran on .* (small)  \[to GitHub\]$" <<<"$out" && grep -q "lead *the lead did not read its events after orch.s last wake-up$" <<<"$out"'
+check "a weaker model is judged by the team when the job started: nobody of the planned tier then, no finding" '! grep -q "M6: planned" <<<"$out"'
+iss=$("$ORCH" sentinel issue 2>&1)
+check "the GitHub text: check, category, cause, orch version, tool kinds, counts; never skill, profile, repo or branch names, paths or secrets" 'grep -q "^- Check: .skill-not-delivered.$" <<<"$iss" && grep -q "^- Likely cause: orch$" <<<"$iss" && grep -q "^- orch version: " <<<"$iss" && grep -q "^- Agent tools: claude$" <<<"$iss" && grep -q "^<!-- sentinel:weaker-model-than-planned -->$" <<<"$iss" && ! grep -qiE "web-pages|profile web|sn82|e\.txt|$WORK|sk-abcdef" <<<"$iss" && grep -q "Agent tools: \[removed\]" <<<"$iss" && ! grep -q "lead-wake-gave-up" <<<"$iss"'
+stpy 'st["lead_wake"]["ack"] = True'
+check "the lead read its events later: no lead finding" '! "$ORCH" sentinel 2>&1 | qgrep -q "did not read its events"'
 stpy 'st["tasks"]["M5"]["lead_picked"] = ["codex-1"]
 st["tasks"]["M6"]["review_ok"] = True'
 out=$("$ORCH" sentinel 2>&1)
 check "a coder the lead chose, or a review a person approved by hand, is respected: never a finding" '! grep -q "planned high" <<<"$out" && ! grep -q "no review round" <<<"$out" && grep -q "ok  respected   M5: the lead chose the coder (codex-1)$" <<<"$out"'
-iss=$("$ORCH" sentinel issue 2>&1)
-check "the GitHub text: check, category, cause, orch version, tool kinds, counts; never skill, profile, repo or branch names, paths or secrets" 'grep -q "^- Check: .skill-not-delivered.$" <<<"$iss" && grep -q "^- Likely cause: orch$" <<<"$iss" && grep -q "^- orch version: " <<<"$iss" && grep -q "^- Agent tools: claude$" <<<"$iss" && grep -q "^<!-- sentinel:lead-wake-gave-up -->$" <<<"$iss" && ! grep -qiE "web-pages|profile web|sn82|e\.txt|$WORK|sk-abcdef" <<<"$iss" && grep -q "Agent tools: \[removed\]" <<<"$iss"'
 # sending: a fake gh that logs what it is asked
 GB="$WORK/ghbin"; mkdir -p "$GB"
 cat > "$GB/gh" <<'GH'
@@ -4010,7 +4016,7 @@ cat > "$GB/gh" <<'GH'
 echo "$*" >> "$GHLOG"
 case "$*" in
   "api user"*) [ -f "$GHSTATE/signedout" ] && exit 1; echo me;;
-  *search/issues*) cat "$GHSTATE/found" 2>/dev/null;;
+  *search/issues*) [ -f "$GHSTATE/found" ] && printf '%s\t%s\t%s\n' "$(cat "$GHSTATE/found")" "$(cat "$GHSTATE/count" 2>/dev/null || echo 1)" "[sentinel] Skill delivery failure: skill-not-delivered";;
   *issues/*/comments*) echo "https://github.com/o/r/issues/$(cat "$GHSTATE/found")#issuecomment-1";;
   *repos/*/issues*) n=$(( $(cat "$GHSTATE/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$GHSTATE/n"; echo "https://github.com/o/r/issues/$n";;
 esac
@@ -4021,12 +4027,16 @@ check "reports: off (the default in tests) sends nothing" 'grep -q "^not sent: .
 out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=ask "$ORCH" sentinel send --auto 2>&1)
 check "reports: ask never sends by itself" 'grep -q "is ask$" <<<"$out" && [ ! -f "$GHLOG" ]'
 out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send --auto 2>&1)
-check "auto: one issue per check, searched first, on the herdr-orchestra repo; told once how to turn it off" 'grep -q "^skill-not-delivered: opened https://github.com/o/r/issues/[0-9]$" <<<"$out" && grep -q "^lead-wake-gave-up: opened" <<<"$out" && grep -q "repo:arunnarangali/herdr-orchestra is:issue is:open in:body \"sentinel:skill-not-delivered\"" "$GHLOG" && grep -q "^api repos/arunnarangali/herdr-orchestra/issues -f title=\[sentinel\] Skill delivery failure: skill-not-delivered" "$GHLOG" && grep -q "orch config sentinel-reports ask. asks first" <<<"$out"'
+check "auto: one issue per check, searched first, on the herdr-orchestra repo; told once how to turn it off" 'grep -q "^skill-not-delivered: opened https://github.com/o/r/issues/[0-9]$" <<<"$out" && grep -q "^profile-not-delivered: opened" <<<"$out" && ! grep -q "lead-wake" <<<"$out" && grep -q "repo:arunnarangali/herdr-orchestra is:issue is:open in:title sentinel \"skill-not-delivered\"" "$GHLOG" && grep -q "^api repos/arunnarangali/herdr-orchestra/issues -f title=\[sentinel\] Skill delivery failure: skill-not-delivered" "$GHLOG" && grep -q "orch config sentinel-reports ask. asks first" <<<"$out"'
 out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send --auto 2>&1)
-check "the same problem is never sent twice for the same orch version; the off-switch note is not repeated" 'grep -q "^skill-not-delivered: already reported for .* (https://github.com/o/r/issues/[0-9])$" <<<"$out" && [ "$(grep -c "^api repos/.*/issues -f title" "$GHLOG")" = 3 ] && ! grep -q "asks first" <<<"$out"'
+check "the same problem is never sent twice for the same orch version; the off-switch note is not repeated" 'grep -q "^skill-not-delivered: already reported for .* (https://github.com/o/r/issues/[0-9])$" <<<"$out" && [ "$(grep -c "^api repos/.*/issues -f title" "$GHLOG")" = 2 ] && ! grep -q "asks first" <<<"$out"'
 rm -f "$WORK/share/sentinel-sent.json"; echo 7 > "$GHSTATE/found"
 out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send skill-not-delivered 2>&1)
 check "an open issue for the same check gets a comment instead of a new issue" 'grep -q "^skill-not-delivered: added to https://github.com/o/r/issues/7#issuecomment-1$" <<<"$out" && grep -q "^api repos/arunnarangali/herdr-orchestra/issues/7/comments -f body=Seen again on orch" "$GHLOG"'
+rm -f "$WORK/share/sentinel-sent.json"; echo 25 > "$GHSTATE/count"; : > "$GHLOG"
+out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send skill-not-delivered 2>&1)
+check "an issue that already has 20+ reports gets no more comments" 'grep -q "^skill-not-delivered: issue #7 already has 25 reports; not adding another$" <<<"$out" && ! grep -q "comments -f body" "$GHLOG"'
+rm -f "$GHSTATE/count"
 rm -f "$WORK/share/sentinel-sent.json"; touch "$GHSTATE/signedout"
 out=$(PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto "$ORCH" sentinel send skill-not-delivered 2>&1)
 check "gh signed out: nothing is lost, a draft stays here with a pre-filled link" 'grep -q "^skill-not-delivered: not sent (gh missing or not signed in). Draft: .*sentinel-drafts/skill-not-delivered.md. Open it pre-filled: https://github.com/arunnarangali/herdr-orchestra/issues/new?title=" <<<"$out" && [ -f "$WORK/share/sentinel-drafts/skill-not-delivered.md" ]'
