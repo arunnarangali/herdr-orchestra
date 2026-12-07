@@ -4206,8 +4206,10 @@ def cmd_send(args):
         kind = re.sub(r"-\d+\.md$", "", fname)
         (d / rel / f"job-{k}.json").write_text(json.dumps(
             {"schema": 1, "task_id": tid, "kind": kind, "file": fname, "contract": "task.json", "attempt": k}, indent=2))
-    text = (f"Read {rel}/{fname} and carry it out exactly (the milestone's contract is {rel}/task.json). When "
-            f"completely finished, write {rel}/result-{k}.json in the `result_format` shape from task.json, and a "
+    contract_hint = "" if fname == "task.md" else f" (the milestone's contract is {rel}/task.json)"
+    shape_src = "in the Result shape from task.md" if fname == "task.md" else "in the `result_format` shape from task.json"
+    text = (f"Read {rel}/{fname} and carry it out exactly{contract_hint}. When "
+            f"completely finished, write {rel}/result-{k}.json {shape_src}, and a "
             f"short report {rel}/report-{k}.md (max 20 lines: files changed, what you did, check result; if something "
             f"was ambiguous, status `question` in the result, a line starting QUESTION: here, and stop; last line "
             f"`COMMIT: <one-line commit message for the change>`), then create the empty file {rel}/done-{k} as your "
@@ -9941,7 +9943,7 @@ def _autopilot(args):
                 write_and_send(tid, "result-fix-1.md",
                                f"# Your result file for {tid} can't be used\n\n`{t.get('last_result')}`: {err}.\n\n"
                                "Don't change any code for this. Write the result file the prompt names, in the "
-                               "`result_format` shape from task.json (valid JSON), plus the report, then the done "
+                               "Result shape from task.md (valid JSON), plus the report, then the done "
                                "file.\n")
                 return False
             rp = t.get("last_report")
