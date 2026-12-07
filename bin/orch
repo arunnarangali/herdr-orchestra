@@ -4026,9 +4026,10 @@ def cmd_prepare(args):
         st["tree_task"] = tid
     (d / TASK_DIR / tid).mkdir(parents=True, exist_ok=True)
     t.update(worker=worker, last_worker=worker, dir=str(d))
-    if t.get("assign") == worker:   # for orch sentinel: a coder the lead chose is the lead's call, never a finding
+    if t.get("assign") == worker and t.get("assign_by") == "lead":   # orch sentinel: the lead's call, never a finding
         t["lead_picked"] = (t.get("lead_picked") or [])[-10:] + [worker]
-    t.pop("assign", None)          # a lead's "this coder" holds for one dispatch; later retries may move
+    t.pop("assign", None)
+    t.pop("assign_by", None)          # a lead's "this coder" holds for one dispatch; later retries may move
     move(st, tid, "conflict" if t["status"] == "conflict" else "coding")
     w["task"] = tid
     save(st)
@@ -4130,6 +4131,8 @@ def record_attempt(t, outcome, usage=None):
         a["down_s"] = down
     if w.get("model"):
         a["model"], a["tier"] = w["model"], w.get("tier")
+    if "team_top" in w:
+        a["planned_tier"], a["team_top"] = w.get("planned_tier"), w["team_top"]
     blocked = w.get("blocked_s", 0) + (now() - w["blocked_since"] if w.get("blocked_since") else 0)
     if blocked:
         a["blocked_s"] = min(blocked, a["secs"])      # time herdr showed the agent stopped at a prompt in its pane
@@ -4221,7 +4224,10 @@ def cmd_send(args):
     t["wait"] = {"agent": t["worker"], "sentinel": str(sentinel), "report": str(d / rel / f"report-{k}.md"),
                  "result": str(d / rel / f"result-{k}.json"), "since": now(), "started": now(), "kind": "coder",
                  "prompt": text, "nudges": 0, "file": fname, "delivering": True,
-                 "model": st["workers"][t["worker"]].get("model"), "tier": st["workers"][t["worker"]].get("tier")}
+                 "model": st["workers"][t["worker"]].get("model"), "tier": st["workers"][t["worker"]].get("tier"),
+                 # orch sentinel: the plan's tier and the strongest coder on the team when this job started
+                 "planned_tier": t.get("tier"), "team_top": max([rank(w.get("tier")) for w in st["workers"].values()
+                                                                 if not w.get("off")] or [0])}
     end_compact(st, t["worker"], st["workers"][t["worker"]])   # compacted before this job: say so, once
     st["workers"][t["worker"]]["ctx"] = tid          # its chat now holds this milestone (compacted before another)
     save(st)
@@ -8074,7 +8080,7 @@ def cmd_dispatch(args):
                 ws["lead"] = ws.get("lead", 0) + max(0, now() - rt)
                 t["lead_wait_s"] = max(0, now() - rt)
             if opts.get("--to"):
-                t["assign"] = opts["--to"]
+                t["assign"], t["assign_by"] = opts["--to"], "lead"
             if opts.get("--tier"):
                 t["min_tier"] = opts["--tier"]
             if t["status"] in ("paused", "failed"):         # a fresh round, decided by the lead
@@ -8225,7 +8231,7 @@ def cmd_answer(args):
         t["go"] = True
         t["go_ts"] = now()
         if last in st["workers"]:
-            t["assign"] = last
+            t["assign"], t["assign_by"] = last, "orch"     # back to the coder who asked (orch's choice, not the lead's)
         t.setdefault("answers", []).append({"ts": now(), "text": text, **({"deferred": ids} if ids else {})})
         story_note(st, f"{tid} ({t['title']}) got the answer \"{text[:200]}\" and goes back to "
                        f"{last or 'the next free coder'}" + (f"; {', '.join(ids)} left undone, as you approved" if ids else ""))
@@ -8320,6 +8326,7 @@ def cmd_fix(args):
             st["tasks"][new]["skills"] = fix_skills
         if who:
             st["tasks"][new]["assign"] = who
+            st["tasks"][new]["assign_by"] = "lead" if to else "orch"
         if qa_fix:
             st["qa_run"].update({"status": "fixing"})        # QA passes again only after `orch qa recheck`
         story_note(st, f"{new} added: a follow-up to {tid} (\"{text[:200]}\"), sent to {who or 'the next free coder'}")
@@ -16498,6 +16505,7 @@ def cmd_sub(args):
 # code, paths, file or skill names, repo or branch names, plan text or chat. `orch config sentinel-reports auto|ask|off`.
 SENTINEL_REPO = os.environ.get("ORCH_SENTINEL_REPO") or "arunnarangali/herdr-orchestra"
 SENTINEL_MODES = ("auto", "ask", "off")
+SENTINEL_MAX_COMMENTS = int(os.environ.get("ORCH_SENTINEL_MAX_COMMENTS", "20"))   # enough proof; stop adding more
 # check -> (category, likely cause, goes to GitHub, what orch meant to happen, what its records show)
 SENTINEL_CHECKS = {
     "skill-not-delivered": ("Skill delivery failure", "orch", True,
@@ -16528,7 +16536,7 @@ SENTINEL_CHECKS = {
     "review-skipped": ("Workflow violation", "orch", True,
                        "Every milestone of a full run is reviewed before it lands.",
                        "A milestone that needed a review landed with no review round and no manual override."),
-    "lead-wake-gave-up": ("Integration problem", "integration", True,
+    "lead-wake-gave-up": ("Agent/model limitation", "lead", False,
                           "The lead reads its events after orch wakes it.",
                           "orch woke the lead its maximum number of times and the lead never read the events."),
     "many-lost-attempts": ("Integration problem", "unknown", False,
@@ -16598,6 +16606,10 @@ def sentinel_delivery(text, prof, role, chosen):
         keys = {n, n.split(":")[-1], Path(n.rstrip("/")).name}
         if n.endswith("SKILL.md"):
             keys.add(Path(n).parent.name)
+        with contextlib.suppress(Exception):          # a personal skill is listed under its own front-matter name
+            op = outside_skill(n)[1]
+            if op:
+                keys.add(skill_front(op)[0] or "")
         keys = [k for k in keys if k and k != "SKILL.md"]
         hit = lambda lines: next((l for l in lines if any(_word_re(k).search(l) for k in keys)), None)
         u = hit(use)
@@ -16619,14 +16631,14 @@ def _latest_result(t, tid):
     return None
 
 
-def _forced_tasks():
-    """Milestones a person moved by hand (`orch set ... --force`, not orch sync): their workflow is theirs to decide."""
+def _forced_tasks(since=0):
+    """Milestones a person moved by hand in this run (`orch set ... --force`, not orch sync): their call."""
     out = set()
     with contextlib.suppress(OSError):
         for line in (ORCH / "events.jsonl").read_text(errors="replace").splitlines():
             with contextlib.suppress(ValueError):
                 e = json.loads(line)
-                if e.get("forced") and e.get("to") not in ("pending", "skipped", "needs-answer"):
+                if e.get("forced") and e.get("to") not in ("pending", "skipped", "needs-answer") and e.get("ts", 0) >= since:
                     out.add(e.get("task"))
     return out
 
@@ -16638,7 +16650,7 @@ def sentinel_findings(st):
     found, respected = [], []
     tasks = st.get("tasks") or {}
     kinds = {n: (w or {}).get("kind") for n, w in (st.get("workers") or {}).items()}
-    forced = _forced_tasks()
+    forced = _forced_tasks((st.get("run") or {}).get("started") or 0)
     profs = {}
     with contextlib.suppress(Exception):
         profs = load_profiles(st)[1]
@@ -16697,18 +16709,18 @@ def sentinel_findings(st):
             if out:
                 add("outside-profile-folders", tid, f"{tid}: {len(out)} file(s) outside profile {prof['name']}'s "
                     f"folders ({', '.join(out[:3])})", files=len(out))
-        plan_rank = rank(t.get("tier"))
-        if plan_rank and not t.get("model"):
-            team = [rank((w or {}).get("tier")) for w in (st.get("workers") or {}).values() if not (w or {}).get("off")]
+        if not t.get("model"):              # judged by the facts when each job started, never by the team at the end
             picked = set(t.get("lead_picked") or [])
             low = [a for a in t.get("attempts") or [] if a.get("kind") == "coder" and a.get("agent") not in picked
-                   and rank(a.get("tier")) and rank(a.get("tier")) < plan_rank]
-            if low and any(r >= plan_rank for r in team):
-                add("weaker-model-than-planned", tid, f"{tid}: planned {t.get('tier')}, ran on "
+                   and rank(a.get("planned_tier")) and rank(a.get("tier"))
+                   and rank(a.get("tier")) < rank(a["planned_tier"]) <= a.get("team_top", 0)]
+            if low:
+                add("weaker-model-than-planned", tid, f"{tid}: planned {low[0]['planned_tier']}, ran on "
                     + ", ".join(dict.fromkeys(f"{a.get('model') or '?'} ({a.get('tier')})" for a in low)),
-                    planned=t.get("tier"), ran=sorted({a.get("tier") for a in low}), jobs=len(low),
+                    planned=low[0]["planned_tier"], ran=sorted({a.get("tier") for a in low}), jobs=len(low),
                     agent=kinds.get(low[0].get("agent")))
-        if t.get("review") and not t.get("review_round") and not t.get("review_ok") and tid not in forced:
+        if (t.get("review") and not t.get("review_round") and not t.get("review_ok") and tid not in forced
+                and st.get("orch_mode") != "subagent"):      # Pi's reviewer subagent keeps no review rounds
             add("review-skipped", tid, f"{tid}: landed with no review round", agent=kind)
         if t.get("lost", 0) >= 2:
             add("many-lost-attempts", tid, f"{tid}: {t['lost']} lost attempts", lost=t["lost"], agent=kind)
@@ -16717,7 +16729,7 @@ def sentinel_findings(st):
         if t.get("escalated"):
             add("escalated", tid, f"{tid}: moved to a stronger model", planned=t.get("tier"))
     lw = st.get("lead_wake") or {}
-    if lw.get("told"):
+    if lw.get("told") and not lw.get("ack"):      # the lead caught up later: no finding
         add("lead-wake-gave-up", None, "the lead did not read its events after orch's last wake-up",
             agent=(st.get("lead") or {}).get("kind"))
     base, br, started = st.get("base"), st.get("branch"), (st.get("run") or {}).get("started")
@@ -16749,10 +16761,15 @@ def sentinel_scrub(text, st=None):
         names |= {ROOT.name, (st or {}).get("branch") or "", (st or {}).get("title") or ""}
         url = git("remote", "get-url", "origin", cwd=ROOT, check=False).stdout.strip()
         names |= set(re.split(r"[/:]", url.removesuffix(".git"))[-2:]) if url else set()
-    for n in sorted((n for n in names if n and len(n) > 2 and n.lower() not in ("main", "master", "github.com")),
-                    key=len, reverse=True):
-        out = re.sub(rf"(?<![\w-]){re.escape(n)}(?![\w-])", "[project]", out, flags=re.I)
-    return out
+    names = sorted((n for n in names if n and len(n) > 2 and n.lower() not in ("main", "master", "github.com")),
+                   key=len, reverse=True)
+    lines = []
+    for line in out.split("\n"):        # the check's own marker lines stay whole (duplicate search needs them)
+        if not line.startswith(("<!-- sentinel:", "- Check: `")):
+            for n in names:
+                line = re.sub(rf"(?<![\w-]){re.escape(n)}(?![\w-])", "[project]", line, flags=re.I)
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def sentinel_issue(check, items, st):
@@ -16827,9 +16844,9 @@ def sentinel_spawn_send():
     if sentinel_reports() != "auto":
         return
     with contextlib.suppress(Exception):
-        log = open(ORCH / "sentinel.log", "a")
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "sentinel", "send", "--auto"], cwd=ROOT,
-                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        with open(ORCH / "sentinel.log", "a") as log:
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), "sentinel", "send", "--auto"], cwd=ROOT,
+                             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
 
 
 def _gh(*args):
@@ -16867,9 +16884,17 @@ def sentinel_send(data, st, checks=None, auto=False):
                          f"pre-filled: https://github.com/{SENTINEL_REPO}/issues/new?title={quote(title)}"
                          f"&body={quote(body[:6000])}")
             continue
-        q = f'repo:{SENTINEL_REPO} is:issue is:open in:body "sentinel:{check}"'
-        code, out, err = _gh("api", "-X", "GET", "search/issues", "-f", f"q={q}", "--jq", ".items[0].number // empty")
-        num = out.split()[0] if code == 0 and out.strip() else None
+        q = f'repo:{SENTINEL_REPO} is:issue is:open in:title sentinel "{check}"'
+        code, out, err = _gh("api", "-X", "GET", "search/issues", "-f", f"q={q}", "--jq",
+                             r'.items[] | "\(.number)\t\(.comments)\t\(.title)"')
+        hit = next((x.split("\t") for x in out.splitlines() if x.count("\t") >= 2 and x.split("\t", 2)[2] == title),
+                   None) if code == 0 else None
+        num = hit[0] if hit else None
+        if num and int(hit[1] or 0) >= SENTINEL_MAX_COMMENTS:
+            store[check] = {**rec, "issue": rec.get("issue") or f"https://github.com/{SENTINEL_REPO}/issues/{num}",
+                            "versions": (rec.get("versions") or [])[-20:] + [ver], "ts": now()}
+            lines.append(f"{check}: issue #{num} already has {hit[1]} reports; not adding another")
+            continue
         if num:
             code, out, err = _gh("api", f"repos/{SENTINEL_REPO}/issues/{num}/comments", "-f",
                                  f"body=Seen again on orch {ver}.\n\n{body}", "--jq", ".html_url")

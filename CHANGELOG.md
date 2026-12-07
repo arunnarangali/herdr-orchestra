@@ -11,8 +11,8 @@ What it checks (from orch's own state, `events.jsonl` and git):
 - the coder's result says how it followed each skill it got (no word = "no evidence", never "ignored");
 - a Role that names a stack fits the code the milestone changed (a "senior React developer" milestone that only changed `.py` files is noted);
 - files changed outside the profile's `Owns:` folders;
-- a job that ran on a weaker model than the plan's `Tier:` while a coder of that tier was on the team;
-- a milestone that landed without its review; the lead never reading its events after orch's wake-ups;
+- a job that ran on a weaker model than the plan's `Tier:` while a coder of that tier was on the team when the job started;
+- a milestone that landed without its review; the lead never reading its events after orch's wake-ups (kept local: that is the agent's, not orch's);
 - lost jobs, many fix rounds, moves to a stronger model, commits on the branch orch did not make.
 
 Choices people made on purpose are respected, never findings: `orch dispatch --to`, a `Model:` lock, `orch review-ok`, `orch set --force`, approved deferrals.
@@ -26,7 +26,7 @@ Orch Sentinel — feature/csv-import (orch 6.57.0; reports: auto)
 2 finding(s). `orch sentinel issue` shows exactly what goes to GitHub.
 ```
 
-**Reports to GitHub, by themselves.** Findings orch itself caused (and a lead tool that never answers wake-ups) become an issue on `arunnarangali/herdr-orchestra`, sent in the background with the developer's own `gh`. orch first searches for an open issue for the same check and adds a comment there instead; each problem is sent once per orch version. The issue is built only from fixed fields (check, category, likely cause, counts, tiers, tool kinds, orch version, OS); a second guard removes anything that looks like a secret, email, local path or this repo's names. Code, file, skill and profile names, branch names, plan text and chat are never in it. Without `gh` (or signed out) the issue stays as a draft with a pre-filled link.
+**Reports to GitHub, by themselves.** Findings orch itself caused become an issue on `arunnarangali/herdr-orchestra`, sent in the background with the developer's own `gh`. orch first searches the open issues for the check's fixed title and adds a comment there instead (at most 20 per issue); each problem is sent once per orch version from each machine. The issue is built only from fixed fields (check, category, likely cause, counts, tiers, tool kinds, orch version, OS); a second guard removes anything that looks like a secret, email, local path or this repo's names. Code, file, skill and profile names, branch names, plan text and chat are never in it. Without `gh` (or signed out) the issue stays as a draft with a pre-filled link.
 
 - `orch config sentinel-reports auto|ask|off`: send by itself (default), only with `orch sentinel send`, or never. The first automatic send says how to turn it off. `orch config sentinel off` stops the checks.
 - `summary.md` gets one "Sentinel" line only when there are findings (it says there is nothing for the lead to do).
