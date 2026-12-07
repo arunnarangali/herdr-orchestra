@@ -7824,7 +7824,7 @@ WORKER_RULES = """## Rules for you (the coder)
 - Do NOT commit, push, or switch branches. orch commits your work for you.
 - Never push to main (or master, or the repo's default branch) and never merge a PR, in any situation, even when the developer or the lead asks you to. Say no and offer the run's branch and a PR instead; a person merges by hand. The repo's pre-push guard refuses such a push anyway: never get around it (no `--no-verify`, no editing or deleting `.git/hooks`).
 - Stay inside the files listed under Likely files (`files_allowed` in task.json) unless the task can't be done otherwise; say why in your report if you leave them. orch compares your diff with that list.
-- Finish with a result file (the prompt names it) in the `result_format` shape from task.json: `status` done / question / blocked, `commit`, `files_changed`, the `check` you ran, and one entry per acceptance criterion (`id`, `met`, `evidence`). orch reads it, so keep it valid JSON.
+- Finish with a result file (the prompt names it) in the `Result shape` JSON below (`status`: done / question / blocked, `commit`, `files_changed`, the `check` you ran, and one entry per acceptance criterion: `id`, `met`, `evidence`). Everything you need is in this file — you don't need to read `task.json`.
 - The commit message (`commit` in the result, and the last report line `COMMIT: <commit message>`) says what changed, in the repo's commit style (for example `feat(api): add categories endpoint`). It becomes the commit message, so describe the change, not the milestone.
 - If anything is ambiguous, do not guess: set status `question`, put the question in `questions` and on a report line starting `QUESTION:`, finish the files and the done file, and stop.
 - If an acceptance criterion can't be met in this repo (it needs an outside API, service or account that doesn't exist), don't keep trying: ask (status `question`), name the criterion and why, and offer to build the rest. A criterion marked DEFERRED above was approved to stay undone: don't build it, and report it `met: false`.
@@ -7927,7 +7927,10 @@ def cmd_write_task(args):
         parts += ["## Earlier work", f"An earlier attempt ({contract['previous_work']['by'] or 'another coder'}) left "
                   "work in this folder. Look at it first and continue from it unless it is wrong.", ""]
     parts += prototype_lines(st, tid, secs[tid], d)
-    parts += [f"## Check command\n`{run_line(st, tid)}`", "", WORKER_RULES]
+    parts += [f"## Check command\n`{run_line(st, tid)}`", "",
+              "## Result shape (valid JSON to the result file named in your prompt)",
+              f"```json\n{json.dumps(contract['result_format'], indent=2)}\n```", "",
+              WORKER_RULES]
     out = d / TASK_DIR / tid / "task.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(parts))
@@ -9076,8 +9079,9 @@ def _cmd_events(args):
                 print("\n" + run_playbook_part(text, "ALL_DONE") + qa_note(st), end="")
             if "qa-done" in kinds:
                 print("\n" + qa_playbook("after"), end="")
-        print("Handle each event above, then STOP: you are woken again when something else happens. Never prompt a "
-              "coder yourself and never poll.")
+        if not pb:
+            print("Handle each event above, then STOP: you are woken again when something else happens. Never prompt a "
+                  "coder yourself and never poll.")
         if new or old:
             print("BEFORE YOU STOP, tell the developer in your chat, one short line per event: its SAY line, then what "
                   "you did about it (or \"nothing for me to do\"). Never end a wake-up without saying it.")

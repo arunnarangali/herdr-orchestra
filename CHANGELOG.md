@@ -2,6 +2,11 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.57.1] - 2026-12-08
+
+- **Lower token use for coders and the lead:** `orch write-task` now includes the `Result shape` JSON directly in `task.md` so coders don't need to read `task.json`; `orch events` drops a redundant wake-up footer when the rules block is already printed; `playbooks/plan.md` quick-run instructions are tightened.
+- **Release script fix:** `scripts/release.sh` now runs `bash tests/parallel.sh` instead of calling `tests/run.sh` directly.
+
 ## [6.57.0] - 2026-12-07
 
 **Orch Sentinel, part 1: orch checks itself and tells the maintainer.** Developers use orch for their own work and rarely report orch's problems; they work around them. Now, after every run, orch compares what it meant to do with what its own records show. No AI, no extra tokens for the lead, coders or reviewer, and it can never stop a run.
