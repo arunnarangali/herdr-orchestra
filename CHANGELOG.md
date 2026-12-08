@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.60.4] - 2026-12-08
+
+**Less repeated text between coders.**
+- The report no longer asks for the check result: the result file already holds it. For example, a report now says only which files changed and what was done.
+- A milestone that depends on another no longer gets its `COMMIT:`, `QUESTION:` and `PROOF:` lines as context, only what was built.
+- The report still has those lines: orch reads them when a coder writes no result file. The coder prompt is 14 characters shorter; the lead's text is unchanged.
+
 ## [6.60.3] - 2026-12-08
 
 **A failed check can no longer flood a fix job.** orch pasted the last 60 lines of output with no size limit, so one 50,000-character line went to the coder whole.

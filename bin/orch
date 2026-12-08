@@ -2618,6 +2618,13 @@ def task_done_lines(tasks):
     return out
 
 
+def report_context(reports):
+    """What a dependency built, for the next coder's task file: its reports' first 25 lines, without the lines that
+    are only for orch (COMMIT:, QUESTION:, PROOF:)."""
+    return [l for p in reports for l in p.read_text().splitlines()
+            if l.strip() and not l.strip().upper().startswith(("COMMIT:", "QUESTION:", "PROOF:"))][:25]
+
+
 def report_commit_line(path):
     p = Path(path)
     if not p.exists():
@@ -4251,7 +4258,7 @@ def cmd_send(args):
         shape = "shaped as `" + fix_result_shape(sk, contract.get("door")) + "`"
     text = (f"Read {rel}/{fname} and carry it out exactly{hint}. When "
             f"completely finished, write {rel}/result-{k}.json {shape}, and a "
-            f"short report {rel}/report-{k}.md (max 20 lines: files changed, what you did, check result; if something "
+            f"short report {rel}/report-{k}.md (max 20 lines: files changed, what you did; if something "
             f"was ambiguous, status `question` in the result, a line starting QUESTION: here, and stop; last line "
             f"`COMMIT: <one-line commit message for the change>`), then create the empty file {rel}/done-{k} as your "
             f"very last action.")
@@ -7949,10 +7956,10 @@ def cmd_write_task(args):
         dd = st["tasks"][dep].get("dir")
         reps = sorted((Path(dd) / TASK_DIR / dep).glob("report-*.md"),
                       key=lambda p: int(re.sub(r"\D", "", p.stem) or 0)) if dd else []
-        lines = [l for p in reps for l in p.read_text().splitlines() if l.strip()]
+        lines = report_context(reps)
         if lines:
             ctx += [f"### {dep}: {st['tasks'][dep]['title']} (already merged into your branch)",
-                    "\n".join(lines[:25]), ""]
+                    "\n".join(lines), ""]
     if ctx:
         parts += ["## Context: what the tasks you depend on built", *ctx]
     if contract["acceptance_criteria"]:
