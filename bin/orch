@@ -14309,25 +14309,45 @@ def require_lead(st, doing):
 
 
 PB_MARK_RE = re.compile(r"^<!-- (/?)(full|start|quick|sides)(?::\s*(.*?))?\s*-->$")
-SIDES_NOTE = ("(Section 9a, a check per side or frontend and backend in separate repos, is left out: this looks like one "
-              "app in one repo. If the feature spans two apps or repos, run `orch lead plan sides`.)\n\n")
+SIDES_NOTE = ("(Section 9a, a check per side or frontend and backend in separate repos, is not printed: orch found only "
+              "one app here. If your research found two apps or repos (step 2), run `orch lead plan sides` now and "
+              "follow it.)\n\n")
 SIDE_MANIFESTS = {"package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pubspec.yaml",
                   "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "mix.exs"}
 
 
 def plan_sides_apply(start=None):
-    """Whether the plan playbook's section 9a applies here: a folder of two or more git repos, or one repo with two or
-    more apps (folders one or two levels down with their own manifest, e.g. web/package.json and api/pyproject.toml)."""
+    """Whether the plan playbook's section 9a applies here: a folder of two or more git repos (a git repo itself or
+    not), two or more submodules, or two or more app folders with their own manifest (the root, or one or two levels
+    down; tracked or not yet added). A wrong yes only prints 2.6k characters; a wrong no costs the lead a step, so
+    anything orch can't tell prints it."""
     p = Path(start or Path.cwd()).resolve()
     top = _git_top(p)
     try:
+        if find_workspace(p) is not None:
+            return True
+        for d in {p, top} - {None}:
+            if sum((c / ".git").exists() for c in d.iterdir() if c.is_dir()) >= 2:
+                return True
         if not top:
-            return find_workspace(p) is not None or sum((c / ".git").exists() for c in p.iterdir() if c.is_dir()) >= 2
-        files = git("ls-files", cwd=top, check=False).stdout.splitlines()
-    except OSError:
-        return True                                # can't tell: print it, as before
-    return len({f.rsplit("/", 1)[0] for f in files if 2 <= f.count("/") + 1 <= 3
-                and f.rsplit("/", 1)[1] in SIDE_MANIFESTS}) >= 2
+            return False
+        q = ["git", "-c", "core.quotePath=false", "ls-files", "-z"]
+        tracked = subprocess.run(q + ["--stage"], cwd=top, capture_output=True, timeout=60)
+        new = subprocess.run(q + ["--others", "--exclude-standard"], cwd=top, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if tracked.returncode or new.returncode:
+        return True
+    paths, apps = [], set()
+    for e in tracked.stdout.decode(errors="replace").split("\0"):
+        meta, _, path = e.partition("\t")
+        if meta.startswith("160000"):
+            apps.add(path)                              # a submodule
+        elif path:
+            paths.append(path)
+    paths += [f for f in new.stdout.decode(errors="replace").split("\0") if f]
+    apps |= {f.rpartition("/")[0] for f in paths if f.count("/") <= 2 and f.rpartition("/")[2] in SIDE_MANIFESTS}
+    return len(apps) >= 2
 
 
 def plan_playbook_part(text, part, sides=True):
