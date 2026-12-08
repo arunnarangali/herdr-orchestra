@@ -4188,5 +4188,20 @@ sed -i 's#^Check command: true#Check command: test ! -f a.txt || { printf %05000
 F="$APP/../app-wt/claude-1/.orch-task/M1/fix-1.md"
 check "the fix job the event manager writes is capped too" '[ -f "$F" ] && grep -q "characters cut" "$F" && [ "$(wc -c < "$F")" -lt 1500 ]'
 
+echo "87. the report does not repeat the check result, and later milestones get no marker lines as context (6.60.4)"
+check "context from a dependency keeps what was built and drops COMMIT, QUESTION and PROOF lines; the prompt asks for no check result" 'python3 - "$ORCH" <<PY
+import importlib.machinery, importlib.util, sys, tempfile, pathlib, inspect
+loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+d = pathlib.Path(tempfile.mkdtemp())
+(d / "report-1.md").write_text("added /categories in api.py" + chr(10) * 2 + "QUESTION: INR only?" + chr(10) + "PROOF: ran it" + chr(10) + "COMMIT: feat: categories")
+(d / "report-2.md").write_text("  commit: fix: typo" + chr(10) + "renamed Cat to Category")
+assert m.report_context([d / "report-1.md", d / "report-2.md"]) == ["added /categories in api.py", "renamed Cat to Category"]
+(d / "report-3.md").write_text(chr(10).join(f"line {i}" for i in range(40)))
+assert len(m.report_context([d / "report-3.md"])) == 25
+src = inspect.getsource(m.cmd_send)
+assert "files changed, what you did; " in src and "check result" not in src and "COMMIT:" in src and "QUESTION:" in src
+PY'
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
