@@ -4137,5 +4137,33 @@ assert any("inj" in x for x in m.review_findings("M1", 1)[0]), "an unknown sever
 assert m.review_findings("M1", 1) == ([], [], True), "a .md review still works"
 PY'
 
+echo "85. a fix round carries its result shape: the coder is not sent to task.json for it (6.60.2)"
+check "the fix prompt holds the shape, skills and proof when the milestone has them, and never names task.json" 'python3 - "$ORCH" <<PY
+import importlib.machinery, importlib.util, sys, json, tempfile, pathlib
+loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+d = pathlib.Path(tempfile.mkdtemp()); rd = d / ".orch-task" / "M1"; rd.mkdir(parents=True)
+(rd / "task.md").write_text("task"); (rd / "fix-1.md").write_text("fix")
+sent = []
+m.deliver = lambda st, who, text: sent.append(text)
+m.save = m.end_compact = m._delivered = m.move = lambda *a, **k: None
+m.task_dir = lambda t, tid: d
+def send(fname, contract):
+    st = {"tasks": {"M1": {"worker": "c1", "attempt": 1}}, "workers": {"c1": {}}}
+    m.load = lambda: st
+    (rd / "task.json").write_text(json.dumps(contract))
+    m.cmd_send(["M1", fname])
+    return sent[-1]
+p = send("fix-1.md", {})
+for key in ("status", "commit", "files_changed", "check", "criteria", "evidence", "questions"):
+    assert chr(34) + key + chr(34) in p, key
+assert "task.json" not in p and ".orch-task/M1/task.md" in p, p
+assert "proof" not in p and "followed" not in p, p
+p = send("fix-1.md", {"skills": ["design"], "door": {"kind": "one-way"}})
+assert chr(34) + "proof" + chr(34) in p and chr(34) + "followed" + chr(34) in p and "design" in p, p
+p = send("task.md", {})
+assert "Result shape from task.md" in p and "files_changed" not in p, "the first job is unchanged"
+PY'
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

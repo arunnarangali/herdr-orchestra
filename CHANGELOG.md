@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.60.2] - 2026-12-08
+
+**Fix rounds no longer send the coder to `task.json`.** Every fix prompt told the coder to open that file just to look up the result shape.
+- The prompt now carries the shape on one line, for example `{"status":"done|question|blocked","commit":"<message>",...}`.
+- It names `task.md` only for a coder that does not have the milestone yet.
+- The fix prompt grows from 555 to 719 characters (about 40 tokens), or 613 to 870 with skills and proof. In return the coder no longer opens `task.json`, which is larger than that. A first job and the lead's text are unchanged.
+
 ## [6.60.1] - 2026-12-08
 
 **An unclear review no longer passes.** Before, only a finding marked `blocker` or a criterion with `met: false` stopped a milestone, so `{}`, a `critical` finding or `"verdict": "reject"` with nothing listed all landed.

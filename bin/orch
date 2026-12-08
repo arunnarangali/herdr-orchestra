@@ -4191,6 +4191,18 @@ def _delivery_failed(st, tid, fname, path, err):
     sys.exit(5)
 
 
+def fix_result_shape(skills, door):
+    """The result file's shape on one line, for fix-round prompts (task.md has the long form with examples)."""
+    shape = {"status": "done|question|blocked", "commit": "<message>", "files_changed": [],
+             "check": {"ran": True, "passed": True, "summary": ""},
+             "criteria": [{"id": "AC1", "met": True, "evidence": ""}], "questions": []}
+    if skills:
+        shape["skills"] = [{"name": "<skill>", "followed": "<how>"}]
+    if door:
+        shape["proof"] = "<what you ran and what it showed>"
+    return json.dumps(shape, separators=(",", ":"))
+
+
 def cmd_send(args):
     """orch send Mn <file-name-in-TASKDIR>  -> prompt the task's worker."""
     need(args, 2, "send <Mn> <file>")
@@ -4210,19 +4222,20 @@ def cmd_send(args):
         kind = re.sub(r"-\d+\.md$", "", fname)
         (d / rel / f"job-{k}.json").write_text(json.dumps(
             {"schema": 1, "task_id": tid, "kind": kind, "file": fname, "contract": "task.json", "attempt": k}, indent=2))
-    contract_hint = "" if fname == "task.md" else f" (the milestone's contract is {rel}/task.json)"
-    shape_src = "in the Result shape from task.md" if fname == "task.md" else "in the `result_format` shape from task.json"
-    text = (f"Read {rel}/{fname} and carry it out exactly{contract_hint}. When "
-            f"completely finished, write {rel}/result-{k}.json {shape_src}, and a "
+    hint, shape, sk = "", "in the Result shape from task.md", []
+    if fname != "task.md":     # a fix round carries the shape itself, so no file is opened only to look it up
+        contract = read_json(d / rel / "task.json")[0] or {}
+        sk = contract.get("skills") or []
+        hint = f" (the milestone, if you don't have it: {rel}/task.md)"
+        shape = "shaped as `" + fix_result_shape(sk, contract.get("door")) + "`"
+    text = (f"Read {rel}/{fname} and carry it out exactly{hint}. When "
+            f"completely finished, write {rel}/result-{k}.json {shape}, and a "
             f"short report {rel}/report-{k}.md (max 20 lines: files changed, what you did, check result; if something "
             f"was ambiguous, status `question` in the result, a line starting QUESTION: here, and stop; last line "
             f"`COMMIT: <one-line commit message for the change>`), then create the empty file {rel}/done-{k} as your "
             f"very last action.")
-    if fname != "task.md":                       # a fix round keeps the milestone's skills (6.52.0)
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            sk = json.loads((d / rel / "task.json").read_text()).get("skills") or []
-            if sk:
-                text += f" Keep following this milestone's skills (task.md): {', '.join(sk)}."
+    if sk:                                       # a fix round keeps the milestone's skills (6.52.0)
+        text += f" Keep following this milestone's skills (task.md): {', '.join(sk)}."
     # record the intent first: after a crash, a `delivering` wait is confirmed or re-sent to the SAME agent,
     # never handed to another coder as an orphan
     t["attempt"] = k
