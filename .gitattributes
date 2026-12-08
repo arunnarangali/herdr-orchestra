@@ -1,0 +1,3 @@
+# Big media: served by the website, left out of release tarballs so installs stay small.
+site/public/video/** export-ignore
+docs/*.jpg export-ignore
