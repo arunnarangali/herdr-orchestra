@@ -4270,6 +4270,16 @@ one=$(cd "$SD/one" && "$ORCH" lead plan full 2>&1); mono=$(cd "$SD/mono" && "$OR
 ws=$(cd "$SD/ws" && "$ORCH" lead plan full 2>&1); sides=$(cd "$SD/one" && "$ORCH" lead plan sides 2>&1)
 check "one app in one repo: no 9a, one line saying how to get it" '! grep -q "^## 9a\." <<<"$one" && ! grep -q "^Check frontend:" <<<"$one" && grep -q "orch lead plan sides" <<<"$one"'
 check "two apps in one repo, or a folder of repos: 9a is printed" 'grep -q "^## 9a\." <<<"$mono" && grep -q "^Repos: frontend, backend" <<<"$mono" && grep -q "^## 9a\." <<<"$ws" && ! grep -q "orch lead plan sides" <<<"$mono"'
+full_in(){ (cd "$1" && "$ORCH" lead plan full 2>&1); }
+mk(){ mkdir -p "$SD/$1" && git -C "$SD/$1" init -q; }
+mk rootapp; mkdir -p "$SD/rootapp/frontend"; echo x > "$SD/rootapp/pyproject.toml"; echo '{}' > "$SD/rootapp/frontend/package.json"; git -C "$SD/rootapp" add -A
+mk broken; mkdir -p "$SD/broken/web" "$SD/broken/api"; echo '{}' > "$SD/broken/web/package.json"; echo x > "$SD/broken/api/go.mod"; git -C "$SD/broken" add -A; echo garbage > "$SD/broken/.git/index"
+mk gitws; mk gitws/frontend; mk gitws/backend
+mk subs; git -C "$SD/subs" update-index --add --cacheinfo "160000,$(git -C "$SD/one" hash-object -t blob /dev/null),web" --cacheinfo "160000,$(git -C "$SD/one" hash-object -t blob /dev/null),api"
+mk fresh; mkdir -p "$SD/fresh/web" "$SD/fresh/api"; echo '{}' > "$SD/fresh/web/package.json"; echo x > "$SD/fresh/api/go.mod"
+mk "uni"; mkdir -p "$SD/uni/frontënd" "$SD/uni/api"; echo '{}' > "$SD/uni/frontënd/package.json"; echo x > "$SD/uni/api/go.mod"; git -C "$SD/uni" add -A
+check "9a also for: a root app with a frontend/ folder, a failing git, a workspace that is a git repo, submodules, apps not yet added, a non-ASCII folder" '( for r in rootapp broken gitws subs fresh uni; do grep -q "^## 9a\." <<<"$(full_in "$SD/$r")" || { echo "no 9a in $r"; exit 1; }; done )'
+check "the note sends the lead to 9a when its research found two apps or repos" 'grep -q "research found two apps or repos" <<<"$one"'
 check "orch lead plan sides prints 9a anywhere; the full part is shorter without it" 'grep -q "^## 9a\." <<<"$sides" && ! grep -q "<!--" <<<"$sides$one$mono" && [ ${#one} -lt $(( ${#mono} - 2000 )) ]'
 
 echo; echo "passed $pass, failed $fail"
