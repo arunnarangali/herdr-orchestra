@@ -4361,6 +4361,42 @@ def cmd_review_ok(args):
     print(f"OK {args[0]} review approved")
 
 
+def review_delta(st, tid, k, base, tree):
+    """What changed since the version the reviewer looked at in round k-1, or "" when it must get everything again:
+    the first round, another reviewer, a chat that went on to another milestone, a moved base, no usable last review,
+    or no change at all."""
+    seen = st["tasks"][tid].get("seen") or {}
+    if not (k > 1 and tree and seen.get("round") == k - 1 and seen.get("by") == st["reviewer"]
+            and seen.get("base") == base and (st.get("reviewer_info") or {}).get("ctx") == tid
+            and review_findings(tid, k - 1)[2]):
+        return ""
+    r = git("diff", seen["tree"], tree, "--", ".", f":(exclude){TASK_DIR}", ":(exclude).orchestrate", cwd=ROOT,
+            check=False)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def delta_review_task(tid, title, k, rel, full, earlier, scope_txt, skills):
+    """The review task of a later round: the new changes only. `full` is the last round that sent everything."""
+    shape = json.dumps({"verdict": "approve|changes", "criteria": [{"id": "AC1", "met": True, "note": ""}],
+                        "findings": [{"severity": "blocker|suggestion", "axis": "spec|rules", "file": "", "line": 1,
+                                      "problem": "", "why": "", "criterion": "", "rule": ""}]},
+                       separators=(",", ":"))
+    sk = ""
+    if skills:      # the list again, with what the coder says now; not an order to open every file again
+        sk = "\n".join(["Skills the coder had to follow (open a SKILL.md again only if you no longer remember it):",
+                        *skills[1:], "Check the new changes against the skills listed above (name a broken one in "
+                        "`rule` as `skill <name>: <its instruction>`)."]) + "\n\n"
+    return (f"# Review {tid}: {title} (round {k}, only what changed)\n\n"
+            f"Changes since your round {k - 1} review: {rel}/delta-{k}.patch. Review these. The task, the rules and "
+            f"the earlier diff are already in your chat: open them again only if you no longer remember them "
+            f"({rel}/review-task-{full}.md, {rel}/diff.patch). Open a code file only when a change needs it.\n\n"
+            + earlier + sk +
+            "Same rules as before, security too (secrets, authorization, input validation: each problem is a "
+            "`blocker`)." + scope_txt + "\nDo NOT edit any code. Never commit, push or merge.\n"
+            f"Write {rel}/review-{k}.json with a verdict and EVERY acceptance criterion, for the whole milestone as it "
+            f"is now: `{shape}`\nThen create the empty file {rel}/done-{k} as your very last action.\n")
+
+
 def cmd_review(args):
     """orch review Mn  -> snapshot diff into main .orchestrate and prompt the reviewer."""
     need(args, 1, "review <Mn>")
@@ -4389,8 +4425,11 @@ def cmd_review(args):
         src = work_ref(st, tid) or die(f"{tid} has no saved work ({task_ref(st, tid)}) — run `orch handoff {tid}` first")
         mb = git("merge-base", st["branch"], src, cwd=ROOT).stdout.strip()
         diff = git("diff", mb, src, cwd=ROOT).stdout
+        base, tree = mb, git("rev-parse", f"{src}^{{tree}}", cwd=ROOT).stdout.strip()
     else:
-        diff = snapshot_diff(d, st["branch"] if st["isolation"] == "worktree" else "HEAD")
+        against = st["branch"] if st["isolation"] == "worktree" else "HEAD"
+        diff = snapshot_diff(d, against)
+        base, tree = git("merge-base", against, "HEAD", cwd=d, check=False).stdout.strip(), tree_of(d)
     (rd / "diff.patch").write_text(diff)
     resolution = ""
     if t.get("pre_conflict") and st["isolation"] == "worktree" and work_ref(st, tid):
@@ -4437,7 +4476,11 @@ def cmd_review(args):
               if not _skip_path(f) and not owns_match(f, ok_)]
     owns_txt = (f" It also changed files outside profile `{prof['name']}`'s folders ({', '.join(prof['owns'])}): "
                 f"{', '.join(oo)}. Say whether each one was needed." if oo else "")
-    (rd / f"review-task-{k}.md").write_text(
+    delta = "" if resolution else review_delta(st, tid, k, base, tree)
+    (rd / f"delta-{k}.patch").unlink(missing_ok=True)
+    scope_txt = (f" orch saw changes outside the milestone's Likely files: {', '.join(scope)}. Say whether each one was "
+                 "needed." if scope else "") + owns_txt
+    body = (
         f"# Review {tid}: {t['title']} (round {k})\n\n"
         f"Spec and acceptance criteria: {rel}/task.md (criteria ids AC1, AC2… in {rel}/task.json)\n"
         f"Changes: {rel}/diff.patch\n\n" + resolution.replace("{rel}", rel) + earlier + deferred_txt
@@ -4454,8 +4497,7 @@ def cmd_review(args):
         "   - input validation: input from users, requests, files or other services is checked before it reaches a "
         "database query, a shell command, a file path, HTML or a redirect (injection, path traversal, XSS).\n"
         "   When one does not apply (e.g. no new endpoint), there is nothing to report for it."
-        + (f" orch saw changes outside the milestone's Likely files: {', '.join(scope)}. Say whether each one was "
-           "needed." if scope else "") + owns_txt + "\n"
+        + scope_txt + "\n"
         "2. `rules`: does it follow the project's own written rules: "
         + (f"{rules['standards']}" if rules["standards"] else "AGENTS.md / CLAUDE.md when the repo has them")
         + (", the decisions listed above" if rules["adrs"] else "")
@@ -4477,6 +4519,10 @@ def cmd_review(args):
         f"Write your review to {rel}/review-{k}.json in exactly this shape (an empty `findings` list and every "
         f"criterion met means approve):\n\n```json\n{json.dumps(REVIEW_FORMAT, indent=2)}\n```\n\n"
         f"Then create the empty file {rel}/done-{k} as your very last action.\n")
+    if delta:                    # the reviewer still has the task, the rules and the diff it saw: send what is new
+        (rd / f"delta-{k}.patch").write_text(delta)
+        body = delta_review_task(tid, t["title"], k, rel, t["seen"]["full"], earlier + deferred_txt, scope_txt, sk_rv)
+    (rd / f"review-task-{k}.md").write_text(body)
     sentinel = rd / f"done-{k}"
     sentinel.unlink(missing_ok=True)
     rtext = f"Read {rel}/review-task-{k}.md and do exactly what it says."
@@ -4489,7 +4535,8 @@ def cmd_review(args):
     t["wait"] = {"agent": st["reviewer"], "sentinel": str(sentinel), "report": str(rd / f"review-{k}.md"),
                  "result": str(rd / f"review-{k}.json"), "since": now(), "started": now(), "kind": "reviewer",
                  "prompt": rtext, "nudges": 0, "delivering": True,
-                 "brief": _chars(rd / f"review-task-{k}.md") + _chars(rd / "diff.patch") + len(rtext),
+                 "brief": _chars(rd / f"review-task-{k}.md") + _chars(rd / (f"delta-{k}.patch" if delta else "diff.patch"))
+                 + len(rtext),
                  "model": (st.get("reviewer_info") or {}).get("model"), "tier": (st.get("reviewer_info") or {}).get("tier")}
     save(st)
     try:
@@ -4502,6 +4549,8 @@ def cmd_review(args):
     _delivered(st, st["reviewer"])
     fault("after-deliver")
     t["wait"]["delivering"] = False
+    t["seen"] = {"round": k, "tree": tree, "base": base, "by": st["reviewer"],     # what the reviewer has in its chat
+                 "full": t["seen"]["full"] if delta else k}
     save(st)
     print(f"SENT review {tid} -> {st['reviewer']} (round {k})")
 
