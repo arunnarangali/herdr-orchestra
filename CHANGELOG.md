@@ -2,6 +2,10 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.61.2] - 2026-12-09
+
+**Architecture video in the README.** A picture at the top of the README opens an 85-second narrated video of how orch works, from your request to the pull request, plus the run board, `orch view`, Sentinel and Pi subagent mode. The video lives on the website (`site/public/video/`), and `.gitattributes` keeps it and the picture out of release downloads, so `npx herdr-orchestra@latest` and `orch update` download nothing extra. No text sent to any agent changed.
+
 ## [6.61.1] - 2026-12-09
 
 **`orch lead plan full` leaves out what does not apply.** Section 9a (a check per side, or frontend and backend in separate repos) is printed only where it applies:
