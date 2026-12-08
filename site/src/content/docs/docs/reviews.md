@@ -36,6 +36,7 @@ SUGGESTION: [spec] web/src/pages/Import.tsx:88 — the preview re-renders on eve
 
 The summary lists every finding under Spec or Rules, and which rules were broken most often; `orch report` counts them too.
 
+- **Round 2 and later:** the reviewer gets only what changed since its last round (`delta-N.patch`) and a short task. It gets everything again when it went on to another milestone, the reviewer changed, the base moved, a conflict was resolved, or there is no usable last review.
 - **Clear approval:** the review passes. Suggestions are kept for the summary.
 - **Unclear review** (for example no verdict, an unknown severity, or a criterion left out): the milestone is paused and nothing lands.
 - **Blockers:** they become a problem-only **fix job** for the next free coder, preferring the one who built it. Up to 2 rounds, then one more on a stronger model.

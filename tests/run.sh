@@ -3676,7 +3676,7 @@ check "task.json: the skills, and the result asks how each one was followed" 'py
 check "Skills: none: no skills block in the task" '! grep -q "^## Skills for this step" "$WT/.orch-task/M5/task.md" && python3 -c "import json,sys; j=json.load(open(sys.argv[1])); assert \"skills\" not in j and \"skills\" not in j[\"result_format\"]" "$WT/.orch-task/M5/task.json"'
 check "fix rounds keep the same skills: the reviewer's blocker fix (M2) and the failed-check fix (M3)" 'grep -q "^claude-1 <- Read .orch-task/M2/review-fix-1.md .* Keep following this milestone.s skills (task.md): design-system, frontend-development\.$" "$FH/prompts.log" && grep -q "^claude-1 <- Read .orch-task/M3/fix-1.md .* Keep following this milestone.s skills (task.md): accessibility\.$" "$FH/prompts.log" && ! grep -q "M5.*Keep following" "$FH/prompts.log"'
 R=.orchestrate/review/M2/review-task-1.md
-check "every review round gets the same skills with their SKILL.md, and checks the change follows them" '( for f in .orchestrate/review/M2/review-task-1.md .orchestrate/review/M2/review-task-2.md; do grep -q "^Skills the coder had to follow: open each SKILL.md and check the change against it:" "$f" && grep -q "^- frontend-development: .agents/skills/frontend-development/SKILL.md$" "$f" && grep -q "^- design-system: .agents/skills/design-system/SKILL.md$" "$f" && grep -q "the skills listed above (name a broken one in .rule. as .skill <name>: <its instruction>.)" "$f" || exit 1; done )'
+check "every review round gets the same skills with their SKILL.md, and checks the change follows them" '( for f in .orchestrate/review/M2/review-task-1.md .orchestrate/review/M2/review-task-2.md; do grep -q "^Skills the coder had to follow" "$f" && grep -q "^- frontend-development: .agents/skills/frontend-development/SKILL.md$" "$f" && grep -q "^- design-system: .agents/skills/design-system/SKILL.md$" "$f" && grep -q "the skills listed above (name a broken one in .rule. as .skill <name>: <its instruction>.)" "$f" || exit 1; done ) && grep -q "^Skills the coder had to follow: open each SKILL.md" .orchestrate/review/M2/review-task-1.md'
 check "review round 2 names round 1's blockers file and asks for each one; round 1 has no such line" 'f=.orchestrate/review/M2/review-task-2.md; grep -q "^Round 1 blockers are in .orchestrate/review/M2/review-1\.\(json\|md\); the coder has worked on them\. Check each one: still there is a blocker again\. A new blocker must be a real problem, not taste\.$" "$f" && ! grep -q "blockers are in" .orchestrate/review/M2/review-task-1.md'
 check "a milestone without skills: no skills lines in its review" '! grep -q "Skills the coder" .orchestrate/review/M5/review-task-1.md && ! grep -q "skills listed above" .orchestrate/review/M5/review-task-1.md'
 out=$("$ORCH" fix M2 "make the chart blue" 2>&1)
@@ -4098,7 +4098,7 @@ js=$("$ORCH" sentinel tokens --json --last 1 2>&1)
 check "--last 1: only the newest run" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d[\"runs\"] == [\"2026-12-02-old\"] and d[\"top\"] == []" "$js"'
 cd "$WORK" || exit
 
-echo "84. the review gate: only a clear approval lands; anything unclear pauses (6.60.1)"
+echo "84. the review gate: only a clear approval lands; anything unclear pauses (6.61.0)"
 check "unclear reviews do not approve; clear approvals, blockers and old review files still work" 'python3 - "$ORCH" <<PY
 import importlib.machinery, importlib.util, sys, json, tempfile, pathlib
 loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
@@ -4137,7 +4137,7 @@ assert any("inj" in x for x in m.review_findings("M1", 1)[0]), "an unknown sever
 assert m.review_findings("M1", 1) == ([], [], True), "a .md review still works"
 PY'
 
-echo "85. a fix round carries its result shape: the coder is not sent to task.json for it (6.60.2)"
+echo "85. a fix round carries its result shape: the coder is not sent to task.json for it (6.61.0)"
 check "the fix prompt holds the shape, skills and proof when the milestone has them, and never names task.json" 'python3 - "$ORCH" <<PY
 import importlib.machinery, importlib.util, sys, json, tempfile, pathlib
 loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
@@ -4165,7 +4165,7 @@ p = send("task.md", {})
 assert "Result shape from task.md" in p and "files_changed" not in p, "the first job is unchanged"
 PY'
 
-echo "86. check output sent to a coder has a size limit that keeps the end and the error lines (6.60.3)"
+echo "86. check output sent to a coder has a size limit that keeps the end and the error lines (6.61.0)"
 check "normal output is unchanged; huge lines and huge output are cut; error lines survive" 'python3 - "$ORCH" <<PY
 import importlib.machinery, importlib.util, sys, tempfile
 loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
@@ -4188,7 +4188,7 @@ sed -i 's#^Check command: true#Check command: test ! -f a.txt || { printf %05000
 F="$APP/../app-wt/claude-1/.orch-task/M1/fix-1.md"
 check "the fix job the event manager writes is capped too" '[ -f "$F" ] && grep -q "characters cut" "$F" && [ "$(wc -c < "$F")" -lt 1500 ]'
 
-echo "87. the report does not repeat the check result, and later milestones get no marker lines as context (6.60.4)"
+echo "87. the report does not repeat the check result, and later milestones get no marker lines as context (6.61.0)"
 check "context from a dependency keeps what was built and drops COMMIT, QUESTION and PROOF lines; the prompt asks for no check result" 'python3 - "$ORCH" <<PY
 import importlib.machinery, importlib.util, sys, tempfile, pathlib, inspect
 loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
@@ -4201,6 +4201,49 @@ assert m.report_context([d / "report-1.md", d / "report-2.md"]) == ["added /cate
 assert len(m.report_context([d / "report-3.md"])) == 25
 src = inspect.getsource(m.cmd_send)
 assert "files changed, what you did; " in src and "check result" not in src and "COMMIT:" in src and "QUESTION:" in src
+PY'
+
+echo "88. review rounds 2, 3, 4 and on get only what changed since the last round the reviewer saw (6.61.0)"
+check "later rounds send a short task and the new changes; anything that breaks the reviewer memory sends all again" 'python3 - "$ORCH" <<PY
+import importlib.machinery, importlib.util, sys, tempfile, pathlib, subprocess, json, io, os, contextlib
+loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+root = pathlib.Path(tempfile.mkdtemp()); orch = root / ".orchestrate"; orch.mkdir()
+g = lambda *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=root, check=True, capture_output=True)
+g("init", "-q"); (root / ".gitignore").write_text(".orchestrate/" + chr(10)); (root / "base.txt").write_text("base"); g("add", "-A"); g("commit", "-qm", "init")
+(orch / "plan.md").write_text("# Plan: t" + chr(10))
+m.ROOT, m.ORCH, m.STATE = root, orch, orch / "state.json"
+st = {"reviewer": "rev", "reviewer_info": {}, "isolation": "shared", "branch": "HEAD", "check": "true", "order": ["M1"], "workers": {},
+      "tasks": {"M1": {"title": "t", "dir": str(root), "review_round": 0, "status": "awaiting-review"}}}
+m.load = lambda: st
+m.save = m.move = m.deliver = m.end_compact = m._delivered = lambda *a, **k: None
+m.compact_due = lambda *a, **k: None; m.still_compacting = lambda *a, **k: False
+rd = orch / "review" / "M1"
+def review():
+    with contextlib.redirect_stdout(io.StringIO()): m.cmd_review(["M1"])
+    k = st["tasks"]["M1"]["review_round"]
+    return k, (rd / f"review-task-{k}.md").read_text()
+def answer(k):
+    (rd / f"review-{k}.json").write_text(json.dumps({"verdict": "changes", "criteria": [], "findings": [{"severity": "blocker", "problem": "p"}]}))
+(root / "first.txt").write_text("FIRSTWORK")
+k, full = review(); answer(k)
+assert "Answer two questions" in full and not (rd / "delta-1.patch").exists()
+for n in (2, 3, 4):
+    (root / f"fix{n}.txt").write_text(f"FIXWORK{n}")
+    k, text = review(); answer(k)
+    d = (rd / f"delta-{n}.patch").read_text()
+    assert f"FIXWORK{n}" in d and "FIRSTWORK" not in d and f"FIXWORK{n - 1}" not in d, (n, d)
+    assert f"delta-{n}.patch" in text and "Answer two questions" not in text and len(text) < len(full) * 0.7, (n, len(text), len(full))
+    for need in ("verdict", "criteria", "blocker", "secrets", "authorization", "input validation", "review-task-1.md", "diff.patch", f"review-{n}.json", f"done-{n}", f"review-{n - 1}.json"):
+        assert need in text, (n, need)
+def full_again(why):
+    k, text = review(); answer(k)
+    assert "Answer two questions" in text and not (rd / f"delta-{k}.patch").exists(), why
+(root / "a.txt").write_text("a"); st["reviewer_info"]["ctx"] = "M2"; full_again("it reviewed another milestone meanwhile")
+(root / "b.txt").write_text("b"); st["reviewer"] = "rev-2"; full_again("another reviewer")
+full_again("nothing changed")
+(root / "c.txt").write_text("c"); g("add", "base.txt"); g("commit", "-qm", "other work landed", "--allow-empty"); full_again("the base moved")
+(root / "d.txt").write_text("d"); (rd / ("review-%d.json" % st["tasks"]["M1"]["review_round"])).unlink(); full_again("the last round gave no review")
 PY'
 
 echo; echo "passed $pass, failed $fail"

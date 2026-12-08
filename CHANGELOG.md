@@ -2,33 +2,24 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
-## [6.60.4] - 2026-12-08
+## [6.61.0] - 2026-12-08
 
-**Less repeated text between coders.**
-- The report no longer asks for the check result: the result file already holds it. For example, a report now says only which files changed and what was done.
-- A milestone that depends on another no longer gets its `COMMIT:`, `QUESTION:` and `PROOF:` lines as context, only what was built.
-- The report still has those lines: orch reads them when a coder writes no result file. The coder prompt is 14 characters shorter; the lead's text is unchanged.
+**Safer reviews and less repeated text for agents.**
 
-## [6.60.3] - 2026-12-08
+An unclear review no longer passes. Before, `{}`, a `critical` finding or `"verdict": "reject"` with nothing listed all landed.
+- A review passes only with `verdict: approve`, readable findings, and every acceptance criterion (except deferred ones) listed as met.
+- Anything else with no blocker pauses the milestone. Blockers still go back to the coder, and `.md` reviews still work.
 
-**A failed check can no longer flood a fix job.** orch pasted the last 60 lines of output with no size limit, so one 50,000-character line went to the coder whole.
-- A line over 400 characters is cut in the middle, for example `start xxx …[49644 characters cut]… xxx the-end`.
-- All output together stays within about 8,000 characters. Lines that look like errors are kept first, and orch says how many lines it left out.
-- Output within these limits is exactly as before. The lead's text is unchanged.
+Review rounds 2 and later send only what changed.
+- The reviewer gets `delta-N.patch` and a short task. For example, after a one-line fix it reads that line, not the whole milestone.
+- It gets everything again when it went on to another milestone, another reviewer takes over, the base moved, a merge conflict was resolved, nothing changed, or the last round gave no usable review.
 
-## [6.60.2] - 2026-12-08
+Less text for coders.
+- A fix prompt carries the result shape itself, so the coder no longer opens `task.json` for it (the prompt is about 40 tokens longer).
+- Check output in a fix job is capped: a line over 400 characters is cut in the middle, and all of it stays within about 8,000 characters, error lines kept first.
+- The report no longer repeats the check result, and a dependent milestone no longer gets `COMMIT:`, `QUESTION:` and `PROOF:` lines as context.
 
-**Fix rounds no longer send the coder to `task.json`.** Every fix prompt told the coder to open that file just to look up the result shape.
-- The prompt now carries the shape on one line, for example `{"status":"done|question|blocked","commit":"<message>",...}`.
-- It names `task.md` only for a coder that does not have the milestone yet.
-- The fix prompt grows from 555 to 719 characters (about 40 tokens), or 613 to 870 with skills and proof. In return the coder no longer opens `task.json`, which is larger than that. A first job and the lead's text are unchanged.
-
-## [6.60.1] - 2026-12-08
-
-**An unclear review no longer passes.** Before, only a finding marked `blocker` or a criterion with `met: false` stopped a milestone, so `{}`, a `critical` finding or `"verdict": "reject"` with nothing listed all landed.
-- A review now passes only with `verdict: approve`, readable findings, and every acceptance criterion (except deferred ones) listed as met.
-- Anything else with no blocker pauses the milestone, for example: `M2 paused: review output not usable`.
-- Blockers still go back to the coder as before, and `.md` reviews still work. No text sent to any agent grew.
+The lead's instructions are unchanged.
 
 ## [6.60.0] - 2026-12-08
 
