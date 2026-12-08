@@ -12,7 +12,7 @@ An unclear review no longer passes. Before, `{}`, a `critical` finding or `"verd
 
 Review rounds 2 and later send only what changed.
 - The reviewer gets `delta-N.patch` and a short task. For example, after a one-line fix it reads that line, not the whole milestone.
-- It gets everything again when it went on to another milestone, another reviewer takes over, `orch team up` restarted it, the task was rewritten, the base moved, a merge conflict was resolved, nothing changed, or the last round gave no usable review.
+- It gets everything again when it went on to another milestone, another reviewer takes over, `orch team up` restarted it, the milestone changed in plan.md or a criterion was deferred, the base moved, a merge conflict was resolved, nothing changed, or the last round gave no usable review.
 
 Less text for coders.
 - A fix prompt carries the result shape itself, so the coder no longer opens `task.json` for it (the prompt is about 40 tokens longer).

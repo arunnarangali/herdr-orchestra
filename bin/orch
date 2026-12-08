@@ -4367,10 +4367,10 @@ def cmd_review_ok(args):
     print(f"OK {args[0]} review approved")
 
 
-def review_spec_hash(tid):
-    """Fingerprint of the task the reviewer got (task.md and task.json): a task rewritten mid-run sends all again."""
-    rd = ORCH / "review" / tid
-    return hashlib.sha1(b"".join(p.read_bytes() for p in (rd / "task.md", rd / "task.json") if p.exists())).hexdigest()
+def review_spec_hash(t):
+    """What the reviewer judges against: the plan text the task is written from, and the deferred criteria. A new
+    attempt of the same task keeps it; a milestone changed in plan.md, or a criterion deferred, sends all again."""
+    return hashlib.sha1(json.dumps([t.get("task_src"), sorted(deferred_of(t))]).encode()).hexdigest()[:12]
 
 
 def review_delta(st, tid, k, base, tree):
@@ -4379,7 +4379,7 @@ def review_delta(st, tid, k, base, tree):
     or no change at all."""
     seen = st["tasks"][tid].get("seen") or {}
     if not (k > 1 and tree and seen.get("round") == k - 1 and seen.get("by") == st["reviewer"]
-            and seen.get("base") == base and seen.get("spec") == review_spec_hash(tid)
+            and seen.get("base") == base and seen.get("spec") == review_spec_hash(st["tasks"][tid])
             and (st.get("reviewer_info") or {}).get("ctx") == tid
             and review_findings(tid, k - 1)[2]):
         return ""
@@ -4562,7 +4562,7 @@ def cmd_review(args):
     _delivered(st, st["reviewer"])
     fault("after-deliver")
     t["wait"]["delivering"] = False
-    t["seen"] = {"round": k, "tree": tree, "base": base, "by": st["reviewer"], "spec": review_spec_hash(tid),     # what the reviewer has in its chat
+    t["seen"] = {"round": k, "tree": tree, "base": base, "by": st["reviewer"], "spec": review_spec_hash(t),     # what the reviewer has in its chat
                  "full": t["seen"]["full"] if delta else k}
     save(st)
     print(f"SENT review {tid} -> {st['reviewer']} (round {k})")
