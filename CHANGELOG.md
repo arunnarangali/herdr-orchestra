@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.60.3] - 2026-12-08
+
+**A failed check can no longer flood a fix job.** orch pasted the last 60 lines of output with no size limit, so one 50,000-character line went to the coder whole.
+- A line over 400 characters is cut in the middle, for example `start xxx …[49644 characters cut]… xxx the-end`.
+- All output together stays within about 8,000 characters. Lines that look like errors are kept first, and orch says how many lines it left out.
+- Output within these limits is exactly as before. The lead's text is unchanged.
+
 ## [6.60.2] - 2026-12-08
 
 **Fix rounds no longer send the coder to `task.json`.** Every fix prompt told the coder to open that file just to look up the result shape.

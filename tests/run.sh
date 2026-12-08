@@ -4165,5 +4165,28 @@ p = send("task.md", {})
 assert "Result shape from task.md" in p and "files_changed" not in p, "the first job is unchanged"
 PY'
 
+echo "86. check output sent to a coder has a size limit that keeps the end and the error lines (6.60.3)"
+check "normal output is unchanged; huge lines and huge output are cut; error lines survive" 'python3 - "$ORCH" <<PY
+import importlib.machinery, importlib.util, sys, tempfile
+loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+normal = chr(10).join(f"test {i} ok" for i in range(200))
+assert m.output_tail(normal) == chr(10).join(normal.splitlines()[-60:]), "the last 60 lines, as before"
+one = m.output_tail("start " + "x" * 50000 + " the-end")
+assert len(one) < 500 and one.startswith("start ") and one.endswith("the-end") and "characters cut" in one, len(one)
+lines = [f"line {i} " + "y" * 300 for i in range(60)]
+lines[3] = "AssertionError: total is wrong"
+out = m.output_tail(chr(10).join(lines))
+assert len(out) <= 8200 and "AssertionError: total is wrong" in out and lines[-1] in out and "lines left out" in out, len(out)
+ok, tail, _ = m.run_check({"check": "printf %05000d 0; echo; false"}, tempfile.mkdtemp())
+assert not ok and len(tail) < 500, len(tail)
+PY'
+newrepo capout
+printf "$P1" > .orchestrate/plan.md; printf '## [x] M1: a\nDepends on: none\nOpen questions:\n- none\n' >> .orchestrate/plan.md
+sed -i 's#^Check command: true#Check command: test ! -f a.txt || { printf %05000d 0; echo; false; }#' .orchestrate/plan.md   # green until M1 adds a.txt
+"$ORCH" sync >/dev/null 2>&1; timeout 90 "$ORCH" autopilot > "$WORK/capout.log" 2>&1
+F="$APP/../app-wt/claude-1/.orch-task/M1/fix-1.md"
+check "the fix job the event manager writes is capped too" '[ -f "$F" ] && grep -q "characters cut" "$F" && [ "$(wc -c < "$F")" -lt 1500 ]'
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

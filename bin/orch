@@ -3502,8 +3502,29 @@ def full_check(st, tid=None):
     return check_for(st, tid) == (st.get("check") or "")
 
 
+OUTPUT_LINE_MAX, OUTPUT_MAX = 400, 8000      # characters of check output an agent is given: one line, and in all
+ERROR_LINE_RE = re.compile(r"error|fail|exception|assert|traceback|panic|not ok|✗|✕", re.I)
+
+
+def output_tail(out, lines=60):
+    """The end of a command's output, as it goes into a fix job: the last `lines` lines, a very long line cut in the
+    middle, and within OUTPUT_MAX the lines that look like errors kept before the rest."""
+    got = [l if len(l) <= OUTPUT_LINE_MAX else f"{l[:250]} …[{len(l) - 370} characters cut]… {l[-120:]}"
+           for l in out.splitlines()[-lines:]]
+    if sum(len(l) + 1 for l in got) <= OUTPUT_MAX:
+        return "\n".join(got)
+    keep, size = set(), 0
+    for group, cap in (([i for i, l in enumerate(got) if ERROR_LINE_RE.search(l)], OUTPUT_MAX // 2),
+                       (range(len(got)), OUTPUT_MAX)):
+        for i in reversed(group):
+            if i not in keep and size + len(got[i]) + 1 <= cap:
+                keep.add(i)
+                size += len(got[i]) + 1
+    return "\n".join([f"[orch: {len(got) - len(keep)} lines left out]", *(got[i] for i in sorted(keep))])
+
+
 def run_check(st, cwd, tid=None):
-    """(passed, last 60 lines, seconds) for the check command of milestone tid (else the plan's) in cwd."""
+    """(passed, end of the output, seconds) for the check command of milestone tid (else the plan's) in cwd."""
     cmd = check_for(st, tid)
     if not cmd:
         return True, "", 0
@@ -3511,7 +3532,7 @@ def run_check(st, cwd, tid=None):
     try:
         r = subprocess.run(cmd, shell=True, cwd=cwd, text=True, capture_output=True, timeout=CHECK_TIMEOUT_S,
                            env=check_env(st))
-        ok, tail = r.returncode == 0, "\n".join((r.stdout + r.stderr).splitlines()[-60:])
+        ok, tail = r.returncode == 0, output_tail(r.stdout + r.stderr)
     except subprocess.TimeoutExpired:
         ok, tail = False, f"check command timed out after {CHECK_TIMEOUT_S // 60} min"
     return ok, tail, round(time.time() - t0, 1)
@@ -3573,7 +3594,7 @@ def ensure_root_setup(st):
     except subprocess.TimeoutExpired:
         return False, f"setup command timed out in {ROOT}"
     if r.returncode != 0:
-        return False, f"setup command failed in {ROOT}:\n" + "\n".join((r.stdout + r.stderr).splitlines()[-30:])
+        return False, f"setup command failed in {ROOT}:\n" + output_tail(r.stdout + r.stderr, 30)
     st["root_setup_hash"] = h
     print(f"SETUP ran `{st['setup']}` in the main folder (dependency files changed)")
     return True, ""
@@ -9549,7 +9570,7 @@ def _autopilot(args):
 
     def check_done(tid, k, d, tree0, code, out, secs):
         ok = code == 0
-        tail = "\n".join(out.splitlines()[-60:])
+        tail = output_tail(out)
         tree = tree_of(d) if ok and tree0 else None
 
         def upd(s2):
