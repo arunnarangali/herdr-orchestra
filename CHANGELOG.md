@@ -2,6 +2,28 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.59.0] - 2026-12-08
+
+**Orch Sentinel, part 5: `orch sentinel tokens`, where the tokens went and what to change.** It reads only what orch already saved for finished runs (`.orchestrate/drafts/`) and the current run, and lists the biggest costs. Each one has a reason backed by the saved numbers and a fix to try, and names who should change it: orch (its own text), the plan, the project (skills, rules) or the agent. No AI, 0 tokens for the lead, coders and reviewer, and it never edits a skill, profile or playbook.
+
+What it can tell:
+- a milestone whose fix rounds cost more than its first build, with the review blockers (spec or rules) and the rule broken most ("put rule X in the profile's house rules");
+- a check that failed after the coder said done, merge conflicts, lost or parked jobs and what they still cost;
+- an agent whose "in" is mostly its own chat read again (cached), for example AGY at 5.9M in, 5.6M cached;
+- a task file that was big, and which part: orch's own text (trim it in orch), the plan's text, or the project's;
+- a project skill: SKILL.md size x times read, and how often the coder's result said nothing about it;
+- the lead: wake-ups by kind and tokens per wake-up.
+
+```
+$ orch sentinel tokens
+Token report: 2 run(s), 6.9M tokens (in 6.8M, cached 6.2M, fresh 660k, out 51k); 10 job(s); lead 4%
+ 1   5.9M  M2 "Big page" (2026-12-01-login)   [who: agent]
+          why: 95% of its 5.9M in was the agents' own chat read again (cached); new text was 300k
+          fix: the chat grows with every step inside one milestone: a smaller milestone keeps it down
+```
+
+To make this possible orch now saves two numbers it already had, never sent to any agent: how many characters each job was handed (task or fix file + prompt, review text + diff), and the size of each part of a task file. Older runs simply skip those lines.
+
 ## [6.57.1] - 2026-12-07
 
 - **Lower token use for coders and the lead:** `orch write-task` now includes the `Result shape` JSON directly in `task.md` so coders don't need to read `task.json`; `orch events` drops a redundant wake-up footer when the rules block is already printed; `playbooks/plan.md` quick-run instructions are tightened.

@@ -4118,6 +4118,26 @@ def _clock(ts):
     return time.strftime("%H:%M" if lt[:3] == time.localtime()[:3] else "%Y-%m-%d %H:%M", lt)
 
 
+def _chars(path):
+    """Size of a file orch wrote for an agent, in characters (0 when it can't be read)."""
+    try:
+        return len(Path(path).read_text(errors="replace"))
+    except OSError:
+        return 0
+
+
+def brief_sections(text):
+    """{"## heading": chars} of a task file, so `orch sentinel tokens` can tell which part of orch's text is big."""
+    out, cur = {}, "(top)"
+    for line in text.splitlines():
+        if line.startswith("## "):
+            cur = re.sub(r"\s*\(.*$", "", line[3:].strip())[:60] or cur
+        elif line.startswith("Title: ") and cur != "Plan text":       # the milestone's own plan section
+            cur = "Plan text"
+        out[cur] = out.get(cur, 0) + len(line) + 1
+    return out
+
+
 def record_attempt(t, outcome, usage=None):
     """Close the task's current wait as one attempt in its metrics (Phase 3: orch report)."""
     w = t.get("wait")
@@ -4131,6 +4151,8 @@ def record_attempt(t, outcome, usage=None):
         a["down_s"] = down
     if w.get("model"):
         a["model"], a["tier"] = w["model"], w.get("tier")
+    if w.get("brief"):
+        a["brief"] = w["brief"]              # orch sentinel tokens: chars orch handed this job (file + prompt)
     if "team_top" in w:
         a["planned_tier"], a["team_top"] = w.get("planned_tier"), w["team_top"]
     blocked = w.get("blocked_s", 0) + (now() - w["blocked_since"] if w.get("blocked_since") else 0)
@@ -4226,6 +4248,7 @@ def cmd_send(args):
     t["wait"] = {"agent": t["worker"], "sentinel": str(sentinel), "report": str(d / rel / f"report-{k}.md"),
                  "result": str(d / rel / f"result-{k}.json"), "since": now(), "started": now(), "kind": "coder",
                  "prompt": text, "nudges": 0, "file": fname, "delivering": True,
+                 "brief": _chars(d / rel / fname) + len(text),
                  "model": st["workers"][t["worker"]].get("model"), "tier": st["workers"][t["worker"]].get("tier"),
                  # orch sentinel: the plan's tier and the strongest coder on the team when this job started
                  "planned_tier": t.get("tier"), "team_top": max([rank(w.get("tier")) for w in st["workers"].values()
@@ -4443,6 +4466,7 @@ def cmd_review(args):
     t["wait"] = {"agent": st["reviewer"], "sentinel": str(sentinel), "report": str(rd / f"review-{k}.md"),
                  "result": str(rd / f"review-{k}.json"), "since": now(), "started": now(), "kind": "reviewer",
                  "prompt": rtext, "nudges": 0, "delivering": True,
+                 "brief": _chars(rd / f"review-task-{k}.md") + _chars(rd / "diff.patch") + len(rtext),
                  "model": (st.get("reviewer_info") or {}).get("model"), "tier": (st.get("reviewer_info") or {}).get("tier")}
     save(st)
     try:
@@ -7940,6 +7964,7 @@ def cmd_write_task(args):
     t["task_src"] = task_source(secs[tid], glob)
     with contextlib.suppress(Exception):           # for orch sentinel: what this task file really holds
         t["sent"] = sentinel_delivery("\n".join(parts), prof, t.get("role"), chosen_skills)
+        t["sent"]["sections"] = brief_sections("\n".join(parts))
     save(st)
     print(f"WROTE {out}")
     print(f"WROTE {out.parent / 'task.json'}")
@@ -14231,6 +14256,8 @@ USAGE = """usage: orch <command> [args]
   sentinel issue [<check>] the exact GitHub issue text orch would send (no code, paths or names)
   sentinel send [<check>]  send the findings caused by orch now: a comment on the open issue for that check, else
                            a new issue (with gh, signed in); without gh a draft and a pre-filled link
+  sentinel tokens [--json] [--last N] [--top N]  token report over the finished runs (drafts) and this run: the
+                           biggest costs (milestone, agent, skill, orch's own text, lead), why, and what to change
   report [--json] [--no-tokens]  estimate vs actual time (why longer, who), tokens per milestone, rounds,
                            first-pass rate, wasted work
   tokens [--json]          tokens per milestone (coder, review, fix rounds), the lead and the total, read from each
@@ -16927,7 +16954,13 @@ def sentinel_send(data, st, checks=None, auto=False):
 
 
 def cmd_sentinel(args):
-    """orch sentinel [--json] | orch sentinel send [<check>...] [--auto] | orch sentinel issue <check>"""
+    """orch sentinel [--json] | send [<check>...] [--auto] | issue <check> | tokens [--json] [--last N] [--top N]"""
+    if args[:1] == ["tokens"]:
+        num = lambda flag, dflt: int(args[args.index(flag) + 1]) if flag in args and args.index(flag) + 1 < len(args) \
+            and args[args.index(flag) + 1].isdigit() else dflt
+        rep = sentinel_tokens(tok_runs(num("--last", None)), num("--top", 10))
+        print(json.dumps(rep, indent=1)) if "--json" in args else sentinel_tokens_print(rep)
+        return
     st = load()
     if args[:1] == ["send"]:
         p = ORCH / "sentinel.json"
@@ -16962,6 +16995,293 @@ def cmd_sentinel(args):
     print(f"{len(fs)} finding(s)." + (" `orch sentinel issue` shows exactly what goes to GitHub." if sentinel_reportable(data)
                                        else "") if fs else "No findings: orch did what it meant to do.")
 
+
+# ---- Orch Sentinel, part 5: `orch sentinel tokens` (6.59.0) ----------------------------------------------------
+# Reads only what orch already saved for finished runs (.orchestrate/drafts/*/state.json, their review/ and
+# sentinel.json) and the current run, never asks a model and never edits a skill, profile or playbook. Every "why"
+# is a count from those files; every "fix" is a suggestion. 0 tokens for the lead, coders and reviewer.
+TOK_ORCH_SECTIONS = ("Your role", "House rules", "Rules for you", "Result shape", "Check command", "Skills for this step",
+                     "Skills orch does for you", "Acceptance criteria", "Earlier work", "Hard to undo: show proof",
+                     "For the reviewer", "Approved UI preview", "Context: what the tasks")
+TOK_PLAN_SECTIONS = ("Plan text", "Global instructions", "(top)")
+
+
+def _tok_section_fix(sec):
+    """(who, fix) for a big part of a task file."""
+    if sec.startswith("Context: what the tasks"):
+        return "orch", ("orch pastes up to 25 report lines of every milestone this one depends on: fewer lines, or "
+                        "only the files and interfaces, would do (bin/orch write-task)")
+    if sec.startswith(TOK_ORCH_SECTIONS):
+        return "orch", f"trim orch's own \"{sec}\" text, or print it only when it applies (bin/orch write-task)"
+    if sec.startswith(TOK_PLAN_SECTIONS):
+        return "plan", "the plan's text for this milestone is long: say the what and why, leave the how to the coder"
+    return "project", f"\"{sec}\" comes from the project (profiles, rules): keep it to what every coder needs"
+TOK_BIG_BRIEF = 30_000          # chars handed to one build job (~7.5k tokens) before "big brief" is said
+TOK_BIG_DIFF = 60_000           # chars of review text + diff per round before "big diff" is said
+
+
+def _tok_n(u):
+    return int(u.get("in") or 0) + int(u.get("out") or 0) if isinstance(u, dict) and "na" not in u else 0
+
+
+def _tok_job(a):
+    """What kind of job an attempt was, from the file orch sent."""
+    if a.get("kind") == "reviewer":
+        return "review"
+    f = a.get("file") or "task.md"
+    for pre, kind in (("task.md", "build"), ("review-fix-", "review-fix"), ("fix-", "check-fix"),
+                      ("conflict-", "conflict"), ("integration-fix-", "integration-fix")):
+        if f.startswith(pre):
+            return kind
+    return "other-fix"
+
+
+def tok_runs(last=None):
+    """[(label, folder, state)] of the finished runs in drafts (oldest first) plus the current run."""
+    runs, top = [], ROOT / ".orchestrate"        # ORCH may point at the newest draft (use_draft_for)
+    for d, _ in reversed(drafts_list(top)):
+        with contextlib.suppress(OSError, ValueError):
+            runs.append((d.name, d, migrate(json.loads((d / "state.json").read_text()))))
+    if (top / "state.json").exists() and STATE == top / "state.json":
+        token_fill_saved()
+        with contextlib.suppress(OSError, ValueError):
+            runs.append(("current run", ORCH, load()))
+    return runs[-last:] if last else runs
+
+
+def _tok_reviews(folder, tid, rounds):
+    """(spec blockers, rules blockers, {rule: n}) from a run's saved review rounds of one milestone."""
+    spec = rules = 0
+    broke = {}
+    for k in range(1, rounds + 1):
+        d, _ = read_json(Path(folder) / "review" / tid / f"review-{k}.json")
+        for f in (d or {}).get("findings") or [] if isinstance(d, dict) else []:
+            if not isinstance(f, dict) or not str(f.get("severity", "")).lower().startswith("block"):
+                continue
+            if finding_axis(f) == "rules":
+                rules += 1
+                r = str(f.get("rule") or "").strip()
+                if r:
+                    broke[r] = broke.get(r, 0) + 1
+            else:
+                spec += 1
+    return spec, rules, broke
+
+
+def _tok_quiet(folder):
+    """{skill: milestones whose result said nothing about it} from a run's sentinel.json."""
+    out = {}
+    d, _ = read_json(Path(folder) / "sentinel.json")
+    for f in (d or {}).get("findings") or [] if isinstance(d, dict) else []:
+        m = re.search(r"says nothing about (.+)$", str(f.get("text") or "")) if f.get("check") == "skill-no-evidence" else None
+        for n in (m.group(1).split(", ") if m else []):
+            out[n.strip()] = out.get(n.strip(), 0) + 1
+    return out
+
+
+def sentinel_tokens(runs, top=10):
+    """The token report: totals, then the biggest costs with the reason the saved data shows and a fix to try."""
+    tot = {"in": 0, "cached": 0, "out": 0, "jobs": 0, "unread": 0, "lead": 0}
+    found, agents, skills, osec = [], {}, {}, {}
+    compact = compact_on()
+    for label, folder, st in runs:
+        tasks = st.get("tasks") or {}
+        for tid in st.get("order") or list(tasks):
+            t = tasks.get(tid) or {}
+            at = [a for a in t.get("attempts") or [] if isinstance(a, dict) and (a.get("tok_marker") or a.get("tokens"))]
+            if not at:
+                continue
+            parts, n_by, wasted, wn = {}, {}, 0, 0
+            for a in at:
+                u, j = a.get("tokens"), _tok_job(a)
+                tot["jobs"] += 1
+                if not isinstance(u, dict) or "na" in u:
+                    tot["unread"] += 1
+                    continue
+                for k in ("in", "cached", "out"):
+                    tot[k] += int(u.get(k) or 0)
+                parts[j] = parts.get(j, 0) + _tok_n(u)
+                n_by[j] = n_by.get(j, 0) + 1
+                if a.get("outcome") != "done":
+                    wasted, wn = wasted + _tok_n(u), wn + 1
+                g = agents.setdefault(a.get("agent") or "?", {"in": 0, "cached": 0, "out": 0, "jobs": 0, "nocache": False,
+                                                              "kind": None, "tasks": set()})
+                for k in ("in", "cached", "out"):
+                    g[k] += int(u.get(k) or 0)
+                g["jobs"] += 1
+                g["nocache"] |= bool(u.get("nocache"))
+                g["tasks"].add((label, tid))
+                g["kind"] = g["kind"] or ((st.get("workers") or {}).get(a.get("agent")) or {}).get("kind")
+            total = sum(parts.values())
+            if not total:
+                continue
+            sent = t.get("sent") or {}
+            for n, how in (sent.get("skills") or {}).items():
+                if how == "ok":
+                    s = skills.setdefault(n, {"milestones": 0, "reads": 0, "quiet": 0})
+                    s["milestones"] += 1
+                    s["reads"] += 1 + n_by.get("review", 0)      # the coder once, the reviewer every round
+            builds = [a for a in at if _tok_job(a) == "build"]
+            for sec, c in (sent.get("sections") or {}).items():
+                if sec.startswith(TOK_ORCH_SECTIONS):
+                    o = osec.setdefault(sec, {"chars": 0, "jobs": 0})
+                    o["chars"] += c * max(1, len(builds))
+                    o["jobs"] += max(1, len(builds))
+            why, fix, who = [], [], "agent"
+            build = parts.get("build", 0)
+            rf, cf = parts.get("review-fix", 0), parts.get("check-fix", 0)
+            if rf:
+                spec, rules, broke = _tok_reviews(folder, tid, t.get("review_round", 0))
+                why.append(f"{n_by['review-fix']} review-fix round(s) cost {_tk(rf)} ({round(100 * rf / total)}%)"
+                           + (f", more than the first build ({_tk(build)})" if rf > build else "")
+                           + (f"; the reviews found {spec} spec and {rules} rules blocker(s)" if spec or rules else ""))
+                if rules > spec:
+                    r = sorted(broke.items(), key=lambda x: -x[1])[:1]
+                    fix.append((f"rule \"{r[0][0]}\" was broken {r[0][1]}x: " if r else "repo rules were missed: ")
+                               + "put it in the profile's house rules or a project skill, so the coder sees it before "
+                               "building, not after review")
+                    who = "project"
+                else:
+                    fix.append("criteria were missed: write the acceptance criteria so each one can be checked (a "
+                               "command, a screen, an exact output), or split the milestone")
+                    who = "plan"
+            if cf:
+                why.append(f"the check failed {n_by['check-fix']} time(s) after the coder said done: {_tk(cf)} of fixes")
+                fix.append("the coder should run the task file's Check command before it writes done; if the check "
+                           "is slow or flaky, fix the check")
+            if parts.get("conflict"):
+                why.append(f"{n_by['conflict']} merge conflict job(s): {_tk(parts['conflict'])}")
+                fix.append("milestones edited the same files: make one depend on the other, or split the files")
+                who = "plan"
+            if wasted:
+                why.append(f"{wn} job(s) never finished (lost, parked or not delivered) and still cost {_tk(wasted)}")
+                fix.append("see `orch report` for why they stopped; a coder that keeps getting lost needs a look")
+            ins = sum(int((a.get("tokens") or {}).get("in") or 0) for a in at if _tok_n(a.get("tokens")))
+            cached = sum(int((a.get("tokens") or {}).get("cached") or 0) for a in at if _tok_n(a.get("tokens")))
+            if ins >= 1_000_000 and cached * 100 >= 80 * ins:
+                why.append(f"{round(100 * cached / ins)}% of its {_tk(ins)} in was the agents' own chat read again "
+                           f"(cached); new text was {_tk(ins - cached)}")
+                fix.append("the chat grows with every step inside one milestone: a smaller milestone, or fewer steps "
+                           "(the agent reading the same files again), keeps it down"
+                           + ("" if compact else "; `orch config compact on` clears it between milestones"))
+            big = [a.get("brief") for a in builds if a.get("brief")]
+            if big and max(big) > TOK_BIG_BRIEF:
+                secs = sorted((sent.get("sections") or {}).items(), key=lambda x: -x[1])[:2]
+                why.append(f"its task file was big: {max(big):,} chars (" + ", ".join(f"{s} {c:,}" for s, c in secs) + ")")
+                if secs:
+                    w_, f_ = _tok_section_fix(secs[0][0])
+                    fix.append(f_)
+                    who = w_ if len(fix) == 1 else who
+            rv = [a.get("brief") for a in at if _tok_job(a) == "review" and a.get("brief")]
+            if rv and max(rv) > TOK_BIG_DIFF:
+                why.append(f"each review read up to {max(rv):,} chars (review text + diff)")
+                fix.append("the change is big for one review: split the milestone so each diff stays small")
+                who = "plan"
+            if not why:
+                why.append(f"one build job ({_tk(build)}): no fix round, no retry; the tokens are the agent reading "
+                           "the app's code itself")
+                fix.append("nothing orch sent stands out; naming the files to touch in the plan keeps the reading down")
+            found.append({"what": f"{tid} \"{(t.get('title') or tid)[:40]}\" ({label})", "tokens": total, "who": who,
+                          "why": "; ".join(why), "fix": "; ".join(fix)})
+        lt = (st.get("run") or {}).get("lead_tokens")
+        if label == "current run" and st.get("lead"):
+            with contextlib.suppress(Exception):
+                lt = lead_tokens(st)
+        if isinstance(lt, dict) and "na" not in lt and _tok_n(lt):
+            n, wakes = _tok_n(lt), len(st.get("lead_events") or [])
+            tot["lead"] += n
+            for k in ("in", "cached", "out"):
+                tot[k] += int(lt.get(k) or 0)
+            kinds = {}
+            for e in st.get("lead_events") or []:
+                kinds[str(e.get("kind") or "?")] = kinds.get(str(e.get("kind") or "?"), 0) + 1
+            lin = int(lt.get("in") or 0)
+            share = round(100 * int(lt.get("cached") or 0) / lin) if lin and not lt.get("nocache") else None
+            why = (f"{wakes} wake-up(s) (" + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items(), key=lambda x: -x[1])[:4])
+                   + f"), about {_tk(n // max(1, wakes))} each" if wakes else "no wake-ups saved")
+            why += f"; {share}% of its in was its own chat read again (cached)" if share is not None else ""
+            top_k = max(kinds.items(), key=lambda x: x[1])[0] if kinds else None
+            fix = ("turn on `orch config lead-compact on` so the planning does not ride along on every wake-up"
+                   if not lead_compact_on() else
+                   "turn off news-only wake-ups: `orch config news-wake off`" if news_wake_on() else
+                   f"most wake-ups were `{top_k}`: each one makes the lead read its whole chat again, so fewer of "
+                   "them (or orch handling that kind by itself) saves the most" if top_k and wakes >= 5 else
+                   "nothing stands out: the lead's own text is measured in each PR (AGENTS.md)")
+            found.append({"what": f"lead ({label})", "tokens": n, "who": "orch" if lead_compact_on() else "agent",
+                          "why": why, "fix": fix})
+        for n, q in _tok_quiet(folder).items():
+            if n in skills:
+                skills[n]["quiet"] += q
+    for name, g in agents.items():
+        n = g["in"] + g["out"]
+        if not n or len(g["tasks"]) < 2:             # one milestone: its row already says it
+            continue
+        per = g["in"] // max(1, g["jobs"])
+        share = 0 if g["nocache"] or not g["in"] else round(100 * g["cached"] / g["in"])
+        why = (f"{g['jobs']} job(s) on {len(g['tasks'])} milestone(s): in {_tk(g['in'])} (about {_tk(per)} per job)"
+               + ("" if g["nocache"] else f", of which cached {_tk(g['cached'])} ({share}%), fresh "
+                  f"{_tk(max(0, g['in'] - g['cached']))}") + f", out {_tk(g['out'])}")
+        if share >= 80 and per >= 500_000:
+            fix = ("most of the 'in' is its own chat read again on every step (cached, cheaper but it adds up): "
+                   + ("turn on `orch config compact on` so it starts each milestone clean" if not compact else
+                      "compact is on between milestones, so the chat grows inside one milestone: smaller milestones "
+                      "keep it down"))
+        elif not g["nocache"] and share < 50 and per >= 200_000:
+            fix = "most of the 'in' is new text (files, command output): name the files to touch in the plan"
+        else:
+            continue                                 # nothing to say: its jobs are in the milestones' rows
+        found.append({"what": f"agent {name}" + (f" ({g['kind']})" if g["kind"] else ""), "tokens": n, "who": "agent",
+                      "why": why, "fix": fix})
+    for name, s in skills.items():
+        f, bad = skill_file(name)
+        size = 0 if bad else _chars(f)
+        if not size:
+            continue
+        est = size // 4 * s["reads"]
+        why = (f"SKILL.md is {size:,} chars (~{_tk(size // 4)} tokens), read about {s['reads']} time(s) in "
+               f"{s['milestones']} milestone(s)")
+        if s["quiet"]:
+            why += f"; the coder's result said nothing about it in {s['quiet']} of them"
+        fix = ("it may not fit these milestones: give it to fewer of them (the profile's or plan's `Skills:`)"
+               if s["quiet"] * 2 >= s["milestones"] else
+               "shorten it or split it, so each milestone gets only the part it needs" if size > 8000 else None)
+        if not fix:                                  # small and used: nothing to say
+            continue
+        found.append({"what": f"skill {name}", "tokens": est, "who": "project", "why": why, "fix": fix, "estimate": True})
+    for sec, o in osec.items():
+        est = o["chars"] // 4
+        if est < 2000:
+            continue
+        found.append({"what": f"orch's own \"{sec}\" text in task files", "tokens": est, "who": "orch", "estimate": True,
+                      "why": f"sent in {o['jobs']} build job(s), about {o['chars'] // max(1, o['jobs']):,} chars each",
+                      "fix": f"if it is not needed every time, print it only when it applies (bin/orch write-task)"})
+    found.sort(key=lambda x: -x["tokens"])
+    return {"runs": [r[0] for r in runs], "totals": tot, "top": found[:top], "more": max(0, len(found) - top)}
+
+
+def sentinel_tokens_print(rep):
+    t = rep["totals"]
+    n = t["in"] + t["out"]
+    if not rep["runs"]:
+        print("No runs yet: `orch sentinel tokens` reads finished runs in .orchestrate/drafts/ and the current run.")
+        return
+    print(f"Token report: {len(rep['runs'])} run(s), {_tk(n)} tokens (in {_tk(t['in'])}, cached {_tk(t['cached'])}, "
+          f"fresh {_tk(max(0, t['in'] - t['cached']))}, out {_tk(t['out'])}); {t['jobs']} job(s)"
+          + (f", {t['unread']} with no token data" if t["unread"] else "")
+          + (f"; lead {round(100 * t['lead'] / n)}%" if n and t["lead"] else ""))
+    if not rep["top"]:
+        print("No token data saved for these runs (older orch, or the agents' logs could not be read).")
+        return
+    print("Biggest costs. who = what to change: orch (orch's own text), plan, project (skills, rules), agent.")
+    for i, f in enumerate(rep["top"], 1):
+        print(f"{i:>2} {('~' if f.get('estimate') else '') + _tk(f['tokens']):>6}  {f['what']}   [who: {f['who']}]")
+        print(f"          why: {f['why']}")
+        print(f"          fix: {f['fix']}")
+    if rep["more"]:
+        print(f"... {rep['more']} more (`--top N`). ~ = estimate from file sizes. Suggestions only: orch never edits a "
+              "skill, profile or playbook by itself.")
+    else:
+        print("~ = estimate from file sizes. Suggestions only: orch never edits a skill, profile or playbook by itself.")
 
 def cmd_config(args):
     """orch config -> this machine's settings; orch config auto-update|compact|lead-compact|news-wake on|off."""

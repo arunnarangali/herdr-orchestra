@@ -3983,7 +3983,11 @@ printf '# Plan: t\nBranch: feature/sn82\nCheck command: true\nIsolation: worktre
 "$ORCH" sync >/dev/null 2>&1
 timeout 150 "$ORCH" autopilot > "$WORK/sn82.log" 2>&1; code=$?
 check "the run lands as before" '[ $code -eq 0 ] && [ "$(status_of M5)$(status_of M6)" = mergedmerged ]'
-SENT(){ python3 -c "import json,sys; t=json.load(open('.orchestrate/state.json'))['tasks'][sys.argv[1]]; print(json.dumps(t.get('sent'), sort_keys=True))" "$1"; }
+SENT(){ python3 -c "import json,sys; t=json.load(open('.orchestrate/state.json'))['tasks'][sys.argv[1]]; t['sent'].pop('sections', None); print(json.dumps(t.get('sent'), sort_keys=True))" "$1"; }
+check "orch sentinel tokens: each job saves how many chars orch handed it, and the task file its section sizes (6.59.0)" 'python3 -c "
+import json; t = json.load(open(\".orchestrate/state.json\"))[\"tasks\"][\"M5\"]
+assert all(a.get(\"brief\", 0) > 100 for a in t[\"attempts\"] if a.get(\"outcome\") == \"done\"), t[\"attempts\"]
+assert t[\"sent\"][\"sections\"][\"Skills for this step\"] > 0 and \"Result shape\" in t[\"sent\"][\"sections\"]"'
 check "orch records what each task file really holds: the skill, the profile and the role are in it" '[ "$(SENT M5)" = "{\"profile\": \"web\", \"profile_ok\": true, \"role_ok\": true, \"skills\": {\"web-pages\": \"ok\"}}" ]'
 check "summary.md: one Sentinel line (nothing for the lead to do), nothing sent while reports are off" 'grep -q "^## Sentinel: orch checking itself$" .orchestrate/summary.md && grep -q "finding(s) about how orch and the agents worked; .orch sentinel. lists them. Nothing for the lead to do.$" .orchestrate/summary.md && [ ! -f .orchestrate/sentinel.log ]'
 out=$("$ORCH" sentinel 2>&1)
@@ -4057,6 +4061,68 @@ rm -f "$WORK/share/sentinel-sent.json" "$GHSTATE/found"; : > "$GHLOG"
 PATH="$GB:$PATH" ORCH_SENTINEL_REPORTS=auto timeout 60 "$ORCH" autopilot > "$WORK/sn82b.log" 2>&1
 for _ in $(seq 1 20); do grep -q "skill-not-delivered: opened" .orchestrate/sentinel.log 2>/dev/null && break; sleep 0.5; done
 check "at ALL_DONE with reports on auto, orch sends in the background (sentinel.log) and summary.md says how to stop it" 'grep -q "sentinel: skill-not-delivered: opened https://github.com/o/r/issues/" .orchestrate/autopilot.log && grep -q "skill-not-delivered: opened" .orchestrate/sentinel.log && grep -q "go to GitHub by themselves, without code or names (.orch config sentinel-reports off. stops that)" .orchestrate/summary.md'
+cd "$WORK" || exit
+
+echo "83. orch sentinel tokens: the biggest token costs over finished runs, with the reason from saved data and a fix; never edits anything (6.59.0)"
+newrepo tk83
+out=$("$ORCH" sentinel tokens 2>&1)
+check "no runs yet: says so, no error" 'grep -q "^No runs yet" <<<"$out"'
+mkdir -p .agents/skills/big-skill .agents/skills/small-skill
+python3 -c "print('---\nname: big-skill\ndescription: d\n---\n' + 'x' * 12000)" > .agents/skills/big-skill/SKILL.md
+printf -- '---\nname: small-skill\ndescription: d\n---\nshort\n' > .agents/skills/small-skill/SKILL.md
+git add -A && git commit -qm skills
+cp .agents/skills/big-skill/SKILL.md "$WORK/big-before"
+python3 - <<'PY'
+import json, os
+base = ".orchestrate/drafts"
+def att(kind, agent, file, inp, cached, out, outcome="done", brief=None):
+    a = {"kind": kind, "agent": agent, "file": file, "outcome": outcome, "tok_marker": "x",
+         "tokens": {"in": inp, "cached": cached, "out": out}}
+    if brief: a["brief"] = brief
+    return a
+def run(name, st, reviews=None, sentinel=None):
+    d = os.path.join(base, name); os.makedirs(d)
+    json.dump(st, open(d + "/state.json", "w")); json.dump({"branch": "b", "moved": len(os.listdir(base))}, open(d + "/run.json", "w"))
+    for (tid, k), body in (reviews or {}).items():
+        os.makedirs(f"{d}/review/{tid}", exist_ok=True); json.dump(body, open(f"{d}/review/{tid}/review-{k}.json", "w"))
+    if sentinel: json.dump(sentinel, open(d + "/sentinel.json", "w"))
+blk = lambda ax, rule=None: {"severity": "blocker", "axis": ax, "rule": rule, "file": "a", "line": 1, "problem": "p"}
+st1 = {"schema": 1, "branch": "feature/one", "order": ["M1", "M2", "M3"], "workers": {"agy-1": {"kind": "agy"}, "codex-1": {"kind": "codex"}},
+  "lead": {"name": "lead", "kind": "claude"}, "run": {"started": 1, "ended": 2, "lead_tokens": {"in": 300000, "cached": 250000, "out": 9000}},
+  "lead_events": [{"kind": "question"}] * 2 + [{"kind": "finished-task"}] * 4,
+  "tasks": {
+   "M1": {"title": "Login API", "status": "merged", "review_round": 3,
+          "sent": {"skills": {"big-skill": "ok"}, "sections": {"Your role": 900, "Result shape": 1500, "Rules for you": 2200}},
+          "attempts": [att("coder", "codex-1", "task.md", 150000, 100000, 5000, brief=9000),
+                       att("reviewer", "rev", None, 40000, 0, 2000), att("coder", "codex-1", "review-fix-1.md", 120000, 90000, 4000),
+                       att("reviewer", "rev", None, 40000, 0, 2000), att("coder", "codex-1", "review-fix-2.md", 110000, 90000, 4000),
+                       att("reviewer", "rev", None, 40000, 0, 2000)]},
+   "M2": {"title": "Big page", "status": "merged", "review_round": 0,
+          "sent": {"skills": {"small-skill": "ok"}, "sections": {"Plan text": 40000, "Rules for you": 2200, "Your role": 900}},
+          "attempts": [att("coder", "agy-1", "task.md", 5900000, 5600000, 20000, brief=45000)]},
+   "M3": {"title": "Flaky", "status": "merged", "review_round": 0, "sent": {"skills": {"big-skill": "ok"}},
+          "attempts": [att("coder", "codex-1", "task.md", 50000, 0, 1000, outcome="parked as failed: lost"),
+                       att("coder", "codex-1", "task.md", 60000, 30000, 1000), att("coder", "codex-1", "fix-1.md", 30000, 20000, 1000)]}}}
+run("2026-12-01-one", st1, {("M1", 1): {"findings": [blk("rules", "no any"), blk("rules", "no any")]},
+                             ("M1", 2): {"findings": [blk("rules", "no any"), blk("spec")]}},
+    {"findings": [{"check": "skill-no-evidence", "text": "M3: the result says nothing about big-skill"}]})
+run("2026-12-02-old", {"schema": 1, "branch": "feature/old", "order": ["M1"], "workers": {}, "tasks": {"M1": {"title": "Old", "status": "merged",
+    "attempts": [{"kind": "coder", "agent": "c", "outcome": "done"}]}}})
+PY
+out=$("$ORCH" sentinel tokens 2>&1)
+check "totals over every finished run in drafts (an old run with no token data adds nothing), and the lead's share" 'grep -q "^Token report: 2 run(s), 6.9M tokens (in 6.8M, cached 6.2M, fresh 660k, out 51k); 10 job(s); lead 4%$" <<<"$out"'
+check "the biggest cost first: the AGY milestone whose in was mostly its own cached chat, with the numbers; the plan text is the big part of its task file" 'sed -n 3p <<<"$out" | grep -q "5.9M  M2 \"Big page\" (2026-12-01-one)   \[who: agent\]" && grep -q "95% of its 5.9M in was the agents. own chat read again (cached); new text was 300k; its task file was big: 45,000 chars (Plan text 40,000, Rules for you 2,200)" <<<"$out" && grep -q "the plan.s text for this milestone is long" <<<"$out"'
+check "an agent on one milestone gets no second row; one with nothing to say gets none" '! grep -q "agent agy-1" <<<"$out" && ! grep -q "agent codex-1" <<<"$out"'
+check "the milestone with review-fix rounds: cost share, more than the first build, the rule broken most and where to put it" 'grep -q "2 review-fix round(s) cost 238k (46%), more than the first build (155k); the reviews found 1 spec and 3 rules blocker(s)" <<<"$out" && grep -q "rule \"no any\" was broken 3x: put it in the profile.s house rules or a project skill" <<<"$out"'
+check "a lost job and a failed check are named with what they cost" 'grep -q "the check failed 1 time(s) after the coder said done: 31k of fixes; 1 job(s) never finished (lost, parked or not delivered) and still cost 51k" <<<"$out"'
+check "a skill: size x reads, and the coder said nothing about it in a milestone" 'grep -q "~15k  skill big-skill" <<<"$out" && grep -q "SKILL.md is 12,040 chars (~3k tokens), read about 5 time(s) in 2 milestone(s); the coder.s result said nothing about it in 1 of them" <<<"$out" && grep -q "give it to fewer of them" <<<"$out"'
+check "the lead: wake-ups by kind, tokens per wake-up, cached share, and which kind to cut" 'grep -q "6 wake-up(s) (finished-task 4, question 2), about 52k each; 83% of its in was its own chat read again (cached)" <<<"$out" && grep -q "most wake-ups were .finished-task." <<<"$out"'
+check "who to change is named on every cost; suggestions only" '[ "$(grep -c "\[who: " <<<"$out")" = 5 ] && grep -q "Suggestions only: orch never edits a skill, profile or playbook by itself" <<<"$out"'
+check "orch never edits a skill or anything in the repo" 'cmp -s .agents/skills/big-skill/SKILL.md "$WORK/big-before" && [ -z "$(git status --porcelain -- .agents)" ]'
+js=$("$ORCH" sentinel tokens --json --top 3 2>&1)
+check "--json and --top: the same report as data" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert len(d[\"top\"]) == 3 and d[\"more\"] > 0 and d[\"top\"][0][\"what\"].startswith(\"M2\") and len(d[\"runs\"]) == 2" "$js"'
+js=$("$ORCH" sentinel tokens --json --last 1 2>&1)
+check "--last 1: only the newest run" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d[\"runs\"] == [\"2026-12-02-old\"] and d[\"top\"] == []" "$js"'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"
