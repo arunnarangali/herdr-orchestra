@@ -36,7 +36,8 @@ SUGGESTION: [spec] web/src/pages/Import.tsx:88 — the preview re-renders on eve
 
 The summary lists every finding under Spec or Rules, and which rules were broken most often; `orch report` counts them too.
 
-- **No blockers:** the review passes. Suggestions are kept for the summary.
+- **Clear approval:** the review passes. Suggestions are kept for the summary.
+- **Unclear review** (for example no verdict, an unknown severity, or a criterion left out): the milestone is paused and nothing lands.
 - **Blockers:** they become a problem-only **fix job** for the next free coder, preferring the one who built it. Up to 2 rounds, then one more on a stronger model.
 
 A reviewer should be at least as strong as the work it reviews: `orch sync` warns when a high-tier milestone is reviewed by a lower-tier model.

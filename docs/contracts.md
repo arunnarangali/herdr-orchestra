@@ -93,7 +93,9 @@ optional: a review without them is read as before. The summary groups findings b
 how often each rule was broken.
 
 A `blocker` finding or an unmet criterion becomes a problem-only fix job for a coder. Suggestions go into the
-summary. Without the JSON file, `review-N.md` lines starting `BLOCKER:`, `SUGGESTION:` or `NO FINDINGS` are read.
+summary. A review passes only when it says so clearly: `verdict` is `approve`, `findings` is a list whose severities are
+`blocker` or `suggestion`, and every acceptance criterion (except deferred ones) is listed with `met` `true`.
+Anything else with no blocker pauses the milestone. Without a readable JSON file, `review-N.md` lines starting `BLOCKER:`, `SUGGESTION:` or `NO FINDINGS` are read.
 
 ## events.jsonl (orch → you)
 

@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.60.1] - 2026-12-08
+
+**An unclear review no longer passes.** Before, only a finding marked `blocker` or a criterion with `met: false` stopped a milestone, so `{}`, a `critical` finding or `"verdict": "reject"` with nothing listed all landed.
+- A review now passes only with `verdict: approve`, readable findings, and every acceptance criterion (except deferred ones) listed as met.
+- Anything else with no blocker pauses the milestone, for example: `M2 paused: review output not usable`.
+- Blockers still go back to the coder as before, and `.md` reviews still work. No text sent to any agent grew.
+
 ## [6.60.0] - 2026-12-08
 
 **Live QA is gone.** It cost too much time for what it gave. Removed everywhere:
