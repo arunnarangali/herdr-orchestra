@@ -4098,5 +4098,44 @@ js=$("$ORCH" sentinel tokens --json --last 1 2>&1)
 check "--last 1: only the newest run" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d[\"runs\"] == [\"2026-12-02-old\"] and d[\"top\"] == []" "$js"'
 cd "$WORK" || exit
 
+echo "84. the review gate: only a clear approval lands; anything unclear pauses (6.60.1)"
+check "unclear reviews do not approve; clear approvals, blockers and old review files still work" 'python3 - "$ORCH" <<PY
+import importlib.machinery, importlib.util, sys, json, tempfile, pathlib
+loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+d = pathlib.Path(tempfile.mkdtemp()); rd = d / "review" / "M1"; rd.mkdir(parents=True)
+m.ORCH = d; m.load = lambda: {"tasks": {"M1": {"deferred": {"AC2": {"reason": "no API"}}}}}
+(rd / "task.json").write_text(json.dumps({"acceptance_criteria": [{"id": "AC1"}, {"id": "AC2"}]}))
+met = [{"id": "AC1", "met": True}]
+def gate(body):
+    (rd / "review-1.json").write_text(json.dumps(body))
+    b, _, known = m.review_findings("M1", 1)
+    return "unclear" if not known else "blocked" if b else "approved"
+def ok(**kw):
+    return {"verdict": "approve", "criteria": met, "findings": [], **kw}
+cases = [
+    ("clear approval", ok(), "approved"),
+    ("suggestions only", ok(findings=[{"severity": "suggestion"}]), "approved"),
+    ("deferred one listed as not met", ok(criteria=met + [{"id": "AC2", "met": False}]), "approved"),
+    ("blocker", ok(verdict="changes", findings=[{"severity": "blocker"}]), "blocked"),
+    ("criterion not met", ok(criteria=[{"id": "AC1", "met": False}]), "blocked"),
+    ("empty object", {}, "unclear"),
+    ("not an object", [], "unclear"),
+    ("unknown severity", ok(findings=[{"severity": "critical"}]), "unclear"),
+    ("finding is not an object", ok(findings=["SQL injection"]), "unclear"),
+    ("rejecting verdict, nothing listed", ok(verdict="reject"), "unclear"),
+    ("no verdict", {"criteria": met, "findings": []}, "unclear"),
+    ("no findings list", {"verdict": "approve", "criteria": met}, "unclear"),
+    ("met is text", ok(criteria=[{"id": "AC1", "met": "false"}]), "unclear"),
+    ("a criterion left out", ok(criteria=[]), "unclear"),
+]
+wrong = [(n, got, want) for n, body, want in cases for got in [gate(body)] if got != want]
+assert not wrong, wrong
+(rd / "review-1.json").write_text(json.dumps(ok(findings=[{"severity": "blocker"}, {"severity": "critical", "problem": "inj"}])))
+assert any("inj" in x for x in m.review_findings("M1", 1)[0]), "an unknown severity next to a blocker reaches the coder"
+(rd / "review-1.json").unlink(); (rd / "review-1.md").write_text("NO FINDINGS")
+assert m.review_findings("M1", 1) == ([], [], True), "a .md review still works"
+PY'
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

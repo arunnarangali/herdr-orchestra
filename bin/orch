@@ -3442,13 +3442,19 @@ def lead_approval_section(st):
 
 def review_findings(tid, k):
     """(blockers, suggestions, known) for review round k: review-k.json, else the BLOCKER:/SUGGESTION: lines of
-    review-k.md. known=False when neither is usable."""
+    review-k.md. known=False when it is neither a clear approval nor has a blocker: nothing lands on a guess."""
     rd = ORCH / "review" / tid
     d, err = read_json(rd / f"review-{k}.json")
-    if isinstance(d, dict) and isinstance(d.get("findings", []), list):
-        blockers, sugg = [], []
-        for f in d.get("findings", []):
+    if not err:
+        d = d if isinstance(d, dict) else {}
+        findings, criteria = d.get("findings"), d.get("criteria", [])
+        clear = (isinstance(findings, list) and isinstance(criteria, list)
+                 and str(d.get("verdict", "")).strip().lower().startswith("approv"))
+        blockers, sugg, odd, seen = [], [], [], set()
+        for f in findings if isinstance(findings, list) else []:
             if not isinstance(f, dict):
+                clear = False
+                odd.append(str(f))
                 continue
             line = f"{f.get('file', '?')}:{f.get('line', '?')} — {f.get('problem', '')} — {f.get('why', '')}"
             ax = finding_axis(f)
@@ -3456,15 +3462,26 @@ def review_findings(tid, k):
                 line = (f"[rules: {f['rule']}] " if ax == "rules" and f.get("rule") else f"[{ax}] ") + line
             if f.get("criterion"):
                 line += f" ({f['criterion']})"
-            (blockers if str(f.get("severity", "")).lower().startswith("block") else sugg).append(line)
+            sev = str(f.get("severity", "")).strip().lower()
+            (blockers if sev.startswith("block") else sugg if sev.startswith("suggest") else odd).append(line)
         try:
             dfr = deferred_of(load()["tasks"].get(tid, {}))
         except (OSError, ValueError, KeyError, SystemExit):
             dfr = {}
-        for c in d.get("criteria", []) if isinstance(d.get("criteria", []), list) else []:
-            if isinstance(c, dict) and c.get("met") is False and str(c.get("id")) not in dfr:
+        for c in criteria if isinstance(criteria, list) else []:
+            if not isinstance(c, dict) or not isinstance(c.get("met"), bool):
+                clear = False
+                continue
+            seen.add(str(c.get("id")))
+            if not c["met"] and str(c.get("id")) not in dfr:
                 blockers.append(f"{c.get('id', '?')} not met — {c.get('note', '')}")
-        return [f"BLOCKER: {b}" for b in blockers], [f"SUGGESTION: {s}" for s in sugg], True
+        contract = read_json(rd / "task.json")[0] or {}       # every criterion the milestone has must be answered
+        if any(c["id"] not in seen and c["id"] not in dfr for c in contract.get("acceptance_criteria", [])):
+            clear = False
+        if blockers:
+            blockers += odd                                   # a severity orch can't read still reaches the coder
+        return ([f"BLOCKER: {x}" for x in blockers], [f"SUGGESTION: {x}" for x in sugg],
+                bool(blockers) or (clear and not odd))
     rp = rd / f"review-{k}.md"
     lines = [l.strip() for l in (rp.read_text().splitlines() if rp.exists() else []) if l.strip()]
     blockers = [l for l in lines if l.upper().startswith("BLOCKER")]
@@ -9801,8 +9818,8 @@ def _autopilot(args):
             blockers, _, known = review_findings(tid, k)
             where = f".orchestrate/review/{tid}/review-{k}.json"
             if not known:
-                park(tid, "paused", f"review output not usable (no valid {where}, no BLOCKER/SUGGESTION/NO FINDINGS "
-                                    f"lines in review-{k}.md)")
+                park(tid, "paused", f"review output not usable: {where} (or review-{k}.md) shows no clear approval "
+                                    f"and no blocker")
             elif blockers:
                 code, _ = run("bump", tid, "review", ok=(0, 3))
                 if code == 3:

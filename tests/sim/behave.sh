@@ -76,14 +76,19 @@ if [[ $file == .orchestrate/review/* ]]; then           # reviewer
   k=$(grep -oE 'review-task-[0-9]+' <<<"$base" | grep -oE '[0-9]+')
   out=.orchestrate/review/$tid/review-$k
   if [ "$tid" = M23 ]; then     # two questions: one spec and one rules finding, both suggestions (nothing blocks)
-    echo '{"verdict":"approve","criteria":[],"findings":[{"severity":"suggestion","axis":"spec","file":"dd.txt","line":1,"problem":"no test for a zero discount","why":"edge case"},{"severity":"suggestion","axis":"rules","rule":"ADR 0001: money is whole paise","file":"dd.txt","line":1,"problem":"discount kept as a decimal","why":"rounding"}]}' > $out.json
+    echo '{"verdict":"approve","criteria":[{"id":"AC1","met":true,"note":"dd.txt"}],"findings":[{"severity":"suggestion","axis":"spec","file":"dd.txt","line":1,"problem":"no test for a zero discount","why":"edge case"},{"severity":"suggestion","axis":"rules","rule":"ADR 0001: money is whole paise","file":"dd.txt","line":1,"problem":"discount kept as a decimal","why":"rounding"}]}' > $out.json
   elif [ "$tid" = M21 ]; then     # the deferred criterion is not met, as agreed: not a blocker
     echo '{"verdict":"approve","criteria":[{"id":"AC1","met":true,"note":"w.txt"},{"id":"AC2","met":false,"note":"deferred: no API"}],"findings":[]}' > $out.json
   elif [ "$tid" = M2 ] && [ "$k" = 1 ]; then
     if [ -f "$FH/review-md" ]; then echo "BLOCKER: b.txt must say validated" > $out.md; echo "SUGGESTION: add docs" >> $out.md
     else echo '{"verdict":"changes","criteria":[],"findings":[{"severity":"blocker","file":"b.txt","line":1,"problem":"b.txt must say validated","why":"AC1"},{"severity":"suggestion","file":"b.txt","line":1,"problem":"add docs","why":"readers"}]}' > $out.json; fi
   elif [ -f "$FH/review-md" ]; then echo "NO FINDINGS" > $out.md
-  else echo '{"verdict":"approve","criteria":[],"findings":[]}' > $out.json; fi
+  else                          # approve, answering every acceptance criterion, as the review task asks
+    python3 -c 'import json,sys
+try: ids = [c["id"] for c in json.load(open(sys.argv[1]))["acceptance_criteria"]]
+except (OSError, ValueError, KeyError): ids = []
+print(json.dumps({"verdict": "approve", "criteria": [{"id": i, "met": True} for i in ids], "findings": []}))' \
+      .orchestrate/review/$tid/task.json > $out.json; fi
   touch .orchestrate/review/$tid/done-$k; echo idle > "$FH/$agent.status"; exit 0
 fi
 # scenario hook: rate limit once for this agent+task
