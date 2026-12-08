@@ -256,15 +256,15 @@ check "lead plan prints version line + playbook" 'grep -q "^herdr-orchestra .* l
 out=$("$ORCH" lead run)
 check "lead run prints version line + playbook" 'grep -q "lead playbook: run" <<<"$out" && grep -q "event manager" <<<"$out" && grep -q "orch dispatch" <<<"$out"'
 check "lead commands work outside a git repo" '(cd "$WORK" && "$ORCH" lead plan >/dev/null && "$ORCH" agents >/dev/null)'
-st=$("$ORCH" lead plan); qu=$("$ORCH" lead plan quick); fu=$("$ORCH" lead plan full)
+st=$("$ORCH" lead plan); qu=$("$ORCH" lead plan quick); fu=$("$ORCH" lead plan full); sd=$("$ORCH" lead plan sides)
 check "lead plan prints only the start: the quick-or-full decision and the split test, not steps 3-10" 'grep -q "## 2b. Quick or full" <<<"$st" && grep -q "Step 4b, the split test" <<<"$st" && grep -q "Start from ONE milestone" <<<"$st" && ! grep -q "## 3. Discover the team" <<<"$st" && grep -q "orch lead plan quick" <<<"$st" && grep -q "orch lead plan full" <<<"$st"'
 check "lead plan quick prints the rules a quick plan uses" 'grep -q "lead playbook: plan (quick)" <<<"$qu" && grep -q "Acceptance criteria are observable" <<<"$qu" && grep -q "Likely files is the scope" <<<"$qu" && grep -q "\*\*small\*\*: mechanical" <<<"$qu" && grep -q "Check command\*\*: one command" <<<"$qu" && grep -q "Estimate the time" <<<"$qu" && ! grep -q "## 3. Discover" <<<"$qu"'
 check "lead plan full prints steps 3-10 with no markers" 'grep -q "## 3. Discover the team" <<<"$fu" && grep -q "## 10. Validate and show the plan" <<<"$fu" && ! grep -q "<!--" <<<"$fu$st$qu" && ! grep -q "Start from ONE milestone" <<<"$fu"'
 check "start + full + the quick run's own steps hold every line of the plan playbook (nothing lost)" 'python3 -c "
 import collections,re,sys
 src=[l for l in open(\"$ROOT/playbooks/plan.md\").read().splitlines() if not re.match(r\"^<!-- \",l)]
-got=collections.Counter(sys.argv[1].splitlines()+sys.argv[2].splitlines()+sys.argv[3].splitlines())
-sys.exit(any(got[l]<n for l,n in collections.Counter(src).items() if l.strip()))" "$st" "$fu" "$qu"'
+got=collections.Counter(sys.argv[1].splitlines()+sys.argv[2].splitlines()+sys.argv[3].splitlines()+sys.argv[4].splitlines())
+sys.exit(any(got[l]<n for l,n in collections.Counter(src).items() if l.strip()))" "$st" "$fu" "$qu" "$sd"'
 check "lead plan refuses an unknown part" '! "$ORCH" lead plan fast >/dev/null 2>&1'
 check "lead run --section prints one part of the run playbook" '"$ORCH" lead run --section FAILED | qgrep -q "^| \`FAILED Mn\`: checks" && "$ORCH" lead run --section ALL_DONE | qgrep -q "^## 3. ALL_DONE" && "$ORCH" lead run --section rules | qgrep -q "^## Hard rules"'
 check "a wake-up runs only orch events, not the whole run playbook again" 'for f in "$ROOT/skills/orch-run/SKILL.md" "$ROOT/claude-commands/orch-run.md" "$ROOT/opencode-commands/orch-run.md"; do grep -q "run only \`orch events\`" "$f" && grep -q "do not run \`orch lead run\` again" "$f" || exit 1; done'
@@ -4260,6 +4260,17 @@ full_again("nothing changed")
 (root / "c.txt").write_text("c"); g("add", "base.txt"); g("commit", "-qm", "other work landed", "--allow-empty"); full_again("the base moved")
 (root / "d.txt").write_text("d"); (rd / ("review-%d.json" % st["tasks"]["M1"]["review_round"])).unlink(); full_again("the last round gave no review")
 PY'
+
+echo "89. lead plan full prints the frontend-and-backend section only where it applies (6.61.1)"
+SD="$WORK/sides"; mkdir -p "$SD/one" "$SD/mono/web" "$SD/mono/api" "$SD/ws/web" "$SD/ws/api"
+for r in one mono ws/web ws/api; do git -C "$SD/$r" init -q; done
+echo '{}' > "$SD/one/package.json"; git -C "$SD/one" add -A
+echo '{}' > "$SD/mono/web/package.json"; echo '[project]' > "$SD/mono/api/pyproject.toml"; git -C "$SD/mono" add -A
+one=$(cd "$SD/one" && "$ORCH" lead plan full 2>&1); mono=$(cd "$SD/mono" && "$ORCH" lead plan full 2>&1)
+ws=$(cd "$SD/ws" && "$ORCH" lead plan full 2>&1); sides=$(cd "$SD/one" && "$ORCH" lead plan sides 2>&1)
+check "one app in one repo: no 9a, one line saying how to get it" '! grep -q "^## 9a\." <<<"$one" && ! grep -q "^Check frontend:" <<<"$one" && grep -q "orch lead plan sides" <<<"$one"'
+check "two apps in one repo, or a folder of repos: 9a is printed" 'grep -q "^## 9a\." <<<"$mono" && grep -q "^Repos: frontend, backend" <<<"$mono" && grep -q "^## 9a\." <<<"$ws" && ! grep -q "orch lead plan sides" <<<"$mono"'
+check "orch lead plan sides prints 9a anywhere; the full part is shorter without it" 'grep -q "^## 9a\." <<<"$sides" && ! grep -q "<!--" <<<"$sides$one$mono" && [ ${#one} -lt $(( ${#mono} - 2000 )) ]'
 
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
