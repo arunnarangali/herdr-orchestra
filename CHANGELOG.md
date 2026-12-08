@@ -2,6 +2,18 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.60.0] - 2026-12-08
+
+**Live QA is gone.** It cost too much time for what it gave. Removed everywhere:
+- the `orch qa` command (start, recheck, status, clean, accept), its testers, watcher, report files and the `QA-DONE` wake-up;
+- the `QA: yes (<why>)` plan line. An old plan that still has it keeps working: orch ignores the line;
+- `orch finish` no longer waits for QA, and `orch fix` no longer adds QA-only rules (a forced new test, waiting on other open fixes);
+- `playbooks/qa.md`, the live QA line in the plan playbook, and the QA steps at ALL_DONE.
+
+The UI preview (prototype) gate and the preview rule for UI profiles stay as they are.
+
+Example: a plan with `QA: yes (new screen)` now runs and finishes like any other plan, with no QA step at the end.
+
 ## [6.59.0] - 2026-12-08
 
 **Orch Sentinel, part 5: `orch sentinel tokens`, where the tokens went and what to change.** It reads only what orch already saved for finished runs (`.orchestrate/drafts/`) and the current run, and lists the biggest costs. Each one has a reason backed by the saved numbers and a fix to try, and names who should change it: orch (its own text), the plan, the project (skills, rules) or the agent. No AI, 0 tokens for the lead, coders and reviewer, and it never edits a skill, profile or playbook.

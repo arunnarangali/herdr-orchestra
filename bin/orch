@@ -188,7 +188,7 @@ def state_lock():
 # usable while autopilot drives: reads, and the lead's requests (the event manager carries them out)
 LEASE_FREE = {"status", "ready", "pick", "report", "approve", "autopilot", "events", "dispatch", "answer", "defer",
               "fix", "team", "resume", "bench", "stop", "doctor", "plan", "story", "check", "free", "manual", "view",
-              "board", "changes", "onboard", "drafts", "qa", "sentinel"}
+              "board", "changes", "onboard", "drafts", "sentinel"}
 _LEASE = None
 
 
@@ -1438,10 +1438,9 @@ def parse_workers(s):
 
 # ---------------------------------------------------------------- commands
 def plan_gates(get, quick, errors, warns):
-    """The two optional gates of a full plan (6.56.0): `Prototype: waiting|approved <path>` (a UI preview the
-    developer approves before the run starts) and `QA: yes (<why>)` (live QA after every milestone landed).
-    Returns (prototype or None, qa or None)."""
-    proto, qa = None, None
+    """The optional gate of a full plan (6.56.0): `Prototype: waiting|approved <path>`, a UI preview the developer
+    approves before the run starts. Returns the prototype or None. (An old `QA:` header line is ignored.)"""
+    proto = None
     pv = get("prototype")
     if pv and pv.split()[0].lower() not in ("none", "no", "-"):
         status, _, path = pv.partition(" ")
@@ -1458,39 +1457,7 @@ def plan_gates(get, quick, errors, warns):
                 warns.append(f"Prototype {path} does not exist yet — write it before you ask the developer")
             if quick:
                 warns.append("`Mode: quick` with a Prototype: a quick run has no UI preview step")
-    qv = get("qa")
-    if qv:
-        on = qv.split()[0].lower().rstrip(":,")
-        if on not in ("yes", "no"):
-            errors.append(f"QA must be `yes (<why>)` or `no`, got {qv!r}")
-        elif on == "yes" and quick:
-            warns.append("`Mode: quick` skips live QA (`QA: yes` is ignored); use `Mode: full` for it")
-        elif on == "yes":
-            qa = {"on": True, "why": qv[3:].strip(" ()—-:")}
-    return proto, qa
-
-
-def qa_playbook(part=None):
-    """playbooks/qa.md: part "start" (the matrix and `orch qa start`), "after" (the reports are in), or all of it."""
-    pb = asset("playbooks/qa.md") or die("playbooks/qa.md not found next to orch or in the install")
-    head, _, tail = pb.read_text().partition("<!-- after -->\n")
-    return {"start": head, "after": tail}.get(part, head + tail)
-
-
-def qa_note(st):
-    """What a run with `QA: yes` adds to ALL_DONE: the QA steps the first time, one line once QA is under way, and
-    nothing when QA is done or the plan has none. "" for every other run."""
-    if not (st.get("qa") or {}).get("on") or st.get("mode") == "quick":
-        return ""
-    qr = st.get("qa_run") or {}
-    if qr.get("status") in ("passed", "accepted"):
-        return ""
-    if not qr:
-        return "\n" + qa_playbook("start")
-    if qr.get("status") == "fixing":
-        return ("\nLive QA: fixes landed. `orch qa recheck` tests the failed rows again (`orch lead run --section qa`, "
-                "step 4).\n")
-    return ""
+    return proto
 
 
 def cmd_sync(args):
@@ -1848,7 +1815,7 @@ def cmd_sync(args):
         if skipped:
             warns.append(f"{', '.join(skipped)} say `Review: no` — a full run reviews every milestone, so they are "
                          f"reviewed anyway (only a quick run can skip the review)")
-    proto, qa = plan_gates(get, quick, errors, warns)
+    proto = plan_gates(get, quick, errors, warns)
     # hard to undo (`Door: one-way (why)`): always waits for the developer's `orch approve` before it lands
     doors = {}
     for tid in ids:
@@ -2119,8 +2086,6 @@ def cmd_sync(args):
         "lead_rules": old.get("lead_rules") if old.get("branch") == branch else None,
         "tree_task": old.get("tree_task"),
         **({"prototype": proto} if proto else {}),
-        **({"qa": qa} if qa else {}),
-        **({"qa_run": old["qa_run"]} if old.get("qa_run") and old.get("branch") == branch else {}),
         "workers": {},
         "order": ids,
         "tasks": {},
@@ -5452,10 +5417,6 @@ def cmd_finish(args):
     left = [f"{k} ({v['status']})" for k, v in st["tasks"].items() if v["status"] not in ("merged", "skipped")]
     if left:
         die("not every milestone has landed: " + ", ".join(left))
-    qs = (st.get("qa_run") or {}).get("status")
-    if (st.get("qa") or {}).get("on") and st.get("mode") != "quick" and qs not in ("passed", "accepted"):
-        die(f"live QA is {qs or 'not started'} (the plan says `QA: yes`): `orch lead run --section qa` has the steps; "
-            f"`orch qa clean` marks it passed, or the developer accepts it as it is: `orch qa accept \"<why>\"`")
     sidebar_clear_now(st)                # the run is over: herdr's sidebar shows the agents' own names again
     if git("rev-parse", "--abbrev-ref", "HEAD", cwd=ROOT).stdout.strip() != st["branch"] or is_dirty(ROOT):
         die(f"main tree must be clean and on {st['branch']}")
@@ -8308,14 +8269,7 @@ def cmd_fix(args):
         who = to or next((w for w in (t.get("worker"), t.get("last_worker"), *reversed(built)) if w in st["workers"]), None)
         title = f"Fix for {tid}: {text[:60]}" + ("..." if len(text) > 60 else "")
         review = field(src, "review", "no")
-        # live QA (6.56.0): a bug fix proves itself with a new test, and never shares files with another open fix
-        qa_fix = bool(st.get("qa_run")) and st["qa_run"].get("status") not in ("passed", "accepted")
-        mine = set(t.get("files") or [])
-        clash = [k for k, v in st["tasks"].items() if qa_fix and v.get("fix_of") and v["status"] not in
-                 ("merged", "skipped") and mine & set(v.get("files") or []) and (v.get("assign") or v.get("worker")
-                                                                               or v.get("last_worker")) != who]
-        sec = [f"## [x] {new}: {title}", f"Depends on: {tid} (a fix to what {tid} built)"
-               + "".join(f", {c} (same files)" for c in clash),
+        sec = [f"## [x] {new}: {title}", f"Depends on: {tid} (a fix to what {tid} built)",
                f"Why separate: a change the developer asked for after {tid} landed.", f"Review: {review}",
                "Estimate: none"]
         if field(src, "role"):
@@ -8327,9 +8281,7 @@ def cmd_fix(args):
         if t.get("tier"):
             sec += [f"Tier: {t['tier']}", f"Model why: a fix to {tid}, for the coder who built it."]
         sec += [f"Goal: {text}", f"Why: the developer asked for this after {tid} landed.", "Acceptance criteria:",
-                f"- {text}", *(["- a new test reproduces this bug: it fails without the fix and passes with it"]
-                               if qa_fix else []),
-                f"- nothing else that {tid} built changes, and the check command passes",
+                f"- {text}", f"- nothing else that {tid} built changes, and the check command passes",
                 "Open questions:", "- none", ""]
         # the same skills as Mn (the set it was built with), plus any the fix's own words match (6.52.0)
         keep = [dict(c, **{"from": "plan"}) for c in milestone_skills(st, tid)]
@@ -8342,7 +8294,7 @@ def cmd_fix(args):
         plan.write_text(body.rstrip("\n") + "\n\n" + "\n".join(sec))
         st["order"].append(new)
         st["tasks"][new] = {
-            "title": title, "deps": [tid, *clash], "prefer": "any",
+            "title": title, "deps": [tid], "prefer": "any",
             "review": review.lower().startswith("y") and st.get("reviewer") is not None,
             "status": "pending", "reason": f"fix for {tid}", "worker": None, "dir": None, "attempt": 0, "fix": 0,
             "review_round": 0, "wait": None, "files": list(t.get("files") or []), "parallel": False,
@@ -8357,14 +8309,10 @@ def cmd_fix(args):
         if who:
             st["tasks"][new]["assign"] = who
             st["tasks"][new]["assign_by"] = "lead" if to else "orch"
-        if qa_fix:
-            st["qa_run"].update({"status": "fixing"})        # QA passes again only after `orch qa recheck`
         story_note(st, f"{new} added: a follow-up to {tid} (\"{text[:200]}\"), sent to {who or 'the next free coder'}")
         save(st)
         print(f"FIX {new} \"{title}\" -> {who or 'the next free coder (nobody on the team built ' + tid + ')'}; "
               f"added to plan.md, the check" + (" and the review" if st["tasks"][new]["review"] else "") + " still run")
-        if clash:
-            print(f"WAITS   {new} starts after {', '.join(clash)}: they change the same files on another coder")
         # like `orch start`: make sure herdr still runs the agents this fix goes to. After a finished run the
         # developer may have closed and reopened their panes, which come back without their names; a fix sent to a
         # name herdr doesn't know would wait with nobody working on it, while everyone thinks it runs.
@@ -8389,204 +8337,6 @@ def cmd_fix(args):
               f"opens the ones that are really gone); then {new} goes on by itself"
               + (f", or send it to another coder: `orch dispatch {new} --to <worker>`" if len(st["workers"]) > 1 else ""))
         sys.exit(3)
-
-
-# ---------------------------------------------------------------- live QA (6.56.0)
-QA_SLICES = {"A": "login, session and lifecycle", "B": "main flows, edge cases and UI",
-             "C": "permissions, isolation and API security"}
-QA_RESULT_RE = re.compile(r"(?m)^RESULT:\s*(PASS|FAIL)\b")
-
-
-def qa_dir():
-    return ORCH / "qa"
-
-
-def qa_brief(slices, k, matrix, reports, rows):
-    """What one QA tester is sent: read-only rules, its slice(s) of the matrix, the report it must write."""
-    qa = qa_dir()
-    lines = [f"# Live QA, round {k}: slice {', '.join(slices)}", "",
-             "You test the running app for this feature. You are READ-ONLY on the repo: never edit, add, delete, "
-             f"commit or stash a repo file. You may write only under {qa}/ (scripts in {qa}/scripts/, never /tmp).",
-             f"How to reach the stack: the `Services:` line of {matrix}. Don't start, stop or reset services or data "
-             "the matrix doesn't tell you to.",
-             "Test the RUNNING app: a real browser (Playwright, headless) for UI rows, real HTTP requests for API rows. "
-             "Watch the browser console too.", ""]
-    for sl in slices:
-        again = rows.get(sl)
-        lines.append(f"- Slice {sl} ({QA_SLICES[sl]}): the `## {sl}` rows of {matrix}"
-                     + (f", only these rows again (they failed last round): {', '.join(again)}" if again else "")
-                     + f". Report: {reports[sl]}")
-    lines += ["", "Each report holds a table `| Row | Result | Note |` with one line per row (Result PASS or FAIL), "
-              "then for every FAIL: steps to repeat it, expected, actual, and the `file:line` you think is at fault. "
-              "Its last line is `RESULT: PASS` (every row passed) or `RESULT: FAIL <how many>`.",
-              "Print the table in your chat as well. Write each report file as your very last step: orch counts a "
-              "slice as done only when its report has the RESULT line, not when you go quiet."]
-    return "\n".join(lines) + "\n"
-
-
-def qa_failed_rows(path):
-    """The row ids a report marks FAIL (`| B3 | FAIL | ... |`)."""
-    try:
-        text = Path(path).read_text(errors="replace")
-    except OSError:
-        return []
-    return list(dict.fromkeys(re.findall(r"(?m)^\|\s*([A-C]\d+)\s*\|\s*FAIL\b", text)))
-
-
-def qa_poll(st):
-    """One look at the report files of the running QA round. When every slice has its RESULT line (or the round
-    ran out of time) the round is `reported` and the lead gets QA-DONE. True when the round is over."""
-    qr = st.get("qa_run") or {}
-    if qr.get("status") != "running":
-        return True
-    res = {}
-    for sl, job in qr["jobs"].items():
-        with contextlib.suppress(OSError):
-            m = QA_RESULT_RE.search(Path(job["report"]).read_text(errors="replace"))
-            if m:
-                res[sl] = m.group(1)
-    late = now() - qr.get("since", now()) > int(os.environ.get("ORCH_QA_TIMEOUT_S", 7200))
-    if len(res) < len(qr["jobs"]) and not late:
-        return False
-    qr["results"] = res
-    qr.update({"status": "reported"})
-    missing = [sl for sl in qr["jobs"] if sl not in res]
-    text = (f"round {qr['round']}: " + ", ".join(f"{sl} {res[sl]}" for sl in res)
-            + (f"; no report from {', '.join(f'{sl} ({qr['jobs'][sl]['agent']})' for sl in missing)} in time"
-               if missing else ""))
-    lead_event(st, "qa-done", None, text)
-    story_note(st, f"live QA {text}", who="orch")
-    save(st)
-    if lead_on(st):
-        with contextlib.suppress(DeliveryError):
-            deliver(st, st["lead"]["name"], "orch: live QA reports are in. Run `orch events` and follow it.")
-    print(f"QA-DONE {text}")
-    return True
-
-
-def qa_agents(st):
-    """Who can test now: the reviewer first, then every coder without a milestone; only agents herdr has."""
-    names = ([st["reviewer"]] if st.get("reviewer") else []) + [
-        n for n, w in st["workers"].items() if not w.get("task") and not w.get("off")]
-    gone = not_in_herdr(st, names)
-    return [n for n in names if n not in gone]
-
-
-def cmd_qa(args):
-    """orch qa start | recheck | status | clean | accept "<why>" -> the live QA round of a `QA: yes` plan."""
-    sub = args[0] if args else "status"
-    st = load()
-    qr = st.get("qa_run") or {}
-    if sub == "watch":                        # the detached watcher `orch qa start` leaves behind
-        while True:
-            with state_lock():
-                over = qa_poll(load())
-            if over:
-                return
-            time.sleep(float(os.environ.get("ORCH_QA_POLL_S", 15)))
-    if sub == "status":
-        if qr.get("status") == "running":
-            with state_lock():
-                qa_poll(load())
-            qr = load().get("qa_run") or {}
-        print(f"QA {qr.get('status', 'not started')}" + (f" (round {qr['round']})" if qr.get("round") else "")
-              + "".join(f"\n  {sl}: {qr.get('results', {}).get(sl, 'waiting for ' + j['agent'])}  {j['report']}"
-                        for sl, j in (qr.get("jobs") or {}).items()))
-        return
-    if sub == "accept":
-        why = " ".join(args[1:]).strip() or die('say why the developer accepts it: orch qa accept "<their words>"')
-        with state_lock():
-            s_ = load()
-            s_["qa_run"] = {**(s_.get("qa_run") or {}), "status": "accepted", "accepted": why}
-            story_note(s_, f"live QA accepted by the developer: {why}")
-            save(s_)
-        print(f"QA ACCEPTED: {why}. `orch finish` may go on; list what is left in the summary as a follow-up")
-        return
-    if sub == "clean":
-        if qr.get("status") not in ("reported", "accepted", "passed"):
-            die("QA is " + (qr.get("status") or "not started") + ": clean up after a round whose every slice passed "
-                "(`orch qa status`), or after `orch qa accept \"<why>\"`")
-        fails = [sl for sl, r in (qr.get("results") or {}).items() if r != "PASS"]
-        if qr.get("status") == "reported" and (fails or len(qr.get("results") or {}) < len(qr.get("jobs") or {})):
-            die(f"QA round {qr['round']} did not pass ({', '.join(fails) or 'a slice has no report'}): fix the bugs "
-                f"(`orch fix Mn`), then `orch qa recheck`")
-        shutil.rmtree(qa_dir() / "scripts", ignore_errors=True)
-        dirty = [str(d) for d in dict.fromkeys([ROOT] + [Path(w["dir"]) for w in st["workers"].values() if w.get("dir")])
-                 if Path(d).exists() and is_dirty(Path(d))]
-        if dirty:
-            die("files changed during QA in " + ", ".join(dirty) + " — a tester is read-only: look with `git status` "
-                "there, and keep or remove them before you finish")
-        with state_lock():
-            s_ = load()
-            if s_["qa_run"]["status"] == "reported":
-                s_["qa_run"].update({"status": "passed"})
-            save(s_)
-        print(f"QA CLEAN: scripts removed, every folder clean; QA is {load()['qa_run']['status']}. `orch finish` may "
-              f"go on")
-        return
-    if sub not in ("start", "recheck"):
-        die("usage: orch qa start | recheck | status | clean | accept \"<why>\"")
-    if not (st.get("qa") or {}).get("on") or st.get("mode") == "quick":
-        die("this plan has no live QA (`QA: yes (<why>)` in the plan header of a full plan, then `orch sync`)")
-    if run_mode(st) == "subagent":
-        die("live QA sends testers to panes; this run is in subagent mode — test by hand, then `orch qa accept "
-            "\"<what you checked>\"`")
-    left = [f"{k} ({v['status']})" for k, v in st["tasks"].items() if v["status"] not in ("merged", "skipped")]
-    if left:
-        die("live QA starts once every milestone has landed: " + ", ".join(left))
-    if qr.get("status") == "running":
-        die(f"QA round {qr['round']} is still running (`orch qa status`)")
-    matrix = qa_dir() / "matrix.md"
-    try:
-        mtext = matrix.read_text()
-    except OSError:
-        die(f"write the test matrix first: {matrix} (`orch lead run --section qa`, step 1)")
-    slices = [sl for sl in QA_SLICES if re.search(rf"(?m)^## {sl}\b", mtext)]
-    if not slices:
-        die(f"{matrix} has no `## A`, `## B` or `## C` slice")
-    rows = {}
-    if sub == "recheck":
-        if not qr.get("results"):
-            die("no QA round to check again: `orch qa start`")
-        rows = {sl: qa_failed_rows(qr["jobs"][sl]["report"]) for sl in qr["jobs"]
-                if qr["results"].get(sl) != "PASS"}
-        slices = [sl for sl in slices if sl in rows]
-        if not slices:
-            die("every slice passed last round: `orch qa clean`")
-    agents = qa_agents(st)
-    if not agents:
-        die("no free agent herdr can reach to test: free a coder, or `orch team up` for the reviewer")
-    k = qr.get("round", 0) + 1
-    (qa_dir() / "scripts").mkdir(parents=True, exist_ok=True)
-    reports = {sl: str(qa_dir() / f"report-{sl}-{k}.md") for sl in slices}
-    for r in reports.values():
-        Path(r).unlink(missing_ok=True)
-    plan = {}                                 # one slice per agent; fewer agents than slices: one tests several
-    for i, sl in enumerate(slices):
-        plan.setdefault(agents[i % len(agents)], []).append(sl)
-    jobs = {}
-    for agent, sls in plan.items():
-        brief = qa_dir() / f"brief-{agent}-{k}.md"
-        brief.write_text(qa_brief(sls, k, matrix, reports, rows))
-        for sl in sls:
-            jobs[sl] = {"agent": agent, "report": reports[sl], "brief": str(brief)}
-    with state_lock():
-        s_ = load()
-        s_["qa_run"] = {"round": k, "status": "running", "since": now(), "jobs": jobs}
-        story_note(s_, f"live QA round {k}: " + ", ".join(f"{sl} -> {j['agent']}" for sl, j in jobs.items()))
-        save(s_)
-    for agent, sls in plan.items():
-        try:
-            deliver(st, agent, f"QA: read {qa_dir()}/brief-{agent}-{k}.md and carry it out exactly. You are "
-                               f"read-only on the repo. Last step: write the report file(s) it names.")
-            print(f"SENT QA slice {', '.join(sls)} -> {agent}  (report: {', '.join(reports[x] for x in sls)})")
-        except DeliveryError as e:
-            print(f"NOT SENT QA slice {', '.join(sls)} -> {agent}: {e}")
-    if os.environ.get("ORCH_QA_NO_WATCH") != "1":
-        with open(ORCH / "manager.out", "a") as out:
-            subprocess.Popen([sys.executable, os.path.abspath(__file__), "qa", "watch"], cwd=ROOT,
-                             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-        print("QA WAITS for the report files (not for idle panes): you are woken with QA-DONE when they are in. STOP.")
 
 
 EVENT_HELP = {
@@ -8619,7 +8369,6 @@ EVENT_HELP = {
     "herdr-restart": "most agents vanished at once: herdr was probably restarted or closed. Tell the developer to "
                      "run `orch resume` (it names the panes again and re-sends the work); then `orch team up` for "
                      "any agent it reports LOST.",
-    "qa-done": "the live QA testers wrote their reports: the steps are printed below.",
     "all_done": "every milestone landed. Finish .orchestrate/summary.md: the steps (section 3, ALL_DONE) are printed below.",
     "stopped": "the event manager stopped. Tell the developer why; they run `orch resume` (or `orch autopilot`).",
     "finished": "the developer ran `orch finish`. Post the MANUAL TESTS list printed below in your chat, numbered and "
@@ -8675,8 +8424,6 @@ def say_line(st, e):
         return f"The event manager stopped: {text}."
     if k == "finished":
         return f"The run is finished: {text}."
-    if k == "qa-done":
-        return f"Live QA is in: {text}."
     return f"{k} {name}: {text}".strip()
 
 
@@ -9103,9 +8850,7 @@ def _cmd_events(args):
             if rows:
                 print("| Event | What you do |\n|---|---|\n" + rows, end="")
             if "all_done" in kinds:
-                print("\n" + run_playbook_part(text, "ALL_DONE") + qa_note(st), end="")
-            if "qa-done" in kinds:
-                print("\n" + qa_playbook("after"), end="")
+                print("\n" + run_playbook_part(text, "ALL_DONE"), end="")
         if not pb:
             print("Handle each event above, then STOP: you are woken again when something else happens. Never prompt a "
                   "coder yourself and never poll.")
@@ -14143,14 +13888,14 @@ COMMANDS = {
     "send-job": cmd_send_job, "handoff": cmd_handoff, "needs-fix": cmd_needs_fix, "review-ok": cmd_review_ok,
     "requeue-review": cmd_requeue_review, "finish": cmd_finish, "resend": cmd_resend, "approve": cmd_approve,
     "report": cmd_report, "tokens": cmd_tokens, "events": cmd_events, "dispatch": cmd_dispatch, "answer": cmd_answer, "defer": cmd_defer,
-    "escalate": cmd_escalate, "fix": cmd_fix, "qa": cmd_qa, "plan": cmd_plan, "story": cmd_story, "manual": cmd_manual, "team": cmd_team, "bench": cmd_bench, "stop": cmd_stop,
+    "escalate": cmd_escalate, "fix": cmd_fix, "plan": cmd_plan, "story": cmd_story, "manual": cmd_manual, "team": cmd_team, "bench": cmd_bench, "stop": cmd_stop,
     "free": cmd_free, "doctor": lambda a: cmd_doctor_crash(a), "check": lambda a: cmd_check(a), "sub": lambda a: cmd_sub(a),
     "view": lambda a: cmd_view(a), "board": lambda a: cmd_board(a), "changes": lambda a: cmd_changes(a),
     "onboard": lambda a: cmd_onboard(a), "drafts": lambda a: cmd_drafts(a), "sentinel": lambda a: cmd_sentinel(a),
 }
 # they lock per step instead of for the whole command (long-running, or they start the event manager after)
 UNLOCKED = {"manual", "autopilot", "poll", "merge", "events", "dispatch", "answer", "defer", "fix", "team", "resume", "bench", "stop",
-            "doctor", "check", "free", "view", "board", "changes", "onboard", "drafts", "qa", "sentinel"}
+            "doctor", "check", "free", "view", "board", "changes", "onboard", "drafts", "sentinel"}
 
 USAGE = """usage: orch <command> [args]
   version                  print the installed herdr-orchestra version
@@ -14171,7 +13916,7 @@ USAGE = """usage: orch <command> [args]
                            during a run, `lead run` prints only the rules, the developer's part and open events
   lead plan quick|full     the rest of the plan playbook: a quick run's steps and rules, or steps 3-10 of the full process
   lead plan prototype      the UI preview steps (a full plan with new screens: every role and state, one HTML file)
-  lead run --section <EVENT|ALL_DONE|rules|short|developer|qa>   one part of the run playbook (orch events prints these)
+  lead run --section <EVENT|ALL_DONE|rules|short|developer>   one part of the run playbook (orch events prints these)
   lead onboard             the setup playbook: set this project up for its agents (rules, skills) with the
                            developer's tick; `orch lead plan` points the lead to it when a project needs it
   onboard [--json] [--all] what the project has for its agents: stack, commands, rule files, the skills each
@@ -14226,8 +13971,6 @@ USAGE = """usage: orch <command> [args]
                            rounds or escalation for them; the summary lists them as NOT done, with a follow-up
   fix <Mn> <text> [--to <worker>]   a change to something Mn already landed: a small follow-up milestone, sent
                            straight to the coder who built Mn (no new plan; check, review and summary still apply)
-  qa start|recheck|status|clean|accept "<why>"   live QA of a `QA: yes` plan after every milestone landed: read-only
-                           testers per slice (reviewer first, then free coders), woken by their report files
   agents sync [kind...]    install the orch-plan / orch-run / orch-explain / orch-onboard skills so every installed agent sees each one exactly once,
                            and remove old copies (run it after adding a new agent; the installer runs it)
   agents check             check every installed agent sees each orch skill once (not missing, not twice)
@@ -14548,9 +14291,7 @@ def run_playbook_mid(text, st):
     if rows:
         out.append("## Events open now (from section 2)\n| Event | What you do |\n|---|---|\n" + rows + "\n")
     if done or "all_done" in kinds:
-        out.append(run_playbook_part(text, "ALL_DONE") + qa_note(st))
-    if "qa-done" in kinds:
-        out.append(qa_playbook("after"))
+        out.append(run_playbook_part(text, "ALL_DONE"))
     out.append("Any other event: `orch lead run --section <EVENT>` prints its steps; `orch events` lists what is "
                "open.\n")
     return "".join(out)
@@ -14624,9 +14365,6 @@ def cmd_lead(args):
             die("usage: orch lead plan [quick | full | prototype]")
         if sub == "plan" and part == "prototype":       # 6.56.0: read only by a plan that needs a UI preview
             print((asset("playbooks/prototype.md") or die("playbooks/prototype.md not found")).read_text(), end="")
-            return
-        if sub == "run" and part == "--section" and len(args) > 2 and args[2].lower() == "qa":
-            print(qa_playbook(), end="")
             return
         if sub == "run" and part not in ("", "--section"):
             die("usage: orch lead run [--section <EVENT | ALL_DONE | rules>]")

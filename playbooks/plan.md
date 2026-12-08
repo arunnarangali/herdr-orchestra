@@ -210,9 +210,8 @@ Write the role from what you learned in research (the design system the app uses
 - **Setup command**: what a fresh worktree needs, or `none`.
 - Run the check yourself (in a quick run, skip this: the event manager's baseline does it). It must pass before any work: autopilot checks it at the start (and records `.orchestrate/baseline.txt` itself), and runs it on every merge before committing. If it already fails, list what fails and propose to the developer a narrower check command that passes today and still covers the feature. Never plan on "no new failures" being judged by eye.
 
-## 8a. UI preview and live QA: decide both
+## 8a. UI preview: decide it
 - **UI preview**: the feature adds a new screen, changes a layout a lot, or is a flow with several steps or states → run `orch lead plan prototype` and follow it now. Backend, API, infra, or a fix inside one component: skip it (no header line).
-- **Live QA**: a UI, full-stack or security-sensitive feature (login, permissions, other users' data) → header `QA: yes (<why>)`; ALL_DONE then adds the live QA steps. Docs-only or one-file work: leave it out.
 
 ## 9. Write `.orchestrate/plan.md` in EXACTLY this format (`orch sync` parses it)
 
