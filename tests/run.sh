@@ -108,6 +108,7 @@ check "M1, M2, M3 merged" '[ "$(status_of M1)$(status_of M2)$(status_of M3)" = m
 check "M4 paused with its question" '[ "$(status_of M4)" = paused ] && grep -q "which currency" "$WORK/wt.log"'
 check "M3 saw both dependencies" 'grep -q deps-ok c.txt'
 check "review blocker was fixed" 'grep -q validated b.txt'
+check "the review after the blocker fix gets only what changed (worktree mode, the coder handed off)" '[ -s .orchestrate/review/M2/delta-2.patch ] && grep -q "round 2, only what changed" .orchestrate/review/M2/review-task-2.md'
 check "conflict resolved, both lines kept" 'grep -q "M1 line" shared.txt && grep -q "M2 line" shared.txt'
 check "one commit per merged task" '[ "$(git log --format=%B | grep -c "^Milestone: M")" -eq 3 ]'
 check "commit subject is the coder's COMMIT line" 'git log --format=%s | qgrep -qx "feat(api): add the categories endpoint"'
@@ -4248,10 +4249,11 @@ def full_again(why):
     k, text = review(); answer(k)
     assert "Answer two questions" in text and not (rd / f"delta-{k}.patch").exists(), why
 md = root / ".orch-task" / "M1"; md.mkdir(parents=True)
-for name, body in (("task.md", "AC1: old"), ("task.json", "{}")):
-    (root / "e.txt").write_text(name); (md / name).write_text(body); full_again("the task changed: " + name)
+(root / "e.txt").write_text("e"); st["tasks"]["M1"]["task_src"] = "plan-v2"; full_again("plan.md changed the milestone")
+(root / "e2.txt").write_text("e2"); st["tasks"]["M1"]["deferred"] = {"AC1": {"reason": "no API"}}; full_again("a criterion was deferred")
+(md / "task.json").write_text(json.dumps({"attempt": 7}))
 (root / "f.txt").write_text("f"); k, text = review(); answer(k)
-assert (rd / f"delta-{k}.patch").exists(), "the same task again: delta"
+assert (rd / f"delta-{k}.patch").exists(), "a new attempt of the same task: still a delta"
 (root / "a.txt").write_text("a"); st["reviewer_info"]["ctx"] = "M2"; full_again("it reviewed another milestone meanwhile")
 (root / "b.txt").write_text("b"); st["reviewer"] = "rev-2"; full_again("another reviewer")
 full_again("nothing changed")
