@@ -8,11 +8,11 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 
 An unclear review no longer passes. Before, `{}`, a `critical` finding or `"verdict": "reject"` with nothing listed all landed.
 - A review passes only with `verdict: approve`, readable findings, and every acceptance criterion (except deferred ones) listed as met.
-- Anything else with no blocker pauses the milestone. Blockers still go back to the coder, and `.md` reviews still work.
+- Anything else with no blocker pauses the milestone. Severities such as `nit`, `minor` or `info` count as suggestions, and a deferred criterion may be `met: false` or `null`. Blockers still go back to the coder, and `.md` reviews still work.
 
 Review rounds 2 and later send only what changed.
 - The reviewer gets `delta-N.patch` and a short task. For example, after a one-line fix it reads that line, not the whole milestone.
-- It gets everything again when it went on to another milestone, another reviewer takes over, the base moved, a merge conflict was resolved, nothing changed, or the last round gave no usable review.
+- It gets everything again when it went on to another milestone, another reviewer takes over, `orch team up` restarted it, the task was rewritten, the base moved, a merge conflict was resolved, nothing changed, or the last round gave no usable review.
 
 Less text for coders.
 - A fix prompt carries the result shape itself, so the coder no longer opens `task.json` for it (the prompt is about 40 tokens longer).

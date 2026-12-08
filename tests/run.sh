@@ -877,14 +877,18 @@ out=$(printf '[codex]\nreview_launch = "codex --sandbox read-only"\n' > "$WORK/r
 check "team up starts the reviewer with the kind's review_launch, the coders with launch" 'grep -q "^WOULD   reviewer: .*codex --sandbox read-only --model gpt-6.2-sol -c model_reasoning_effort=medium" <<<"$out" && grep -q "^WOULD   codex-2: .*codex --approve-for-me .* --model gpt-6.2-sol -c model_reasoning_effort=low" <<<"$out"'
 out=$("$ORCH" team up --dry-run 2>&1)
 check "team up --dry-run only prints the commands: a team tab, then the reviewer split beside the coder" 'grep -q "^WOULD   codex-2: new tab: .*tab create --workspace w1 --cwd .*app-wt/codex-2 --label team --no-focus" <<<"$out" && grep -q "^WOULD   reviewer: .*pane split .<codex-2>. --direction right --ratio 0.500 --cwd $APP --no-focus" <<<"$out" && [ ! -f "$FH/team.log" ]'
+stpy "[t.update(seen={'round': 1}) for t in st['tasks'].values()]"
 out=$(ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
+check "a reviewer team up starts has an empty chat: its next review sends everything" '! grep -q "\"seen\"" .orchestrate/state.json'
 check "team up skips the agent that already runs" 'grep -q "^ok      codex-1: already running" <<<"$out"'
 check "team up opens the coder in its own worktree, on its plan model and thinking level" '[ $code -eq 0 ] && grep -q "^OPENED  codex-2: pane w1:p2 in .*app-wt/codex-2 running \`codex --approve-for-me .* --model gpt-6.2-sol -c model_reasoning_effort=low\`" <<<"$out"'
 check "…and the Codex pane can reach herdr and write the repo .git (its sandbox blocks both otherwise)" 'grep -q "^OPENED  codex-2: .*sandbox_workspace_write.network_access=true -c .sandbox_workspace_write.writable_roots=\[\"$APP/.git\"\]. --model" <<<"$out"'
 check "the coder opens in a new herdr tab \"team\", the reviewer beside it (equal halves), in the repo, and is named" 'grep -q "^tab-create --workspace w1 --cwd .*app-wt/codex-2 --label team --no-focus" "$FH/team.log" && grep -q "split w1:p2 --direction right --ratio 0.500 --cwd $APP --no-focus" "$FH/team.log" && grep -q "rename w1:p3 reviewer" "$FH/team.log" && grep -q "^TAB     the team is in the herdr tab \"team\"" <<<"$out"'
 out=$("$ORCH" start 2>&1)
 check "after team up every agent is found" '! grep -q "NOT FOUND" <<<"$out"'
+stpy "[t.update(seen={'round': 1}) for t in st['tasks'].values()]"
 out=$("$ORCH" team up 2>&1)
+check "a reviewer that keeps running keeps what it has seen" 'grep -q "\"seen\"" .orchestrate/state.json'
 check "team up again is a no-op" 'grep -q "^TEAM UP: every agent in the plan is running" <<<"$out"'
 touch "$FH/codex-2.missing" "$FH/nodetect"
 out=$(ORCH_TEAM_WAIT_S=1 "$ORCH" team up 2>&1); code=$?
@@ -4117,6 +4121,8 @@ cases = [
     ("clear approval", ok(), "approved"),
     ("suggestions only", ok(findings=[{"severity": "suggestion"}]), "approved"),
     ("deferred one listed as not met", ok(criteria=met + [{"id": "AC2", "met": False}]), "approved"),
+    ("deferred one with met null", ok(criteria=met + [{"id": "AC2", "met": None}]), "approved"),
+    ("harmless severity words", ok(findings=[{"severity": s} for s in ("nit", "minor", "info", "low")]), "approved"),
     ("blocker", ok(verdict="changes", findings=[{"severity": "blocker"}]), "blocked"),
     ("criterion not met", ok(criteria=[{"id": "AC1", "met": False}]), "blocked"),
     ("empty object", {}, "unclear"),
@@ -4228,17 +4234,24 @@ def answer(k):
 (root / "first.txt").write_text("FIRSTWORK")
 k, full = review(); answer(k)
 assert "Answer two questions" in full and not (rd / "delta-1.patch").exists()
+assert "`verdict` is required" in full and "means approve" not in full, "the first review says a verdict is needed"
 for n in (2, 3, 4):
     (root / f"fix{n}.txt").write_text(f"FIXWORK{n}")
     k, text = review(); answer(k)
     d = (rd / f"delta-{n}.patch").read_text()
     assert f"FIXWORK{n}" in d and "FIRSTWORK" not in d and f"FIXWORK{n - 1}" not in d, (n, d)
+    assert "earlier diff" not in text and "the full diff as it is now" in text, text
     assert f"delta-{n}.patch" in text and "Answer two questions" not in text and len(text) < len(full) * 0.7, (n, len(text), len(full))
     for need in ("verdict", "criteria", "blocker", "secrets", "authorization", "input validation", "review-task-1.md", "diff.patch", f"review-{n}.json", f"done-{n}", f"review-{n - 1}.json"):
         assert need in text, (n, need)
 def full_again(why):
     k, text = review(); answer(k)
     assert "Answer two questions" in text and not (rd / f"delta-{k}.patch").exists(), why
+md = root / ".orch-task" / "M1"; md.mkdir(parents=True)
+for name, body in (("task.md", "AC1: old"), ("task.json", "{}")):
+    (root / "e.txt").write_text(name); (md / name).write_text(body); full_again("the task changed: " + name)
+(root / "f.txt").write_text("f"); k, text = review(); answer(k)
+assert (rd / f"delta-{k}.patch").exists(), "the same task again: delta"
 (root / "a.txt").write_text("a"); st["reviewer_info"]["ctx"] = "M2"; full_again("it reviewed another milestone meanwhile")
 (root / "b.txt").write_text("b"); st["reviewer"] = "rev-2"; full_again("another reviewer")
 full_again("nothing changed")

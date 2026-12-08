@@ -3447,6 +3447,9 @@ def lead_approval_section(st):
             + "\n".join("| " + " | ".join(esc(c) for c in r) + " |" for r in rows) + "\n\n")
 
 
+MILD_SEVERITY = ("suggest", "nit", "minor", "info", "low", "optional")   # read as suggestions; any other word pauses
+
+
 def review_findings(tid, k):
     """(blockers, suggestions, known) for review round k: review-k.json, else the BLOCKER:/SUGGESTION: lines of
     review-k.md. known=False when it is neither a clear approval nor has a blocker: nothing lands on a guess."""
@@ -3470,12 +3473,15 @@ def review_findings(tid, k):
             if f.get("criterion"):
                 line += f" ({f['criterion']})"
             sev = str(f.get("severity", "")).strip().lower()
-            (blockers if sev.startswith("block") else sugg if sev.startswith("suggest") else odd).append(line)
+            (blockers if sev.startswith("block") else sugg if sev.startswith(MILD_SEVERITY) else odd).append(line)
         try:
             dfr = deferred_of(load()["tasks"].get(tid, {}))
         except (OSError, ValueError, KeyError, SystemExit):
             dfr = {}
         for c in criteria if isinstance(criteria, list) else []:
+            if isinstance(c, dict) and str(c.get("id")) in dfr:
+                seen.add(str(c.get("id")))           # deferred: not built on purpose, so `met` may be false or null
+                continue
             if not isinstance(c, dict) or not isinstance(c.get("met"), bool):
                 clear = False
                 continue
@@ -4361,13 +4367,20 @@ def cmd_review_ok(args):
     print(f"OK {args[0]} review approved")
 
 
+def review_spec_hash(tid):
+    """Fingerprint of the task the reviewer got (task.md and task.json): a task rewritten mid-run sends all again."""
+    rd = ORCH / "review" / tid
+    return hashlib.sha1(b"".join(p.read_bytes() for p in (rd / "task.md", rd / "task.json") if p.exists())).hexdigest()
+
+
 def review_delta(st, tid, k, base, tree):
     """What changed since the version the reviewer looked at in round k-1, or "" when it must get everything again:
     the first round, another reviewer, a chat that went on to another milestone, a moved base, no usable last review,
     or no change at all."""
     seen = st["tasks"][tid].get("seen") or {}
     if not (k > 1 and tree and seen.get("round") == k - 1 and seen.get("by") == st["reviewer"]
-            and seen.get("base") == base and (st.get("reviewer_info") or {}).get("ctx") == tid
+            and seen.get("base") == base and seen.get("spec") == review_spec_hash(tid)
+            and (st.get("reviewer_info") or {}).get("ctx") == tid
             and review_findings(tid, k - 1)[2]):
         return ""
     r = git("diff", seen["tree"], tree, "--", ".", f":(exclude){TASK_DIR}", ":(exclude).orchestrate", cwd=ROOT,
@@ -4387,9 +4400,9 @@ def delta_review_task(tid, title, k, rel, full, earlier, scope_txt, skills):
                         *skills[1:], "Check the new changes against the skills listed above (name a broken one in "
                         "`rule` as `skill <name>: <its instruction>`)."]) + "\n\n"
     return (f"# Review {tid}: {title} (round {k}, only what changed)\n\n"
-            f"Changes since your round {k - 1} review: {rel}/delta-{k}.patch. Review these. The task, the rules and "
-            f"the earlier diff are already in your chat: open them again only if you no longer remember them "
-            f"({rel}/review-task-{full}.md, {rel}/diff.patch). Open a code file only when a change needs it.\n\n"
+            f"Changes since your round {k - 1} review: {rel}/delta-{k}.patch. Review these. The task and the rules "
+            f"are already in your chat: open them again only if you no longer remember them "
+            f"({rel}/review-task-{full}.md; the full diff as it is now: {rel}/diff.patch). Open a code file only when a change needs it.\n\n"
             + earlier + sk +
             "Same rules as before, security too (secrets, authorization, input validation: each problem is a "
             "`blocker`)." + scope_txt + "\nDo NOT edit any code. Never commit, push or merge.\n"
@@ -4516,8 +4529,8 @@ def cmd_review(args):
         "Report PROBLEMS, not solutions: the coder decides how to fix. At most 15 findings. A `blocker` must be "
         "fixed before merge; a `suggestion` is optional. Say for EVERY acceptance criterion whether it is met; an "
         "unmet criterion counts as a blocker.\n"
-        f"Write your review to {rel}/review-{k}.json in exactly this shape (an empty `findings` list and every "
-        f"criterion met means approve):\n\n```json\n{json.dumps(REVIEW_FORMAT, indent=2)}\n```\n\n"
+        f"Write your review to {rel}/review-{k}.json in exactly this shape (`verdict` is required: `approve` only "
+        f"when no finding is a blocker and every criterion is met):\n\n```json\n{json.dumps(REVIEW_FORMAT, indent=2)}\n```\n\n"
         f"Then create the empty file {rel}/done-{k} as your very last action.\n")
     if delta:                    # the reviewer still has the task, the rules and the diff it saw: send what is new
         (rd / f"delta-{k}.patch").write_text(delta)
@@ -4549,7 +4562,7 @@ def cmd_review(args):
     _delivered(st, st["reviewer"])
     fault("after-deliver")
     t["wait"]["delivering"] = False
-    t["seen"] = {"round": k, "tree": tree, "base": base, "by": st["reviewer"],     # what the reviewer has in its chat
+    t["seen"] = {"round": k, "tree": tree, "base": base, "by": st["reviewer"], "spec": review_spec_hash(tid),     # what the reviewer has in its chat
                  "full": t["seen"]["full"] if delta else k}
     save(st)
     print(f"SENT review {tid} -> {st['reviewer']} (round {k})")
@@ -11405,6 +11418,12 @@ def team_up(args):
             print(f"FAILED  {name}: pane {pid} is there, but `herdr pane run` failed ({out[-120:]})")
             failed += 1
             continue
+        if name == st.get("reviewer"):       # a fresh chat remembers no review: the next round sends everything
+            with state_lock():
+                s_ = load()
+                for t_ in s_["tasks"].values():
+                    t_.pop("seen", None)
+                save(s_)
         if model and not v.get("model_flag"):
             print(f"NOTE    {name}: {kind} has no model option — switch pane {pid} to {model} inside {kind}")
         if not v.get("herdr_detect", True):
