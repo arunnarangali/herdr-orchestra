@@ -24,16 +24,6 @@ if [[ $prompt == orch:* ]]; then                        # the lead being woken b
   grep -q "ALL_DONE" <<<"$out" && printf '\n## Manual verification checklist\n- [ ] check totals by hand\n- [ ] open /totals on a phone -> the table\n  fits the screen\n' >> .orchestrate/summary.md
   echo idle > "$FH/$agent.status"; exit 0
 fi
-if [[ $prompt == QA:* ]]; then                          # a live QA tester: one report per slice in its brief
-  echo "$agent $prompt" >> "$FH/qa.log"; brief=$(grep -oE '/[^ ]*/brief-[^ ]*\.md' <<<"$prompt" | head -1)
-  sleep 1
-  for r in $(grep -oE '/[^ ]*/report-[A-C]-[0-9]+\.md' "$brief" | sort -u); do
-    sl=$(basename "$r" | cut -d- -f2)
-    if [ -f "$FH/qa-fail-$sl" ]; then printf '| Row | Result | Note |\n|---|---|---|\n| %s1 | FAIL | broken |\n\n%s1: steps 1. 2.; expected ok; actual 500; src/x.ts:3\nRESULT: FAIL 1\n' "$sl" "$sl" > "$r"
-    else printf '| Row | Result | Note |\n|---|---|---|\n| %s1 | PASS | |\nRESULT: PASS\n' "$sl" > "$r"; fi
-  done
-  echo idle > "$FH/$agent.status"; exit 0
-fi
 if [[ $prompt == /compact* ]]; then                    # orch compacts its chat between milestones
   echo "$prompt" >> "$FH/$agent.compacts"; echo "$agent $prompt" >> "$FH/compacts.log"
   sleep "$(cat "$FH/compact-secs" 2>/dev/null || echo 1)"; echo idle > "$FH/$agent.status"; exit 0
