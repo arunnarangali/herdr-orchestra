@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.61.1] - 2026-12-09
+
+**`orch lead plan full` leaves out what does not apply.** Section 9a (a check per side, or frontend and backend in separate repos) is printed only where it applies:
+- a folder holding two or more git repos, or one repo with two apps, for example `web/package.json` and `api/pyproject.toml`;
+- anywhere else the lead gets one line instead, and `orch lead plan sides` prints the section if the feature does span two apps or repos.
+
+In a repo with one app, `lead plan full` goes from 31,844 to 29,411 characters (about 600 tokens less per full plan). A repo with two apps gets the same text as before. Nothing else the lead reads changed.
+
 ## [6.61.0] - 2026-12-08
 
 **Safer reviews and less repeated text for agents.**

@@ -14041,6 +14041,7 @@ USAGE = """usage: orch <command> [args]
   lead plan|run            print the lead playbook (any agent can lead: "Run `orch lead plan` and follow it");
                            during a run, `lead run` prints only the rules, the developer's part and open events
   lead plan quick|full     the rest of the plan playbook: a quick run's steps and rules, or steps 3-10 of the full process
+  lead plan sides          section 9a alone (a check per side, or frontend and backend in separate repos)
   lead plan prototype      the UI preview steps (a full plan with new screens: every role and state, one HTML file)
   lead run --section <EVENT|ALL_DONE|rules|short|developer>   one part of the run playbook (orch events prints these)
   lead onboard             the setup playbook: set this project up for its agents (rules, skills) with the
@@ -14307,15 +14308,34 @@ def require_lead(st, doing):
         f"  `orch lead whoami` shows your pane. To run with no lead, put `Lead mode: off` in plan.md and `orch sync`.")
 
 
-PB_MARK_RE = re.compile(r"^<!-- (/?)(full|start|quick)(?::\s*(.*?))?\s*-->$")
+PB_MARK_RE = re.compile(r"^<!-- (/?)(full|start|quick|sides)(?::\s*(.*?))?\s*-->$")
+SIDES_NOTE = ("(Section 9a, a check per side or frontend and backend in separate repos, is left out: this looks like one "
+              "app in one repo. If the feature spans two apps or repos, run `orch lead plan sides`.)\n\n")
+SIDE_MANIFESTS = {"package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pubspec.yaml",
+                  "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "mix.exs"}
 
 
-def plan_playbook_part(text, part):
+def plan_sides_apply(start=None):
+    """Whether the plan playbook's section 9a applies here: a folder of two or more git repos, or one repo with two or
+    more apps (folders one or two levels down with their own manifest, e.g. web/package.json and api/pyproject.toml)."""
+    p = Path(start or Path.cwd()).resolve()
+    top = _git_top(p)
+    try:
+        if not top:
+            return find_workspace(p) is not None or sum((c / ".git").exists() for c in p.iterdir() if c.is_dir()) >= 2
+        files = git("ls-files", cwd=top, check=False).stdout.splitlines()
+    except OSError:
+        return True                                # can't tell: print it, as before
+    return len({f.rsplit("/", 1)[0] for f in files if 2 <= f.count("/") + 1 <= 3
+                and f.rsplit("/", 1)[1] in SIDE_MANIFESTS}) >= 2
+
+
+def plan_playbook_part(text, part, sides=True):
     """The plan playbook in parts, so a quick run doesn't read the whole full process:
     "" = the start (role, preflight, research, quick-or-full, plus the `<!-- start -->` blocks of the full part);
     "quick" = the `<!-- quick: title -->` blocks (rules a quick plan uses, word for word from the full process);
-    "full" = steps 3 to 10. start + full + the quick run's own steps (first in "quick") is every line of the
-    playbook exactly once."""
+    "full" = steps 3 to 10, without the `<!-- sides -->` block (9a) unless `sides`; "sides" = that block alone.
+    start + full + sides + the quick run's own steps (first in "quick") is every line of the playbook exactly once."""
     lines = text.splitlines(keepends=True)
     cut = next((i for i, l in enumerate(lines) if l.strip() == "<!-- full -->"), len(lines))
     head, rest = lines[:cut], lines[cut + 1:]
@@ -14325,9 +14345,18 @@ def plan_playbook_part(text, part):
     quick_steps = []
     if q0 is not None and q1 is not None and q1 > q0:
         quick_steps, head = head[q0 + 1:q1], head[:q0] + head[q1 + 1:]
-    blocks, out, cur, title = {"start": [], "quick": []}, [], None, ""
+    blocks, out, cur, title, side, in_side = {"start": [], "quick": []}, [], None, "", [], False
     for l in rest:
         m = PB_MARK_RE.match(l.strip())
+        if m and m.group(2) == "sides":
+            in_side = not m.group(1)
+            if in_side and not sides:
+                out.append(SIDES_NOTE)
+            continue
+        if in_side:
+            side.append(l)
+            if not sides:
+                continue
         if m and m.group(2) in ("start", "quick"):
             if not m.group(1):
                 cur, title, buf = m.group(2), m.group(3) or "", []
@@ -14344,6 +14373,8 @@ def plan_playbook_part(text, part):
             out.append(l)
     if part == "full":
         return "".join(out)
+    if part == "sides":
+        return "".join(side)
     if part == "quick":
         return ((f"## A quick run, step by step (the rest of step 2b)\n{''.join(quick_steps)}\n" if quick_steps else "")
                 + "".join(f"## {t}\n{''.join(b)}\n" for t, b in blocks["quick"]))
@@ -14487,8 +14518,11 @@ def cmd_lead(args):
     if sub in ("plan", "run"):
         pb = asset(f"playbooks/{sub}.md") or die(f"playbooks/{sub}.md not found next to orch or in the install")
         part = args[1] if len(args) > 1 else ""
-        if sub == "plan" and part not in ("", "quick", "full", "prototype"):
-            die("usage: orch lead plan [quick | full | prototype]")
+        if sub == "plan" and part not in ("", "quick", "full", "prototype", "sides"):
+            die("usage: orch lead plan [quick | full | prototype | sides]")
+        if sub == "plan" and part == "sides":           # 6.61.1: section 9a, for a feature over two apps or repos
+            print(plan_playbook_part(pb.read_text(), "sides"), end="")
+            return
         if sub == "plan" and part == "prototype":       # 6.56.0: read only by a plan that needs a UI preview
             print((asset("playbooks/prototype.md") or die("playbooks/prototype.md not found")).read_text(), end="")
             return
@@ -14524,7 +14558,7 @@ def cmd_lead(args):
         if subagent and sub == "plan":
             print(SUBAGENT_PLAN_NOTE, end="")
         if sub == "plan":
-            print(plan_playbook_part(pb.read_text(), part), end="")
+            print(plan_playbook_part(pb.read_text(), part, sides=part != "full" or plan_sides_apply()), end="")
         elif subagent:
             print(pb.read_text(), end="")
         else:

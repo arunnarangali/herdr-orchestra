@@ -275,6 +275,7 @@ Git: the run makes ONE branch, `Branch:` (use `feature/<slug>`, or `fix/<slug>` 
 
 Optional header line `Docs: <folder>` names the folder with the repo's glossary.md, adr/ and coding-standards.md (default `docs`). Optional header lines: `Scope: strict` sends a milestone back when its coder changes files outside `Likely files` (default `warn`: listed in the summary); `Budget: 3h` stops autopilot when its running time is used up; `Risk hold: off` lets risky changes (deleted files, migrations, CI config, secrets files, unlisted dependency changes, very large diffs) land without `orch approve`; `Setup inputs: <globs>` names the files that mean "run the setup command again" (default: lockfiles and manifests); `Lead mode: off` makes the event manager dispatch by itself and stop for the developer instead of waking you (default with a `Lead:` line: `events`). Speed lines (leave them out unless the developer asks; the defaults are the fast ones): `Parallel checks: 2` runs two check commands at once (default 1; only when the machine has room for two); `Early review: off` sends a review only after the check passed (default `on`: the reviewer reads while the check runs); `Branch check: always` runs the check again on the feature branch even when the files are exactly the ones already checked in the coder's folder (default `auto`: skipped then); `Auto dispatch: off` makes a milestone that a landing unlocked wait for your `orch dispatch` (default `on`: it starts at once and you get `AUTO-DISPATCHED`).
 
+<!-- sides -->
 ## 9a. Frontend and backend: a check per side, or separate repos
 **One repo with both sides (a monorepo).** Each coder still gets its own worktree of the whole repo, and every milestone lands on the one feature branch (one PR). When a side has a quicker check of its own, add a header line per side and say on each milestone which side it is:
 ```
@@ -305,6 +306,7 @@ Repo: frontend
 Depends on: M1 (the endpoint it calls)
 ```
 `orch sync` in the workspace folder writes each repo's own plan (do not edit those) and syncs it. Each repo is then an ordinary run: its coders work in their own worktrees of that repo (`backend-wt/backend-claude-1`), each milestone lands on that repo's feature branch after that repo's check, and `orch finish` opens one PR per repo. A milestone can wait for one in another repo (above, M2 waits for M1 although they are in different repos; the repo's plan shows it as `backend:M1`). Milestone ids count across the whole workspace. You stay in the workspace folder: `orch dispatch M2`, `orch answer M2 ...` and the other milestone commands go to that milestone's repo by themselves; `orch start`, `orch status`, `orch events`, `orch team up`, `orch autopilot` and `orch finish` work on every repo. Write the contract under **Interfaces** in both milestones, exactly the same, since the two repos never see each other's code.
+<!-- /sides -->
 
 Agent names are how herdr finds an agent, so two runs on one machine must not share one: `orch sync` refuses a name another going run uses, and `orch team <kind>` names the team after the repo (`app-codex-1`) while another run is going.
 
