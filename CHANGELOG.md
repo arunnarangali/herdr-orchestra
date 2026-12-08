@@ -9,7 +9,7 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 - when orch can't tell (for example git fails), it prints the section;
 - anywhere else the lead gets one line instead, and `orch lead plan sides` prints the section if the feature does span two apps or repos.
 
-In a repo with one app, `lead plan full` goes from 31,844 to 29,411 characters (about 600 tokens less per full plan). A repo with two apps gets the same text as before. Nothing else the lead reads changed.
+In a repo with one app, `lead plan full` goes from 31,844 to 29,436 characters (about 600 tokens less per full plan). A repo with two apps gets the same text as before. Nothing else the lead reads changed.
 
 ## [6.61.0] - 2026-12-08
 
