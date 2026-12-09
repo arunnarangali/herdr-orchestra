@@ -21,6 +21,10 @@ Most settings for a run live in the plan header: branch, base, commit style, che
 | `ORCH_REVIEW_BUDGET_MIN` | 15 | Minutes the reviewer gets per review |
 | `ORCH_CHECK_TIMEOUT_MIN` | 30 | Timeout for the check command |
 | `ORCH_COOLDOWN_MIN` | 60 | How long a rate-limited agent is benched |
+| `ORCH_QUOTA` | 1 | `0`: `orch pick` never reads AI quota |
+| `ORCH_QUOTA_CMD` | `ai-usage --json` | The command that prints each tool's quota pools (skipped when it is not installed) |
+| `ORCH_QUOTA_TTL_S` | 300 | How long one quota answer is kept |
+| `ORCH_QUOTA_TIMEOUT_S` | 20 | How long orch waits for the quota command |
 | `ORCH_GONE_COOLDOWN_MIN` | 10 | Bench for an agent that disappeared; ends early when it's back |
 | `ORCH_SEND_RETRY_S` | 120 | Wait before retrying an agent that couldn't be prompted (a reviewer herdr can't find is retried as soon as herdr sees it again) |
 | `ORCH_HERDR_TIMEOUT_S` | 30 | Timeout for each Herdr call |

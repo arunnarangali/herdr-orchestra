@@ -32,6 +32,8 @@ export ORCH_HALT_WAIT_S=2 ORCH_HALT_SETTLE_S=1
 export ORCH_COMPACT_SETTLE_S=1
 # ...nor reads the developer's own agent logs for token counts: the fake agents write theirs here (section 64)
 export ORCH_TOKEN_HOME="$WORK/toklogs" ORCH_TOKEN_GRACE_S=0
+# ...nor asks the developer's own `ai-usage` for AI quota (section 90 tests it with a fake)
+export ORCH_QUOTA=0
 pass=0 fail=0
 ok()   { echo "  ok   $*"; pass=$((pass+1)); }
 bad()  { echo "  FAIL $*"; fail=$((fail+1)); }
@@ -4281,6 +4283,37 @@ mk "uni"; mkdir -p "$SD/uni/frontënd" "$SD/uni/api"; echo '{}' > "$SD/uni/front
 check "9a also for: a root app with a frontend/ folder, a failing git, a workspace that is a git repo, submodules, apps not yet added, a non-ASCII folder" '( for r in rootapp broken gitws subs fresh uni; do grep -q "^## 9a\." <<<"$(full_in "$SD/$r")" || { echo "no 9a in $r"; exit 1; }; done )'
 check "the note sends the lead to 9a when its research found two apps or repos" 'grep -q "research found two apps or repos" <<<"$one"'
 check "orch lead plan sides prints 9a anywhere; the full part is shorter without it" 'grep -q "^## 9a\." <<<"$sides" && ! grep -q "<!--" <<<"$sides$one$mono" && [ ${#one} -lt $(( ${#mono} - 2000 )) ]'
+
+echo "90. pick reads the active account's AI quota: a pool ahead of pace goes last, quota that resets soon first (6.62.0)"
+newrepo quota
+printf '# Plan: t\nBranch: feature/q\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M1: One\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+"$ORCH" sync >/dev/null 2>&1
+QB="$WORK/quotabin"; mkdir -p "$QB"
+# the fake prints $QB/answer and counts its calls; pools look like ai-usage --json (only the fields orch reads)
+printf '#!/bin/sh\necho x >> "%s/calls"\ncat "%s/answer"\n' "$QB" "$QB" > "$QB/ai-usage"; chmod +x "$QB/ai-usage"
+qpool(){ printf '{"agent":"%s","account":"%s","pool":"default","active":%s,"status":"usable","pace":"%s","rows":[{"limit":"5h","used":0.4,"resetSoon":%s}]}' "$@"; }
+qset(){ local IFS=,; echo "[$*]" > "$QB/answer"; rm -f .orchestrate/quota.json "$QB/calls"; }
+qpick(){ ORCH_QUOTA=1 ORCH_QUOTA_CMD="$QB/ai-usage --json" "$ORCH" pick M1 2>&1; }
+check "quota off (the default in these tests): the first coder, and the command is never run" '[ "$("$ORCH" pick M1 2>&1)" = claude-1 ] && [ ! -e "$QB/calls" ]'
+qset "$(qpool Claude a@x true ahead false)" "$(qpool Codex b@x true on-pace false)"
+check "the active Claude account is ahead of pace: codex-1 takes it" '[ "$(qpick)" = codex-1 ] && grep -q "quota: M1 tries codex-1 before claude-1" .orchestrate/autopilot.log'
+qset "$(qpool Claude a@x true hot false)" "$(qpool Codex b@x true empty false)"
+check "every coder low: the normal order, the run never waits for quota" '[ "$(qpick)" = claude-1 ]'
+qset "$(qpool Claude a@x true on-pace false)" "$(qpool Codex b@x true on-pace true)"
+check "Codex resets within 30 minutes with quota left: it goes first (that quota is lost at the reset)" '[ "$(qpick)" = codex-1 ]'
+qset "$(qpool Claude a@x false ahead false)" "$(qpool Claude c@x true on-pace false)" "$(qpool Codex b@x true on-pace false)"
+check "only the active account counts: another Claude login ahead of pace changes nothing" '[ "$(qpick)" = claude-1 ]'
+qset "$(qpool Claude a@x true ahead false)" "$(qpool Codex b@x true on-pace false)"
+qpick >/dev/null; qpick >/dev/null
+check "one read for both picks: the answer is kept for 5 minutes" '[ "$(wc -l < "$QB/calls")" -eq 1 ]'
+echo 'not json' > "$QB/answer"; rm -f .orchestrate/quota.json
+out=$(qpick)
+check "a broken answer: the first coder, nothing on screen, a line in autopilot.log" '[ "$out" = claude-1 ] && grep -q "quota: .* gave no usable answer" .orchestrate/autopilot.log'
+rm -f .orchestrate/quota.json
+check "no quota command on this computer: the first coder, quietly" '[ "$(ORCH_QUOTA=1 ORCH_QUOTA_CMD="no-such-ai-usage --json" "$ORCH" pick M1 2>&1)" = claude-1 ] && [ ! -e .orchestrate/quota.json ]'
+qset "$(qpool Claude a@x true on-pace false)" "$(qpool Codex b@x true on-pace true)"
+stpy 'st["tasks"]["M1"]["last_worker"] = "claude-1"'
+check "its last coder still comes first: its work is in that coder's folder" '[ "$(qpick)" = claude-1 ]'
 
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

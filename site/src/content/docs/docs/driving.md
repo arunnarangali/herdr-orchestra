@@ -39,6 +39,7 @@ The lead does nothing between events. When a milestone lands, a coder asks a que
 | A merge conflicts | sends a conflict job, then has the resolution reviewed again |
 | Passes alone, fails once merged | nothing is committed; a coder gets a fix round |
 | A coder hits a usage limit | benches it for 60 minutes; another coder continues with the work so far |
+| A coder's AI quota is running low | with `ai-usage` installed, a coder whose account is ahead of pace is picked last, and one whose quota resets within 30 minutes first; without it nothing changes |
 | An agent stops early | nudges it once, then parks the milestone and wakes the lead |
 | Attempts keep getting lost | the milestone fails after 4 (`ORCH_MAX_LOST`) instead of looping |
 | Lockfiles changed | runs the setup command again in that folder |

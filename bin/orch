@@ -3966,15 +3966,96 @@ def worker_free(st, name, w):
     return True
 
 
+# ---- AI quota before a dispatch (6.62.0). `ai-usage --json` (or ORCH_QUOTA_CMD) lists each tool's quota pools;
+# orch reads only the active account's pools. A coder whose pool is ahead of pace (`pace` empty, hot or ahead) is
+# tried last; one whose window resets within 30 minutes with quota left is tried first, since that quota is lost
+# at the reset anyway. No command, a failure or bad JSON: no change. Every coder low: the normal order (no stall).
+QUOTA_CMD = os.environ.get("ORCH_QUOTA_CMD", "ai-usage --json")
+QUOTA_TTL_S = int(os.environ.get("ORCH_QUOTA_TTL_S", "300"))       # one read per 5 min; ai-usage caches too
+QUOTA_TIMEOUT_S = float(os.environ.get("ORCH_QUOTA_TIMEOUT_S", "20"))
+QUOTA_AGENTS = {"claude": "claude", "codex": "codex", "agy": "antigravity", "amp": "amp"}   # kind -> ai-usage agent
+QUOTA_LOW = ("empty", "hot", "ahead")
+
+
+def quota_pools():
+    """The pools from the quota command, read at most once per QUOTA_TTL_S (a failure waits as long), or []."""
+    if os.environ.get("ORCH_QUOTA", "1") == "0":
+        return []
+    try:
+        argv = shlex.split(QUOTA_CMD)
+    except ValueError:
+        return []
+    if not argv or not shutil.which(argv[0]):
+        return []
+    cache = ORCH / "quota.json"
+    with contextlib.suppress(OSError, ValueError):
+        c = json.loads(cache.read_text())
+        if 0 <= now() - c.get("ts", 0) < QUOTA_TTL_S:
+            return c.get("pools") or []
+    pools, err = [], None
+    try:
+        r = subprocess.run(argv, text=True, capture_output=True, timeout=QUOTA_TIMEOUT_S)
+        pools = json.loads(r.stdout) if r.returncode == 0 else None
+        if not isinstance(pools, list):
+            err, pools = f"exit {r.returncode}" if r.returncode else "not a JSON list", []
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        err = type(e).__name__
+    pools = [p for p in pools if isinstance(p, dict)]
+    with contextlib.suppress(OSError):
+        cache.write_text(json.dumps({"ts": now(), "pools": pools, **({"error": err} if err else {})}))
+    if err:
+        log_line(f"quota: `{QUOTA_CMD}` gave no usable answer ({err}); dispatch ignores quota for now")
+    return pools
+
+
+def quota_of(pools, kind):
+    """'low', 'soon' or None for the active account of agent `kind`. Active = the pools marked active; with no
+    marks, the agent's only account. Several accounts and no mark: unknown (None)."""
+    agent = QUOTA_AGENTS.get(kind)
+    mine = [p for p in pools if str(p.get("agent", "")).lower() == agent and p.get("pool") != "orbs"]
+    if any("active" in p for p in mine):
+        mine = [p for p in mine if p.get("active") is True]
+    elif len({p.get("account") for p in mine}) > 1:
+        return None
+    if any(p.get("pace") in QUOTA_LOW for p in mine):
+        return "low"
+    if any(p.get("status") == "usable" and any(isinstance(w, dict) and w.get("resetSoon")
+                                               and isinstance(w.get("used"), (int, float)) and w["used"] < 1
+                                               for w in p.get("rows") or []) for p in mine):
+        return "soon"
+    return None
+
+
+def quota_order(st, t, names):
+    """`names` (pick_order's order) with quota: its last coder stays first; then coders whose pool is ahead of pace
+    go last (unless every coder is), and one whose quota resets soon comes before a closer-tier coder: that quota
+    is lost at the reset anyway (the higher-tier coder can do the work: eligible_workers checked that)."""
+    pools = quota_pools() if names else []
+    if not pools:
+        return names
+    q = {n: quota_of(pools, st["workers"][n]["kind"]) for n in names}
+    if len(set(q.values())) == 1:
+        return names
+    k = pick_key(st, t)   # (last coder, tier distance, Prefer): soon beats tier distance, never the last coder or Prefer
+    out = sorted(names, key=lambda n: (k(n)[0], q[n] == "low", k(n)[2], q[n] != "soon", k(n)[1]))
+    if out[:1] != names[:1]:
+        log_line(f"quota: {t.get('id') or '?'} tries {out[0]} before {names[0]} "
+                 f"({out[0]}: {q[out[0]] or 'on pace'}, {names[0]}: {q[names[0]] or 'on pace'})")
+    return out
+
+
 def cmd_pick(args):
     need(args, 1, "pick <Mn>")
     st = load()
     t = task(st, args[0])
     # the last coder first (its work is in its folder), then the tier asked for before a stronger (dearer) one
-    for n in pick_order(st, t):
-        if worker_free(st, n, st["workers"][n]):
-            print(n)
-            return
+    order = pick_order(st, t)
+    first = next((n for n in order if worker_free(st, n, st["workers"][n])), None)
+    if first:
+        rest = [n for n in order[order.index(first) + 1:] if worker_free(st, n, st["workers"][n])] \
+            if quota_pools() else []          # no quota answer: the first free coder, as before
+        print(quota_order(st, {**t, "id": args[0]}, [first, *rest])[0] if rest else first)
+        return
     print("NONE")
     sys.exit(3)
 
@@ -8601,11 +8682,16 @@ PLAN_USAGE = ("usage: orch plan show  |  orch plan team  |  orch plan model <Mn|
 def pick_order(st, t):
     """The coders that may take t, in the order `orch pick` tries them (free or not): its last coder, then the
     closest tier, then its Prefer."""
-    pref, last, nr = t.get("prefer") or "any", t.get("last_worker"), need_rank(t)
     names = eligible_workers(st, t)
-    names.sort(key=lambda n: (0 if n == last else 1, (rank(st["workers"][n].get("tier")) or nr) - nr
-                              if nr else 0, 0 if pref in ("any", st["workers"][n]["kind"], n) else 1))
+    names.sort(key=pick_key(st, t))
     return names
+
+
+def pick_key(st, t):
+    """pick_order's sort key: (not its last coder, distance above its tier, not its Prefer)."""
+    pref, last, nr = t.get("prefer") or "any", t.get("last_worker"), need_rank(t)
+    return lambda n: (0 if n == last else 1, (rank(st["workers"][n].get("tier")) or nr) - nr if nr else 0,
+                      0 if pref in ("any", st["workers"][n]["kind"], n) else 1)
 
 
 def model_choices(kind):
