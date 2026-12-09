@@ -39,6 +39,7 @@ Written by `orch write-task Mn` next to `task.md`.
 - `previous_work` is `{"by": "<coder>"}` when an earlier attempt left work in the folder.
 - `project_rules` (only when the repo has them): `glossary` (the words from `docs/glossary.md` that this milestone's text uses), `decisions` (every `docs/adr/*.md`) and `coding_rules` (`docs/coding-standards.md` or null). The same rules are in task.md under "Project rules". A `Docs:` plan header names another folder.
 - `door` (only for a milestone the plan marks `Door: one-way`): `{"kind": "one-way", "why": "…"}`. The coder is asked for `proof` in its result.
+- `guard` (only for a milestone with `Guard: <what its new check must stop>`): that text. The coder is asked for pass-fail-pass `proof`, and the reviewer gets it.
 - A fix, review-fix, conflict or integration-fix job also gets a small `job-N.json` (`kind`, `file`).
 
 ## result-N.json (coder → orch)
@@ -65,7 +66,7 @@ What orch does with it:
 | `commit` | Becomes the commit subject (falls back to the report's `COMMIT:` line, then the milestone title). |
 | `criteria` | Each entry needs `id` and `met` (true/false). Any `met: false` sends the milestone back for a fix round. |
 | `usage` | No longer asked for (6.34.0): coders cannot see their own token counts. orch reads them from the tool's own log instead (`orch tokens`). |
-| `proof` | Optional; asked for only on a `Door: one-way` milestone (falls back to the report's `PROOF:` line). Shown when the milestone is held for `orch approve`, and in the summary's "Undo and blast radius" table. |
+| `proof` | Optional; asked for only on a `Door: one-way` or `Guard:` milestone (falls back to the report's `PROOF:` line). Shown when the milestone is held for `orch approve`, and in the summary's "Undo and blast radius" table. |
 | invalid JSON or shape | One request to rewrite it; a second invalid file pauses the milestone. |
 | no file at all | The short `report-N.md` is parsed as before (`QUESTION:`, `COMMIT:`). |
 
@@ -96,6 +97,12 @@ A `blocker` finding or an unmet criterion becomes a problem-only fix job for a c
 summary. A review passes only when it says so clearly: `verdict` is `approve`, `findings` is a list whose severities are
 `blocker` or `suggestion`, and every acceptance criterion (except deferred ones) is listed with `met` `true`.
 Anything else with no blocker pauses the milestone. Without a readable JSON file, `review-N.md` lines starting `BLOCKER:`, `SUGGESTION:` or `NO FINDINGS` are read.
+
+Words other review tools use are read too (6.63.3): the verdict `merge`, `lgtm` or `ship` is an approval; the severity
+`blocking`, `should-fix`, `must-fix` or `fix first` is a blocker, and `nit` a suggestion. In `review-N.md`, lines
+tagged `BLOCKING`, `SHOULD-FIX`, `MUST-FIX` or `NIT` (in capitals, also as `- **BLOCKING**` or `[NIT]`) count as
+findings, and a line that is only `MERGE`, `LGTM` or `Verdict: MERGE` is an approval. `FIX FIRST` with no finding
+still pauses, and so does any other word (`critical`, `major`): nothing lands on a guess.
 
 ## events.jsonl (orch → you)
 

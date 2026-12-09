@@ -2,6 +2,18 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.3] - 2026-12-10
+
+**A guard is proven to catch what it should stop (pass, fail, pass).** A milestone that adds a check meant to stop something (a validator, a permission, a limit) can say so in the plan: `Guard: a non-admin can't delete an order`. Its coder then gets a short "Guard: prove it catches the bad case" section: run the test (it passes), break the guard on purpose (it must fail, for that reason), put it back (it passes), and try one likely way around it. The runs go in `proof` in the result file (or a `PROOF:` report line). The reviewer gets a `GUARD:` line with that proof, and no proof is a blocker. `orch plan show` shows the guard, and `orch sync` warns when nobody reviews a `Guard:` milestone.
+
+Example: the coder's first round says nothing about the guard. The reviewer answers `BLOCKING g.txt:1 — no proof the guard fails`, the fix round adds `PROOF: test_delete passes; guard commented out: test_delete fails (403 expected, got 200); guard back: passes`, and round 2 lands it.
+
+**orch reads review words from other tools.** A reviewer that writes `BLOCKING`, `SHOULD-FIX` or `MUST-FIX` gets a fix round as with `blocker`; `NIT` is a suggestion; a `MERGE`, `LGTM` or `ship` verdict is an approval. This works in `review-N.json` and in a markdown `review-N.md` (`- **BLOCKING** a.ts:3 — …`, `[NIT] …`, a last line `MERGE` or `FIX FIRST`). An unclear review still pauses, as before: `FIX FIRST` with no finding, or a word orch doesn't know (`critical`).
+
+Both ideas come from the dotfiles reviewer template (BLOCKING / SHOULD-FIX / NIT, MERGE / FIX FIRST) and its adversarial-verification skill (pass-fail-pass). Changed for orch: the reviewer prompt is not changed (orch still asks for its JSON shape and only reads the other words too), the proof reuses the `proof` field and `PROOF:` line of `Door: one-way`, and pass-fail-pass is asked only on a milestone the plan marks `Guard:`, not on every change.
+
+Token cost: `orch lead plan full` grows by 318 characters (the `Guard:` line and one rule, read once per full plan); every other lead text, and the quick plan, is unchanged. Every coder's task.md is 39 characters shorter (a shorter `proof` hint). A `Guard:` milestone's task.md gets about 610 more characters, and each of its review rounds about 170.
+
 ## [6.63.2] - 2026-12-10
 
 **Coders and the reviewer can't `git push`, and keep no auto memory.** `orch team up` (and `orch agents launch <kind> --role coder|reviewer`) now starts them with two settings in front of their command:

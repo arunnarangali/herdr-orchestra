@@ -82,6 +82,10 @@ if [[ $file == .orchestrate/review/* ]]; then           # reviewer
   elif [ "$tid" = M2 ] && [ "$k" = 1 ]; then
     if [ -f "$FH/review-md" ]; then echo "BLOCKER: b.txt must say validated" > $out.md; echo "SUGGESTION: add docs" >> $out.md
     else echo '{"verdict":"changes","criteria":[],"findings":[{"severity":"blocker","file":"b.txt","line":1,"problem":"b.txt must say validated","why":"AC1"},{"severity":"suggestion","file":"b.txt","line":1,"problem":"add docs","why":"readers"}]}' > $out.json; fi
+  elif [ "$tid" = M94 ]; then    # a guard: another reviewer's words (BLOCKING ... FIX FIRST, NIT ... MERGE), in markdown
+    if grep -q "^GUARD: .*broken: test_delete passes; guard commented out: test_delete fails" .orchestrate/review/M94/review-task-$k.md
+    then printf 'NIT: g.txt:1 name the test after the rule\nMERGE\n' > $out.md
+    else printf -- '- **BLOCKING** g.txt:1 — no proof the guard fails when it is broken\n\nFIX FIRST\n' > $out.md; fi
   elif [ -f "$FH/review-md" ]; then echo "NO FINDINGS" > $out.md
   else                          # approve, answering every acceptance criterion, as the review task asks
     python3 -c 'import json,sys
@@ -155,5 +159,11 @@ COMMIT: feat: discount";;
 PROOF: migration ran on a copy: 2M rows in 14s, no lock
 COMMIT: feat(db): add the discount column";;
   M25:task.md) echo badge > badge.txt; finish "built the badge";;
+  # a guard: no proof at first; the reviewer sends it back, the fix round proves it (pass, fail, pass)
+  M94:task.md) echo guard > g.txt; finish "only admins delete orders
+COMMIT: feat: only admins delete orders";;
+  M94:review-fix-*) echo "guard tested" > g.txt; finish "proved the guard
+PROOF: test_delete passes; guard commented out: test_delete fails (403 expected, got 200); guard back: passes
+COMMIT: feat: only admins delete orders";;
   *) finish "nothing to do for $tid:$base";;
 esac
