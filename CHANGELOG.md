@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.2] - 2026-12-10
+
+**Coders and the reviewer can't `git push`, and keep no auto memory.** `orch team up` (and `orch agents launch <kind> --role coder|reviewer`) now starts them with two settings in front of their command:
+- `GIT_CONFIG_PARAMETERS` makes git send any push to a network address (`https://`, `http://`, `ssh://`, `git://`, `git@`) to a URL that fails at once, even with `--no-verify`. Fetching and pushes to a local folder still work, so a project's tests that push to temp repos still pass;
+- auto memory off: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for Claude and `-c features.memories=false` for Codex (older Codex ignores it). Notes made in a worktree no longer pile up and leak into later runs; lessons worth keeping go in the repo's `AGENTS.md`. OpenCode, Amp and Pi have no memory of their own; Antigravity (no documented switch) and Hermes (only its own config, which is yours too) are left alone.
+
+Example: a coder runs `gh pr create`. Git refuses the push with `remote-orch-coders-never-push`, and the PR is opened by `orch finish` from the lead's side, which is started as before. `ORCH_WORKER_PUSH=1` / `ORCH_WORKER_MEMORY=1` leave each part out.
+
+The idea comes from the dotfiles worker templates. Two things changed for orch:
+- `GIT_CONFIG_PARAMETERS` instead of `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`, because Codex drops variables named `*KEY*` from its shell, and git with a count but no key fails every command;
+- only network addresses are blocked, not every push, so test suites that push to local repos keep working.
+
+`tests/run.sh` (section 93) runs the real prefix with git in bash, zsh and fish. `team up` prints a short note (`no git push, no auto memory`) rather than the long setting, so the lead reads about 30 more characters per pane it opens. No other text sent to any agent changed.
+
 ## [6.63.1] - 2026-12-10
 
 **Orch starts no more work than this computer has memory and CPU for.** Before each dispatch, `orch ready` reads free memory (`/proc/meminfo`) and the 1-minute load, and cuts the free slots to the jobs that fit:

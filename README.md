@@ -139,7 +139,7 @@ Version choice, first match wins: `--version` flag › `ORCH_VERSION` env › `.
    | Coder (small work) | `claude --permission-mode acceptEdits --model haiku` | `claude-2` |
    | Reviewer (optional) | `claude --permission-mode acceptEdits --disallowedTools Edit,NotebookEdit --model opus`, `agy --mode accept-edits` or a spare agent | `reviewer` |
 
-   `orch agents launch <kind> --model <id>` prints the command with the model (`--role reviewer` gives the reviewer's command: for Claude Code its edit tools are off, it only reads the change and writes its review file); `orch models` lists the models and their tiers. Use whatever your installed agents already reach.
+   `orch agents launch <kind> --model <id>` prints the command with the model (`--role reviewer` gives the reviewer's command: for Claude Code its edit tools are off, it only reads the change and writes its review file); `orch models` lists the models and their tiers. Use whatever your installed agents already reach. `--role coder` and `--role reviewer` also put `env ...` in front, so that agent can't `git push` and Claude or Codex keeps no auto memory ([details](#coders-never-push)); `orch team up` does this for you.
 
    **Only one tool installed, or just one window open?** Open only the lead and start the plan playbook. The lead sees it is alone and builds the team from its own tool: `orch team codex` picks coders and a reviewer of that tool on the models the catalog allows, spread over its tiers, and the lead writes them into the plan. When you say go, `orch team up` opens their panes in a herdr tab of their own called `team`, as a grid of equal panes (2 side by side, 3 as two on top and the reviewer below, 4 as 2×2; a fifth goes to `team 2`, and a small screen gets fewer per tab), each in its own folder and on its model, and names them. The lead's pane moves into that tab too, top left, so you see the lead and its team together (it keeps running; if herdr can't move it, it stays where it is and orch says so). `orch team tidy` moves panes that are already open (by hand, or next to the lead) into that grid; `orch team up --here` splits next to the lead as before. You never type either command yourself (you can: `orch team codex --coders 1`, `orch team up --dry-run`). Each pane is a separate session of the same tool, on your existing login.
 
@@ -481,6 +481,14 @@ Example: Claude is at 70% of its week on day 3 (`ahead`) and Codex is on pace, s
 Before it starts a job, orch checks this computer (`/proc/meminfo` and the 1-minute load). It starts only as many jobs as fit: free memory must stay above `ORCH_MIN_FREE_MB` (2048) after about `ORCH_JOB_MB` (1024) per new job, and nothing starts while the load is at `ORCH_MAX_LOAD` (the number of cores) or over. When no coder is working, one job still starts, so a run never stops for good.
 
 Example: `Max parallel: 3`, 3500 MB free: one job starts now and the next when one ends. `orch ready` shows `WAIT host busy: 3500 MB memory free ...`, and `autopilot.log` gets one line when holding starts and one when it ends. No `/proc/meminfo` (a Mac): only the load counts. `ORCH_HOST_CHECK=0` turns it off.
+
+### Coders never push
+
+Coders and the reviewer are started with two settings in front of their command (`orch team up` adds them, and `orch agents launch <kind> --role coder` prints them):
+- **no `git push`:** `GIT_CONFIG_PARAMETERS` tells git to send any push to a network address (`https://`, `http://`, `ssh://`, `git://`, `git@`) to `orch-coders-never-push:///...`, which fails at once, even with `--no-verify`, so a coder can't push its branch or open a PR. Fetching still works, and so do pushes to a local folder (a test suite's own temp repos). `orch finish` pushes from the lead's side, which is started as before.
+- **auto memory off:** Claude gets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and Codex `-c features.memories=false` (off unless you turned it on; older Codex ignores it). Coders work in worktrees, so their notes would pile up per folder and carry stale guesses into later runs. Lessons worth keeping go in the repo's `AGENTS.md`, where every agent sees them. OpenCode, Amp and Pi keep no memory of their own. Antigravity has no documented switch, and Hermes' memory can only be turned off in its own config (for you too), so orch leaves both alone.
+
+Example: a coder runs `gh pr create`, git refuses the push, and the PR is made by `orch finish` when the developer says so. `ORCH_WORKER_PUSH=1` or `ORCH_WORKER_MEMORY=1` leaves that part out. This stops an agent that pushes by mistake, not one set on getting round it (a `pushurl` it sets itself is not rewritten); the pre-push guard still keeps `main` safe.
 
 ## Develop and release
 

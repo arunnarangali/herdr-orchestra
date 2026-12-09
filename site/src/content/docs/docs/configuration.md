@@ -29,6 +29,8 @@ Most settings for a run live in the plan header: branch, base, commit style, che
 | `ORCH_MIN_FREE_MB` | 2048 | Free memory (MB) that must be left after new jobs start |
 | `ORCH_JOB_MB` | 1024 | Memory (MB) one new job is counted as using |
 | `ORCH_MAX_LOAD` | the cores | No new job while the 1-minute load is at this or over |
+| `ORCH_WORKER_PUSH` | 0 | `1`: coders and the reviewer start without the setting that makes `git push` fail |
+| `ORCH_WORKER_MEMORY` | 0 | `1`: Claude and Codex coders and the reviewer keep their auto memory on |
 | `ORCH_GONE_COOLDOWN_MIN` | 10 | Bench for an agent that disappeared; ends early when it's back |
 | `ORCH_SEND_RETRY_S` | 120 | Wait before retrying an agent that couldn't be prompted (a reviewer herdr can't find is retried as soon as herdr sees it again) |
 | `ORCH_HERDR_TIMEOUT_S` | 30 | Timeout for each Herdr call |
