@@ -19,20 +19,25 @@ What it does:
 
 Run it before a release for each agent kind you support, and commit `results.md`. Without a reviewer the plan says `Reviewer: none (developer: smoke test without a reviewer)`: a bare `none` stops at `orch sync`, because a full run needs a reviewer.
 
-## Cost-and-quality benchmark (opt-in)
+## Cost-and-quality benchmark: `orch benchmark` (opt-in)
 
-`run.sh` shows the pipeline works. `bench.sh` measures **how well and how cheaply** it works, so a change that aims
-to save tokens or use a cheaper model can show it still gives correct code:
+`run.sh` shows the pipeline works. `orch benchmark` measures **how well and how cheaply** it works, so a change that
+aims to save tokens or use a cheaper model can show it still gives correct code. It ships with orch, so it works
+from any install (npm, the install script or a clone); in a clone, `bash tests/live/benchmark.sh ...` runs the same
+command with that checkout's orch.
 
-    bash tests/live/bench.sh claude:haiku                       # claude on haiku codes, no reviewer
-    bash tests/live/bench.sh claude:sonnet codex --note "before PR 4"
+    orch benchmark claude:haiku                        # claude on haiku codes, no reviewer
+    orch benchmark claude:sonnet codex --note "before PR 4"
+    orch benchmark show                                # every row recorded on this machine
 
-It runs 4 small milestones in a throwaway repo (`tests/live/bench/seed/`, plan in `tests/live/bench/plan.md`):
-a small function (M1), parsing with validation (M2), a bug fix (M3) and a security check with several ways around
-it (M4). Each milestone has **hidden tests** (`tests/live/bench/hidden/`) that never enter the run's repo. After
-the run they are copied next to a fresh export of the branch and run there, so a coder can't see or change them.
+It runs 4 small milestones in a throwaway repo (`benchmark/seed/`, plan in `benchmark/plan.md`): a small function (M1),
+parsing with validation (M2), a bug fix (M3) and a security check with several ways around it (M4). Each milestone
+has **hidden tests** (`benchmark/hidden/`) that never enter the run's repo. After the run they are copied next to a
+fresh export of the branch and run there, so a coder can't see or change them. (They do sit in orch's install
+folder; nothing points a coder there, and this measures orch, not a contest.)
 
-It appends one row to `tests/live/bench-results.md` (details per milestone in `bench-results.jsonl`):
+It appends one row to `~/.local/share/herdr-orchestra/benchmark/results.md` (`ORCH_SHARE` moves it; details per
+milestone in `results.jsonl` next to it):
 
 | Column | Where it comes from |
 |---|---|
@@ -41,9 +46,10 @@ It appends one row to `tests/live/bench-results.md` (details per milestone in `b
 | Tokens | `orch tokens` (each tool's own session log); `≥` means a log could not be read |
 | Time | from `orch autopilot` start to end |
 
-To compare, run the same coder and reviewer on `main` and on your branch, and put both rows in the PR. One run is
-noisy: run each side 2 or 3 times before you trust a difference.
+To compare two versions, run the same coder and reviewer on each: `orch update --version vX.Y.Z` (or check out
+that commit in a clone), `orch benchmark ...`, then the other version. One run is noisy: run each side 2 or 3 times
+before you trust a difference. `orch benchmark` exists from 6.63.0 on.
 
 `tests/run.sh` (section 91) checks the benchmark itself without any AI: the seed fails every hidden test, the
-reference answers (`tests/live/bench/reference/`) pass them all, and a classic mistake (a path check that compares
-strings, so `data2` passes as inside `data`) is caught.
+reference answers (`benchmark/reference/`) pass them all, a classic mistake (a path check that compares strings, so
+`data2` passes as inside `data`) is caught, and a whole `orch benchmark` run works with the fake herdr and coder.

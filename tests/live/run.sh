@@ -28,6 +28,7 @@ class CalcTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 PY
+printf '__pycache__/\n*.pyc\n' > .gitignore   # the check's Python cache must not count as uncommitted work
 git add . && git commit -qm "init" && mkdir .orchestrate
 rev_line="none (developer: smoke test without a reviewer)"; review=no
 [ -n "$reviewer" ] && { rev_line="live-reviewer ($reviewer)"; review=yes; }
