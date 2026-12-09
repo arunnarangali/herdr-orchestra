@@ -15,6 +15,7 @@
     "opencode-commands",
     "claude-commands",
     "playbooks",
+    "benchmark",
     "extensions",
     "pi",
     "agents.default.toml",

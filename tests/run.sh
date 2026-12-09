@@ -4316,7 +4316,7 @@ stpy 'st["tasks"]["M1"]["last_worker"] = "claude-1"'
 check "its last coder still comes first: its work is in that coder's folder" '[ "$(qpick)" = claude-1 ]'
 
 echo "91. the live benchmark is sound: its hidden tests fail the seed, pass the reference, catch a classic bug; score.py records it (6.63.0)"
-BN="$ROOT/tests/live/bench"; BA="$WORK/bench/app"; mkdir -p "$BA"; cd "$BA" || exit
+BN="$ROOT/benchmark"; BA="$WORK/bench/app"; mkdir -p "$BA"; cd "$BA" || exit
 cp "$BN"/seed/* . && git init -q -b main && git config user.email t@t && git config user.name t && git add . && git commit -qm init
 git switch -qc feature/bench
 check "the seed's own check passes (a coder starts from green)" 'python3 -m unittest -q >/dev/null 2>&1'
@@ -4340,10 +4340,19 @@ check "no branch (the run made no commit): every milestone counts as wrong, no c
 newrepo benchplan
 sed -e "s|__WORKERS__|bench-coder (claude: sonnet)|" -e "s|__REVIEWER__|bench-reviewer (codex)|" -e "s|__REVIEW__|yes|" "$BN/plan.md" > .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1); code=$?
-check "bench.sh's plan syncs with no error, and no warning but shared mode's one-at-a-time note" '[ $code -eq 0 ] && ! grep -q "^ERROR" <<<"$out" && ! grep "^WARN" <<<"$out" | grep -qv "shared mode runs one milestone at a time"'
+check "the benchmark's plan syncs with no error, and no warning but shared mode's one-at-a-time note" '[ $code -eq 0 ] && ! grep -q "^ERROR" <<<"$out" && ! grep "^WARN" <<<"$out" | grep -qv "shared mode runs one milestone at a time"'
 sed -e "s|__WORKERS__|bench-coder (claude: haiku)|" -e "s|__REVIEWER__|none (developer: benchmark without a reviewer)|" -e "s|__REVIEW__|no|" "$BN/plan.md" > .orchestrate/plan.md
-check "…and with no reviewer, the way bench.sh writes it" '"$ORCH" sync >/dev/null 2>&1'
-check "bench.sh's shell is valid" 'bash -n "$ROOT/tests/live/bench.sh"'
+check "…and with no reviewer, the way orch benchmark writes it" '"$ORCH" sync >/dev/null 2>&1'
+check "tests/live/benchmark.sh is valid and only hands over to orch benchmark" 'bash -n "$ROOT/tests/live/benchmark.sh" && grep -q "bin/orch\" benchmark \"\$@\"" "$ROOT/tests/live/benchmark.sh"'
+check "the benchmark ships: in the npm files and in install.sh's list" 'python3 -c "import json;assert \"benchmark\" in json.load(open(\"$ROOT/package.json\"))[\"files\"]" && grep -q "^SHIP=(.* benchmark .*)" "$ROOT/install.sh"'
+out=$("$ORCH" benchmark show 2>&1)
+check "orch benchmark show works outside a repo and says when there are no runs yet" 'grep -q "no benchmark runs yet" <<<"$out"'
+check "orch benchmark needs a coder, and refuses an unknown kind" '! "$ORCH" benchmark >/dev/null 2>&1 && grep -q "unknown agent kind" <<<"$("$ORCH" benchmark nosuchtool 2>&1)"'
+export FH="$WORK/benchfh"; mkdir -p "$FH"; BAPP="$WORK/benchrun/app"; echo "$BAPP" > "$FH/bench-coder.dir"
+out=$(ORCH_BENCH_APP="$BAPP" ORCH_BENCH_DOCTOR=0 ORCH_BENCH_WAIT_S=5 timeout 300 "$ORCH" benchmark claude:haiku --note "sim run" 2>&1); code=$?
+check "orch benchmark end to end (fake herdr and coder): the repo, the plan, the launch line, autopilot, the score" 'grep -q "claude --permission-mode acceptEdits --model haiku .*bench-coder" <<<"$out" && grep -q "^Workers: bench-coder (claude: haiku)$" "$BAPP/.orchestrate/plan.md" && grep -q "^Reviewer: none (developer: benchmark without a reviewer)$" "$BAPP/.orchestrate/plan.md" && grep -q "autopilot ended with exit" <<<"$out" && [ ! -e "$BAPP/hidden" ] && ! ls "$BAPP" | grep -q hidden'
+check "…the run's repo ignores the check's Python cache (shipped as gitignore: npm leaves a .gitignore out)" '[ -f "$BAPP/.gitignore" ] && [ ! -e "$BAPP/gitignore" ] && grep -q __pycache__ "$BAPP/.gitignore"'
+check "…one row in ~/.local/share/herdr-orchestra/benchmark/results.md with the version and the note; orch benchmark show prints it" 'grep -q "^# orch benchmark results" "$ORCH_SHARE/benchmark/results.md" && grep -qE "^\| [0-9-]+ \| [0-9.]+ \| claude:haiku \| none \| [0-4]/4" "$ORCH_SHARE/benchmark/results.md" && grep -q "| sim run |" "$ORCH_SHARE/benchmark/results.md" && "$ORCH" benchmark show | qgrep -q "sim run" && [ -s "$ORCH_SHARE/benchmark/results.jsonl" ]'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

@@ -14236,6 +14236,9 @@ USAGE = """usage: orch <command> [args]
                            takes work again (orch otherwise waits until herdr shows it idle)
   stop [--now]             stop the event manager cleanly (it finishes its current step); `orch resume` starts it again
   doctor --crash           (in a repo) why the event manager last stopped, and the last crash / lost notes
+  benchmark <coder>[:model] [reviewer[:model]] [--note "..."]   4 small milestones with real agents (spends
+                           credits): hidden tests say how many are correct, next to tokens, rounds and time
+  benchmark show           the benchmark rows of this machine (~/.local/share/herdr-orchestra/benchmark/results.md)
   set <Mn> <status> [reason] [--force]  manual override: pending/paused/failed/skipped (others need --force);
                            a coder still working on a paused/failed Mn gets the interrupt key (Esc) and a STOP note,
                            and stays busy ("stopping") until herdr shows it idle
@@ -17424,6 +17427,96 @@ def auto_update_at_plan():
         update_log(f"auto-update error: {e!r}")
 
 
+# ---------------------------------------------------------------- benchmark: cost and correctness with real agents
+BENCH_DIR = Path(__file__).resolve().parent.parent / "benchmark"     # seed, plan, hidden tests, reference, score.py
+BENCH_USAGE = "usage: orch benchmark <coder kind>[:model] [reviewer kind[:model]] [--note \"what changed\"]  |  orch benchmark show"
+
+
+def bench_results():
+    return share_dir() / "benchmark"
+
+
+def cmd_benchmark(args):
+    """orch benchmark <coder>[:model] [reviewer[:model]] [--note ...] -> 4 small milestones with real agents in a throwaway
+    repo, scored by hidden tests the coder never sees, next to orch's tokens, rounds and time. One row per run in
+    ~/.local/share/herdr-orchestra/benchmark/results.md. orch benchmark show -> that table."""
+    res = bench_results()
+    if args[:1] == ["show"]:
+        md = res / "results.md"
+        print(md.read_text().rstrip() if md.is_file() else f"no benchmark runs yet ({md}): run `{BENCH_USAGE[7:].split('  |')[0]}`")
+        return
+    note, pos, rest = "", [], list(args)
+    while rest:
+        a = rest.pop(0)
+        if a == "--note":
+            note = rest.pop(0) if rest else die(BENCH_USAGE)
+        elif a.startswith("-"):
+            die(BENCH_USAGE)
+        else:
+            pos.append(a)
+    if not 1 <= len(pos) <= 2:
+        die(BENCH_USAGE)
+    if not (BENCH_DIR / "plan.md").is_file():
+        die(f"the benchmark files are missing ({BENCH_DIR}): reinstall with `orch update`")
+    reg = registry()
+    roles = []
+    for spec, role in zip(pos, ("coder", "reviewer")):
+        kind, _, model = spec.partition(":")
+        if kind not in reg:
+            die(f"unknown agent kind {kind!r} — known: {', '.join(reg)}")
+        roles.append((role, kind, model or None, f"bench-{role}"))
+    if not shutil.which(HERDR):
+        die("herdr is not on PATH (set HERDR=/path/to/herdr)")
+    me = [sys.executable, str(Path(__file__).resolve())]
+    env = {**os.environ, "ORCH_SENTINEL_REPORTS": os.environ.get("ORCH_SENTINEL_REPORTS", "off")}
+    if os.environ.get("ORCH_BENCH_DOCTOR", "1") != "0" and \
+            subprocess.run(me + ["doctor", *dict.fromkeys(k for _, k, _, _ in roles)], env=env).returncode:
+        die("orch doctor found a problem: fix it first")
+    app = Path(os.environ.get("ORCH_BENCH_APP") or Path(tempfile.mkdtemp(prefix="orch-bench-")) / "app")
+    app.mkdir(parents=True)
+    for f in (BENCH_DIR / "seed").iterdir():     # the hidden tests and the reference answers never enter this repo
+        shutil.copy(f, app / (".gitignore" if f.name == "gitignore" else f.name))   # npm drops a shipped .gitignore
+    git_id = ["-c", "user.email=bench@example.com", "-c", "user.name=bench"]
+    for cmd in (["init", "-q", "-b", "main"], ["add", "."], [*git_id, "commit", "-qm", "init"]):
+        subprocess.run(["git", *cmd], cwd=app, check=True, capture_output=True)
+    member = lambda r: f"{r[3]} ({r[1]}{': ' + r[2] if r[2] else ''})"
+    rv = roles[1] if len(roles) > 1 else None
+    plan = (BENCH_DIR / "plan.md").read_text().replace("__WORKERS__", member(roles[0])).replace(
+        "__REVIEWER__", member(rv) if rv else "none (developer: benchmark without a reviewer)").replace(
+        "__REVIEW__", "yes" if rv else "no")
+    (app / ".orchestrate").mkdir()
+    (app / ".orchestrate" / "plan.md").write_text(plan)
+    print(f"\nStart the agent(s) in Herdr panes whose folder is: {app}")
+    for role, kind, model, name in roles:
+        cmd = launch_cmd(kind, reg[kind], model, strict=False, role=role if role == "reviewer" else None, cwd=app)
+        print(f"  {role + ':':<10}{cmd}      then name it:  herdr agent rename <its pane> {name}")
+    wait_s = float(os.environ.get("ORCH_BENCH_WAIT_S", "600"))
+    print(f"Waiting up to {int(wait_s // 60)} minutes for herdr to see them…", flush=True)
+    end = time.time() + wait_s
+    while not all(herdr_presence(n)[0] == "agent" for *_, n in roles):
+        if time.time() > end:
+            die(f"herdr never saw {', '.join(n for *_, n in roles if herdr_presence(n)[0] != 'agent')} — giving up")
+        time.sleep(5)
+    start = time.time()
+    code = subprocess.run(me + ["autopilot"], cwd=app, env=env).returncode
+    secs = int(time.time() - start)
+    print(f"autopilot ended with exit {code} after {secs}s; waiting for the agents to write their token logs…", flush=True)
+    time.sleep(TOKEN_GRACE_S + 5)
+    rep = app.parent / "report.json"
+    r = subprocess.run(me + ["report", "--json"], cwd=app, env=env, text=True, capture_output=True)
+    rep.write_text(r.stdout if r.returncode == 0 else "{}")
+    if r.returncode:
+        print("orch report --json failed: tokens and rounds show as ?")
+    res.mkdir(parents=True, exist_ok=True)
+    spec = lambda i: pos[i] if len(pos) > i else ""
+    s = subprocess.run([sys.executable, "-I", str(BENCH_DIR / "score.py"), "--repo", str(app), "--ref", "feature/bench",
+                        "--report", str(rep), "--coder", spec(0), "--reviewer", spec(1), "--secs", str(secs),
+                        "--version", installed_version(), "--note", note, "--md", str(res / "results.md"),
+                        "--jsonl", str(res / "results.jsonl")])
+    print(f"\nRecorded in {res / 'results.md'} (`orch benchmark show`; details in results.jsonl). The run's repo is {app}")
+    sys.exit(s.returncode)
+
+
 def command_help(words):
     """The USAGE lines of one command (`orch team up --help` -> the `team up` lines), or of all its forms."""
     blocks, cur = [], None
@@ -17455,7 +17548,7 @@ if __name__ == "__main__":
         sys.exit(0)
     NO_REPO_COMMANDS = {"lead": cmd_lead, "agents": cmd_agents, "doctor": cmd_doctor, "models": cmd_models,
                         "team": cmd_team, "update": cmd_update, "config": cmd_config, "mode": cmd_mode,
-                        "setup": cmd_setup, "guard": cmd_guard}
+                        "setup": cmd_setup, "guard": cmd_guard, "benchmark": cmd_benchmark}
     if (len(sys.argv) >= 2 and sys.argv[1] in NO_REPO_COMMANDS      # work outside a git repo
             and sys.argv[2:3] not in (["up"], ["tidy"], ["--crash"])):         # (`orch team up|tidy` read the run's state)
         try:

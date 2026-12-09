@@ -25,6 +25,9 @@ RUNNER = ("import json, os, sys, unittest; sys.path.insert(0, os.getcwd()); "
           "r = unittest.TextTestRunner(stream=open(os.devnull, 'w')).run(s); "
           "bad = {getattr(t, 'test_case', t).id() for t, _ in r.failures + r.errors}; "
           "print(json.dumps({'ran': r.testsRun, 'bad': len(bad)}))")   # a test with failing subtests counts once
+MD_INTRO = ("# orch benchmark results\n\nOne row per `orch benchmark` run on this machine. Hidden tests: milestones whose hidden "
+            "tests all pass (the coder never sees them). Tokens from `orch tokens`; \u2265 means a log could not be "
+            "read.\n\n")
 MD_HEAD = ("| Date | orch | Coder | Reviewer | Hidden tests | Merged | First pass | Fix rounds | Review rounds | Tokens | "
            "Time | Note |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 
@@ -124,7 +127,7 @@ def main():
         md = Path(a.md)
         text = md.read_text() if md.is_file() else ""
         if MD_HEAD.splitlines()[0] not in text:
-            text += ("\n" if text and not text.endswith("\n") else "") + MD_HEAD
+            text += ("\n" if text and not text.endswith("\n") else "") + (MD_INTRO if not text else "") + MD_HEAD
         md.write_text(text + row)
     if a.jsonl:
         with open(a.jsonl, "a") as f:

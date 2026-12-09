@@ -85,6 +85,7 @@ Run `orch` with no arguments for the full help.
 | `orch agents sync [kind...]` | Install the skills for every installed agent |
 | `orch agents check` | Check the skills are installed |
 | `orch doctor [kind]` | Check the installed agents against the real tools (plain `orch doctor` also checks the main guard) |
+| `orch benchmark <coder>[:model] [reviewer]` | 4 small milestones with real agents, scored by hidden tests, next to tokens, rounds and time (spends credits); `orch benchmark show` prints the rows kept in `~/.local/share/herdr-orchestra/benchmark/` |
 | `orch guard [status\|--print]` | Install the pre-push guard that refuses any push to `main`, `master` or the default branch (`orch start` does it too); `status` reports it and whether GitHub protects `main` |
 
 ## Pi

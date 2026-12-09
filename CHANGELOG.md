@@ -4,15 +4,17 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 
 ## [6.63.0] - 2026-12-09
 
-**A benchmark for cost and correctness, with real agents.** `bash tests/live/bench.sh <coder>[:model] [reviewer]` runs 4 small milestones (a function, parsing with validation, a bug fix, a security check) in a throwaway repo. It records one row in `tests/live/bench-results.md`:
+**`orch benchmark`: a benchmark for cost and correctness, with real agents.** `orch benchmark <coder>[:model] [reviewer]` runs 4 small milestones (a function, parsing with validation, a bug fix, a security check) in a throwaway repo. It records one row in `~/.local/share/herdr-orchestra/benchmark/results.md`, and `orch benchmark show` prints the table:
 - **hidden tests:** how many milestones are really correct. These tests never enter the run's repo, so the coder can't see them or change them;
 - **orch's numbers:** merged, first pass, fix and review rounds, tokens (from `orch tokens`) and time.
 
-For example, run `bash tests/live/bench.sh claude:haiku codex` on `main` and on a branch that cuts text, then compare tokens with hidden tests: a cut that saves tokens but drops a hidden test to `3/4 (wrong: M4)` is not a saving. It spends real credits, so it never runs in CI.
+For example, run `orch benchmark claude:haiku codex` on one version and on the next, then compare tokens with hidden tests: a change that saves tokens but drops a hidden test to `3/4 (wrong: M4)` is not a saving. It ships with orch (the new `benchmark/` folder), so it works from npm and the install script, not only from a clone. It spends real credits, so it never runs in CI.
 
-`tests/run.sh` (section 91) checks the benchmark itself without any AI: the seed fails every hidden test, the reference answers pass them all, a path check that compares strings is caught, and the scoring writes the right row.
+`tests/run.sh` (section 91) checks the benchmark itself without any AI: the seed fails every hidden test, the reference answers pass them all, a path check that compares strings is caught, and a whole `orch benchmark` run works with the fake herdr and coder.
 
-Fixed: `tests/live/run.sh` without a reviewer wrote `Reviewer: none`, which `orch sync` refuses since full runs need a reviewer. It now writes `Reviewer: none (developer: smoke test without a reviewer)`.
+Fixed in `tests/live/run.sh`:
+- without a reviewer it wrote `Reviewer: none`, which `orch sync` refuses because a full run needs a reviewer. It now writes `Reviewer: none (developer: smoke test without a reviewer)`;
+- the check's Python cache (`__pycache__/`) counted as uncommitted work and stopped the milestone. The test repo now ignores it.
 
 No text sent to any agent changed.
 
