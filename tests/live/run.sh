@@ -29,7 +29,7 @@ if __name__ == "__main__":
     unittest.main()
 PY
 git add . && git commit -qm "init" && mkdir .orchestrate
-rev_line=none; review=no
+rev_line="none (developer: smoke test without a reviewer)"; review=no
 [ -n "$reviewer" ] && { rev_line="live-reviewer ($reviewer)"; review=yes; }
 cat > .orchestrate/plan.md <<PLAN
 # Plan: Live smoke test

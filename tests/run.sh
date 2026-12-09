@@ -4315,5 +4315,36 @@ qset "$(qpool Claude a@x true on-pace false)" "$(qpool Codex b@x true on-pace tr
 stpy 'st["tasks"]["M1"]["last_worker"] = "claude-1"'
 check "its last coder still comes first: its work is in that coder's folder" '[ "$(qpick)" = claude-1 ]'
 
+echo "91. the live benchmark is sound: its hidden tests fail the seed, pass the reference, catch a classic bug; score.py records it (6.63.0)"
+BN="$ROOT/tests/live/bench"; BA="$WORK/bench/app"; mkdir -p "$BA"; cd "$BA" || exit
+cp "$BN"/seed/* . && git init -q -b main && git config user.email t@t && git config user.name t && git add . && git commit -qm init
+git switch -qc feature/bench
+check "the seed's own check passes (a coder starts from green)" 'python3 -m unittest -q >/dev/null 2>&1'
+out=$(python3 "$BN/score.py" --repo . --coder seed 2>&1); code=$?
+check "the seed fails every milestone's hidden tests" '[ $code -eq 1 ] && grep -q "| 0/4 (wrong: M1, M2, M3, M4) |" <<<"$out"'
+cp "$BN"/reference/*.py . && git commit -qam ref
+out=$(python3 "$BN/score.py" --repo . --coder reference 2>&1); code=$?
+check "the reference answers pass every hidden test, and the visible check too" '[ $code -eq 0 ] && grep -q "| 4/4 |" <<<"$out" && python3 -m unittest -q >/dev/null 2>&1'
+sed -i 's/if p != root and root not in p.parents:/if not str(p).startswith(str(root)):/' paths.py && git commit -qam naive
+out=$(python3 "$BN/score.py" --repo . --coder naive 2>&1)
+check "a safe_join that compares path strings (data2 starts with data) is caught as wrong" 'grep -q "| 3/4 (wrong: M4) |" <<<"$out"'
+git reset -q --hard HEAD~1
+printf '%s' '{"tasks":[{"task":"M1","status":"merged","first_pass":true,"fix_rounds":0,"review_rounds":1},{"task":"M2","status":"merged","first_pass":false,"fix_rounds":1,"review_rounds":2}],"totals":{"tasks":4,"merged":4,"first_pass":3,"fix_rounds":1},"tokens":{"total":412345,"partial":true,"tasks":[{"task":"M1","total":100000},{"task":"M2","total":312345}]}}' > "$WORK/bench/report.json"
+out=$(python3 "$BN/score.py" --repo . --report "$WORK/bench/report.json" --coder claude:haiku --reviewer codex --secs 754 --version 9.9.9 --note "before PR 4" --md "$WORK/bench/r.md" --jsonl "$WORK/bench/r.jsonl" 2>&1)
+check "score.py writes one row: hidden tests, merged, first pass, rounds, tokens (≥ when a log was missing), time, note" 'grep -qF "| 9.9.9 | claude:haiku | codex | 4/4 | 4/4 | 3 | 1 | 3 | ≥412k | 12m34s | before PR 4 |" "$WORK/bench/r.md" && [ "$(grep -c "^| Date |" "$WORK/bench/r.md")" -eq 1 ]'
+python3 "$BN/score.py" --repo . --coder x --md "$WORK/bench/r.md" >/dev/null 2>&1
+check "a second run adds a row under the same header; numbers orch did not record show as ?" '[ "$(grep -c "^| Date |" "$WORK/bench/r.md")" -eq 1 ] && grep -qF "| x | none | 4/4 | ?/? | ? | ? | ? | ? | ? |" "$WORK/bench/r.md"'
+check "the JSON line keeps each milestone: hidden result and tokens" 'python3 -c "import json;r=json.loads(open(\"$WORK/bench/r.jsonl\").readline());t={x[\"task\"]:x for x in r[\"tasks\"]};assert r[\"hidden_ok\"]==4 and t[\"M2\"][\"tokens\"]==312345 and t[\"M2\"][\"fix_rounds\"]==1 and t[\"M4\"][\"hidden\"][\"ok\"],r"'
+out=$(python3 "$BN/score.py" --repo . --ref feature/none --coder x 2>&1); code=$?
+check "no branch (the run made no commit): every milestone counts as wrong, no crash" '[ $code -eq 1 ] && grep -q "| 0/4 (wrong: M1, M2, M3, M4) |" <<<"$out"'
+newrepo benchplan
+sed -e "s|__WORKERS__|bench-coder (claude: sonnet)|" -e "s|__REVIEWER__|bench-reviewer (codex)|" -e "s|__REVIEW__|yes|" "$BN/plan.md" > .orchestrate/plan.md
+out=$("$ORCH" sync 2>&1); code=$?
+check "bench.sh's plan syncs with no error, and no warning but shared mode's one-at-a-time note" '[ $code -eq 0 ] && ! grep -q "^ERROR" <<<"$out" && ! grep "^WARN" <<<"$out" | grep -qv "shared mode runs one milestone at a time"'
+sed -e "s|__WORKERS__|bench-coder (claude: haiku)|" -e "s|__REVIEWER__|none (developer: benchmark without a reviewer)|" -e "s|__REVIEW__|no|" "$BN/plan.md" > .orchestrate/plan.md
+check "…and with no reviewer, the way bench.sh writes it" '"$ORCH" sync >/dev/null 2>&1'
+check "bench.sh's shell is valid" 'bash -n "$ROOT/tests/live/bench.sh"'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
