@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.0] - 2026-12-09
+
+**A benchmark for cost and correctness, with real agents.** `bash tests/live/bench.sh <coder>[:model] [reviewer]` runs 4 small milestones (a function, parsing with validation, a bug fix, a security check) in a throwaway repo. It records one row in `tests/live/bench-results.md`:
+- **hidden tests:** how many milestones are really correct. These tests never enter the run's repo, so the coder can't see them or change them;
+- **orch's numbers:** merged, first pass, fix and review rounds, tokens (from `orch tokens`) and time.
+
+For example, run `bash tests/live/bench.sh claude:haiku codex` on `main` and on a branch that cuts text, then compare tokens with hidden tests: a cut that saves tokens but drops a hidden test to `3/4 (wrong: M4)` is not a saving. It spends real credits, so it never runs in CI.
+
+`tests/run.sh` (section 91) checks the benchmark itself without any AI: the seed fails every hidden test, the reference answers pass them all, a path check that compares strings is caught, and the scoring writes the right row.
+
+Fixed: `tests/live/run.sh` without a reviewer wrote `Reviewer: none`, which `orch sync` refuses since full runs need a reviewer. It now writes `Reviewer: none (developer: smoke test without a reviewer)`.
+
+No text sent to any agent changed.
+
 ## [6.62.0] - 2026-12-09
 
 **Coders are picked by AI quota.** When `ai-usage --json` works on this computer, `orch pick` reads the quota of the account each tool is logged into now, before each dispatch:
