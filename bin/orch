@@ -11060,14 +11060,49 @@ def fill_launch(cmd, cwd=None):
     return shlex.join(out)
 
 
-def launch_cmd(kind, v, model=None, strict=True, role=None, cwd=None):
+# Coders and the reviewer never push: git sends any push to a network address (https://, ssh://, git@...) to a
+# URL that fails at once, even with --no-verify, while fetch and pushes to a local folder (a test suite's own
+# temp repos) still work. GIT_CONFIG_PARAMETERS, not GIT_CONFIG_KEY_0: Codex drops variables named *KEY* from its
+# shell, and git with GIT_CONFIG_COUNT but no key fails every command. orch finish pushes from the lead's side.
+NO_PUSH = "url.orch-coders-never-push:///.pushinsteadof"
+NO_PUSH_FROM = ("https://", "http://", "ssh://", "git://", "git@")
+
+
+def worker_env(v):
+    """The `env ...` prefix for a coder's or the reviewer's launch command ('' when ORCH_WORKER_PUSH=1 and
+    ORCH_WORKER_MEMORY=1): no git push, and Claude's auto memory off (durable lessons go in the repo's AGENTS.md)."""
+    out = []
+    if os.environ.get("ORCH_WORKER_PUSH") != "1":
+        out.append('"GIT_CONFIG_PARAMETERS=' + " ".join(f"'{NO_PUSH}'='{u}'" for u in NO_PUSH_FROM) + '"')
+    if os.environ.get("ORCH_WORKER_MEMORY") != "1" and Path(v.get("binary") or "").name == "claude":
+        out.append("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+    return "env " + " ".join(out) + " " if out else ""
+
+
+def worker_env_names(v):
+    """What worker_env sets, in words short enough for output the lead reads."""
+    pre = worker_env(v)
+    return [w for k, w in (("GIT_CONFIG_PARAMETERS", "no git push"), ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "no auto memory"))
+            if k in pre]
+
+
+def shown_launch(v, cmd):
+    """A coder's launch command as team up prints it for the lead: no env prefix (a short note instead)."""
+    pre = worker_env(v)
+    note = worker_env_names(v) + (["no auto memory"] if cmd.endswith(" -c features.memories=false") else [])
+    cmd = cmd[len(pre):].removesuffix(" -c features.memories=false")
+    return cmd + (f" ({', '.join(note)})" if note else "")
+
+
+def launch_cmd(kind, v, model=None, strict=True, role=None, cwd=None, worker=False):
     """The shell command that starts agent `kind` in a pane, on `model` when given. With strict=False a kind
     without a model_flag starts on its default model instead of failing (the caller says so). role="reviewer"
     uses the kind's `review_launch` when it has one: the same tool with its code-editing tools turned off.
     role="lead" adds the kind's `lead_flags` (Codex: its question picker, so /orch-plan asks in a picker).
     A model `<id>@<level>` on a kind with an `effort_flag` starts <id> with that thinking level. `cwd` is the
-    folder the agent will run in ({git_dir} is filled in from it)."""
-    cmd = fill_launch((v.get("review_launch") if role == "reviewer" else None) or v.get("launch")
+    folder the agent will run in ({git_dir} is filled in from it). worker=True (a coder or the reviewer) puts
+    worker_env in front."""
+    cmd = (worker_env(v) if worker else "") + fill_launch((v.get("review_launch") if role == "reviewer" else None) or v.get("launch")
                       or v.get("binary", kind), cwd)
     if model:
         cat = models_catalog()
@@ -11088,6 +11123,8 @@ def launch_cmd(kind, v, model=None, strict=True, role=None, cwd=None):
             cmd += " " + v["effort_flag"].replace("{effort}", shlex.quote(effort))
     if role == "lead" and v.get("lead_flags"):
         cmd += " " + v["lead_flags"]
+    if worker and os.environ.get("ORCH_WORKER_MEMORY") != "1" and Path(v.get("binary") or "").name == "codex":
+        cmd += " -c features.memories=false"      # Codex's memories (off unless turned on; older Codex ignores it)
     return cmd
 
 
@@ -11527,7 +11564,9 @@ def team_up(args):
         placed, errs, tabs, lead_moved = team_tab_panes(new, dry, lead_pane, st, with_lead)
     for name, w, d, v in runnable:
         kind, model = w.get("kind"), w.get("model")
-        cmd = launch_cmd(kind, v, model, strict=False, role="reviewer" if name == st.get("reviewer") else None, cwd=d)
+        cmd = launch_cmd(kind, v, model, strict=False, role="reviewer" if name == st.get("reviewer") else None, cwd=d,
+                         worker=True)
+        shown = shown_launch(v, cmd)          # the lead reads what team up prints: the env prefix as a short note
         split = [HERDR, "pane", "split"] + ([last] if last else []) + \
                 ["--direction", "down" if last else "right", "--cwd", d, "--no-focus"]
         if dry:
@@ -11581,10 +11620,10 @@ def team_up(args):
                 break
             time.sleep(min(2.0, max(0.2, TEAM_WAIT_S / 30)))
         if named:
-            print(f"OPENED  {name}: pane {pid} in {short(d)} running `{cmd}`")
+            print(f"OPENED  {name}: pane {pid} in {short(d)} running `{shown}`")
             opened.append((name, w, pid, cmd))
         else:
-            print(f"WAITING {name}: pane {pid} runs `{cmd}`, but herdr has not seen the agent start yet — if it "
+            print(f"WAITING {name}: pane {pid} runs `{shown}`, but herdr has not seen the agent start yet — if it "
                   f"shows a first-run question (trust this folder, sign in), answer it, then: herdr agent rename {pid} {name}")
             failed += 1
     if dry:
@@ -11718,7 +11757,7 @@ def rename_lost(st, hints=True, keep_out=()):
             still[n] = pick if own else None
             v = reg.get(w.get("kind"))
             cmd = (launch_cmd(w.get("kind"), v, w.get("model"), strict=False,
-                              role="reviewer" if n == st.get("reviewer") else None, cwd=d)
+                              role="reviewer" if n == st.get("reviewer") else None, cwd=d, worker=True)
                    if v else (w.get("kind") or "<its agent>"))
             say(f"LOST    {n}: pane {pick} is in its folder ({short(d)}), but herdr sees no agent running in it. "
                 + (f"`orch team up` starts it there; or start it yourself (`{cmd}`)" if own else
@@ -15055,7 +15094,7 @@ def cmd_agents(args):
         kind = rest[0] if rest else die(use)
         v = reg.get(kind) or die(f"unknown agent kind {kind!r} — known: {', '.join(reg)} "
                                  f"(add it in {user_agents_file()})")
-        print(launch_cmd(kind, v, model, role=role))
+        print(launch_cmd(kind, v, model, role=role, worker=role in ("coder", "reviewer")))
         return
     if sub == "dirs":           # the folders `orch agents sync` writes: <skills|commands>\t<dir>[\t<commands_from>]
         sdirs, _, cdirs, _ = sync_plan(reg, installed)
@@ -17544,7 +17583,8 @@ def cmd_benchmark(args):
     (app / ".orchestrate" / "plan.md").write_text(plan)
     print(f"\nStart the agent(s) in Herdr panes whose folder is: {app}")
     for role, kind, model, name in roles:
-        cmd = launch_cmd(kind, reg[kind], model, strict=False, role=role if role == "reviewer" else None, cwd=app)
+        cmd = launch_cmd(kind, reg[kind], model, strict=False, role=role if role == "reviewer" else None, cwd=app,
+                         worker=True)
         print(f"  {role + ':':<10}{cmd}      then name it:  herdr agent rename <its pane> {name}")
     wait_s = float(os.environ.get("ORCH_BENCH_WAIT_S", "600"))
     print(f"Waiting up to {int(wait_s // 60)} minutes for herdr to see them…", flush=True)

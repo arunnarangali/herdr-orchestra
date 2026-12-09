@@ -40,6 +40,7 @@ pass=0 fail=0
 ok()   { echo "  ok   $*"; pass=$((pass+1)); }
 bad()  { echo "  FAIL $*"; fail=$((fail+1)); }
 check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+wcheck(){ ORCH_WORKER_PUSH=1 ORCH_WORKER_MEMORY=1 check "$@"; }   # launch-flag checks without the coder env (section 93)
 # qgrep: grep that reads all of its input. `cmd | grep -q x` stops reading at the first match, so a busy machine can
 # make cmd fail with "Broken pipe" while it is still writing, and pipefail then fails the check for nothing
 qgrep(){ grep "$@"; local r=$?; cat >/dev/null; return $r; }
@@ -292,11 +293,11 @@ sed -i 's/^Lead: .*/Lead: reviewer (agy)/' .orchestrate/plan.md
 out=$("$ORCH" sync 2>&1); code=$?
 check "lead that is also the reviewer is an ERROR" '[ $code -eq 2 ] && grep -q "also the Reviewer" <<<"$out"'
 check "registry defaults load" 'grep -q "^hermes" <<<"$("$ORCH" agents)" && [ "$("$ORCH" agents launch claude)" = "claude --permission-mode acceptEdits" ]'
-check "the Claude reviewer starts with its edit tools off" '[ "$("$ORCH" agents launch claude --role reviewer)" = "claude --permission-mode acceptEdits --disallowedTools Edit,NotebookEdit" ] && [ "$("$ORCH" agents launch claude --role reviewer --model opus)" = "claude --permission-mode acceptEdits --disallowedTools Edit,NotebookEdit --model opus" ]'
-check "a kind with no review_launch starts its reviewer like a coder" '[ "$("$ORCH" agents launch codex --role reviewer)" = "$("$ORCH" agents launch codex)" ] && [ "$("$ORCH" agents launch claude --role coder)" = "claude --permission-mode acceptEdits" ] && ! "$ORCH" agents launch claude --role boss >/dev/null 2>&1'
+wcheck "the Claude reviewer starts with its edit tools off" '[ "$("$ORCH" agents launch claude --role reviewer)" = "claude --permission-mode acceptEdits --disallowedTools Edit,NotebookEdit" ] && [ "$("$ORCH" agents launch claude --role reviewer --model opus)" = "claude --permission-mode acceptEdits --disallowedTools Edit,NotebookEdit --model opus" ]'
+wcheck "a kind with no review_launch starts its reviewer like a coder" '[ "$("$ORCH" agents launch codex --role reviewer)" = "$("$ORCH" agents launch codex)" ] && [ "$("$ORCH" agents launch claude --role coder)" = "claude --permission-mode acceptEdits" ] && ! "$ORCH" agents launch claude --role boss >/dev/null 2>&1'
 printf '[claude]\nlaunch = "claude --model opus"\n\n[mystery]\nbinary = "mystery"\nlaunch = "mystery --yolo"\n' > "$ORCH_AGENTS_FILE"
 check "user agents.toml overrides and adds kinds" '[ "$("$ORCH" agents launch claude)" = "claude --model opus" ] && [ "$("$ORCH" agents launch mystery)" = "mystery --yolo" ]'
-check "your own launch command is used for the reviewer too when you set no review_launch" '[ "$("$ORCH" agents launch claude --role reviewer)" = "claude --model opus" ]'
+wcheck "your own launch command is used for the reviewer too when you set no review_launch" '[ "$("$ORCH" agents launch claude --role reviewer)" = "claude --model opus" ]'
 rm -f "$ORCH_AGENTS_FILE"
 
 echo "9. agents herdr can't watch rely on their done file"
@@ -886,7 +887,7 @@ stpy "[t.update(seen={'round': 1}) for t in st['tasks'].values()]"
 out=$(ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
 check "a reviewer team up starts has an empty chat: its next review sends everything" '! grep -q "\"seen\"" .orchestrate/state.json'
 check "team up skips the agent that already runs" 'grep -q "^ok      codex-1: already running" <<<"$out"'
-check "team up opens the coder in its own worktree, on its plan model and thinking level" '[ $code -eq 0 ] && grep -q "^OPENED  codex-2: pane w1:p2 in .*app-wt/codex-2 running \`codex --approve-for-me .* --model gpt-6.2-sol -c model_reasoning_effort=low\`" <<<"$out"'
+check "team up opens the coder in its own worktree, on its plan model and thinking level" '[ $code -eq 0 ] && grep -q "^OPENED  codex-2: pane w1:p2 in .*app-wt/codex-2 running \`codex --approve-for-me .* --model gpt-6.2-sol -c model_reasoning_effort=low (no git push, no auto memory)\`" <<<"$out"'
 check "…and the Codex pane can reach herdr and write the repo .git (its sandbox blocks both otherwise)" 'grep -q "^OPENED  codex-2: .*sandbox_workspace_write.network_access=true -c .sandbox_workspace_write.writable_roots=\[\"$APP/.git\"\]. --model" <<<"$out"'
 check "the coder opens in a new herdr tab \"team\", the reviewer beside it (equal halves), in the repo, and is named" 'grep -q "^tab-create --workspace w1 --cwd .*app-wt/codex-2 --label team --no-focus" "$FH/team.log" && grep -q "split w1:p2 --direction right --ratio 0.500 --cwd $APP --no-focus" "$FH/team.log" && grep -q "rename w1:p3 reviewer" "$FH/team.log" && grep -q "^TAB     the team is in the herdr tab \"team\"" <<<"$out"'
 out=$("$ORCH" start 2>&1)
@@ -1069,7 +1070,7 @@ echo agy > "$FH/pane-w1:p20.kind"; sleep 2; echo working > "$FH/codex-1.status" 
 out=$("$ORCH" resume 2>&1); code=$?
 check "running resume again is safe: the reviewer is named once herdr shows its kind, nothing is sent twice" '[ $code -eq 0 ] && grep -q "^NAMED   reviewer: pane w1:p20 " <<<"$out" && ! grep -q "^DOWN" <<<"$out" && [ "$(grep -c "M9/task.md" "$FH/prompts.log")" -eq 2 ]'
 out=$(ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
-check "team up starts the agent again in its old pane instead of opening a second one" '[ $code -eq 0 ] && grep -q "^OPENED  claude-1: pane w1:p8 " <<<"$out" && grep -q "^run w1:p8 cd .*app-wt/claude-1 && claude" "$FH/team.log" && ! grep -q "^split" "$FH/team.log"'
+check "team up starts the agent again in its old pane instead of opening a second one" '[ $code -eq 0 ] && grep -q "^OPENED  claude-1: pane w1:p8 " <<<"$out" && grep -q "^run w1:p8 cd .*app-wt/claude-1 && env .* claude --permission-mode" "$FH/team.log" && ! grep -q "^split" "$FH/team.log"'
 touch "$FH/codex-1.missing"; rm -f "$FH"/pane-w1:p7.*; echo idle > "$FH/codex-1.status"
 out=$("$ORCH" resume 2>&1); code=$?
 check "an agent with work in progress that is really gone: resume stops (exit 3) and says what to do" '[ $code -eq 3 ] && grep -q "^LOST    codex-1: no pane is left in its folder .*orch team up" <<<"$out" && grep -q "^NOT SENT M9: codex-1 is not found" <<<"$out" && grep -q "^NOT STARTED: codex-1 (M9) must be running first" <<<"$out"'
@@ -1847,7 +1848,7 @@ echo 1 > "$FH/pane-seq"; touch "$FH/rs-reviewer.missing"
 "$ORCH" sync >/dev/null && HERDR_PANE_ID=w1:p1 "$ORCH" start >/dev/null 2>&1
 out=$(env -u HERDR_PANE_ID ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1); code=$?
 check "team up does not give the lead's pane (same kind, same folder) the reviewer's name" '! grep -q "rename w1:p1 rs-reviewer" "$FH/team.log" && grep -q "^OPENED  rs-reviewer: pane w1:p2 in " <<<"$out"'
-check "the reviewer is started inside the repo folder, whatever folder the split starts in" "grep -q \"^run w1:p2 cd $APP && claude\" \"\$FH/team.log\""
+check "the reviewer is started inside the repo folder, whatever folder the split starts in" "grep -q \"^run w1:p2 cd $APP && env .* claude --permission-mode\" \"\$FH/team.log\""
 check "orch start still finds the lead afterwards" 'HERDR_PANE_ID=w1:p1 "$ORCH" start 2>&1 | qgrep -q "^LEAD rs-lead kind=claude herdr=found"'
 newrepo tl2; printf "$TPLAN" | grep -v "^Lead:" > .orchestrate/plan.md
 echo "$APP" > "$FH/pane-w1:p1.cwd"; echo claude > "$FH/pane-w1:p1.kind"; echo claude > "$FH/pane-w1:p1.cmd"
@@ -4401,6 +4402,31 @@ hset 500000 1.0
 ORCH_HOST_CHECK=1 timeout 120 "$ORCH" autopilot > "$WORK/hostrun.log" 2>&1; code=$?
 check "a whole run with memory low all the time: one at a time, and both milestones land" '[ $code -eq 0 ] && [ "$(status_of M1)$(status_of M2)" = mergedmerged ] && grep -q "holding new work" .orchestrate/autopilot.log'
 unset ORCH_MEMINFO ORCH_LOADAVG ORCH_MAX_LOAD
+cd "$WORK" || exit
+
+echo "93. coders and the reviewer never push (any push to a network address fails) and Claude coders keep no auto memory (6.63.2)"
+cl=$("$ORCH" agents launch claude --role coder)
+check "a Claude coder starts with no git push and no auto memory, in front of its usual command" 'grep -q "^env \"GIT_CONFIG_PARAMETERS=.url.orch-coders-never-push:///.pushinsteadof.=.https://. .*=.git@.\" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude --permission-mode acceptEdits$" <<<"$cl"'
+check "a Codex reviewer gets no git push and its memories off (-c, which older Codex ignores), and no variable named *KEY* (Codex drops those)" '"$ORCH" agents launch codex --role reviewer | qgrep -q "^env \"GIT_CONFIG_PARAMETERS=.*\" codex .* -c features.memories=false$" && ! "$ORCH" agents launch codex --role reviewer | qgrep -q "AUTO_MEMORY\|GIT_CONFIG_KEY" && ! "$ORCH" agents launch codex --role lead | qgrep -q memories && ! ORCH_WORKER_MEMORY=1 "$ORCH" agents launch codex --role coder | qgrep -q memories'
+check "the lead (and the plain command) start as before: orch finish pushes from the lead's side" '[ "$("$ORCH" agents launch claude --role lead)" = "claude --permission-mode acceptEdits" ] && [ "$("$ORCH" agents launch claude)" = "claude --permission-mode acceptEdits" ]'
+check "ORCH_WORKER_PUSH=1 and ORCH_WORKER_MEMORY=1 turn each part off" '! ORCH_WORKER_PUSH=1 "$ORCH" agents launch claude --role coder | qgrep -q GIT_CONFIG && ORCH_WORKER_PUSH=1 "$ORCH" agents launch claude --role coder | qgrep -q "^env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude" && [ "$(ORCH_WORKER_PUSH=1 ORCH_WORKER_MEMORY=1 "$ORCH" agents launch claude --role coder)" = "claude --permission-mode acceptEdits" ]'
+# run the coder's real prefix with git in place of the agent: what the agent's shell commands get
+GP="$WORK/gpush"; mkdir -p "$GP"; git init -q --bare "$GP/remote.git"; git init -q -b main "$GP/w"
+git -C "$GP/w" -c user.email=t@t -c user.name=t commit -q --allow-empty -m x
+pre=${cl% claude --permission-mode acceptEdits}
+gp(){ (cd "$GP/w" && sh -c "$pre git $*" 2>&1); }
+check "a coder's git push to GitHub (https and ssh) fails at once, also with --no-verify, with a name that says why" 'out=$(gp push --no-verify https://github.com/x/y.git HEAD:z); grep -q "orch-coders-never-push" <<<"$out" && grep -q "orch-coders-never-push" <<<"$(gp push git@github.com:x/y.git HEAD:z)"'
+check "…a push to a local folder still works (a test suite's own temp repos), and so does reading config" 'gp push -q ../remote.git HEAD:refs/heads/t >/dev/null && git -C "$GP/remote.git" rev-parse -q --verify refs/heads/t >/dev/null && [ "$(gp config --get-all url.orch-coders-never-push:///.pushinsteadof | wc -l)" -eq 5 ]'
+check "…the agent sees its own memory switch" '[ "$(sh -c "$pre printenv CLAUDE_CODE_DISABLE_AUTO_MEMORY")" = 1 ]'
+for sh_ in bash zsh fish; do command -v $sh_ >/dev/null || continue
+  check "…the prefix works the same in $sh_ (the shell in the coder's pane)" '[ "$($sh_ -c "$pre printenv CLAUDE_CODE_DISABLE_AUTO_MEMORY")" = 1 ] && grep -q orch-coders-never-push <<<"$($sh_ -c "cd $GP/w && $pre git push https://github.com/x/y.git HEAD:z" 2>&1)"'
+done
+newrepo wenv
+printf '# Plan: t\nBranch: feature/we\nCheck command: true\nIsolation: worktree\nWorkers: claude-1 (claude: sonnet)\nReviewer: reviewer (codex)\n\n## [x] M1: One\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+"$ORCH" sync >/dev/null 2>&1; touch "$FH/claude-1.missing" "$FH/reviewer.missing"; "$ORCH" start >/dev/null 2>&1
+out=$(ORCH_TEAM_WAIT_S=2 "$ORCH" team up 2>&1)
+check "team up starts the coder and the reviewer with it (what herdr runs in their panes)" 'grep -q "^run .* && env \"GIT_CONFIG_PARAMETERS=.*\" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude --permission-mode acceptEdits --model sonnet$" "$FH/team.log" && grep -q "^run .* && env \"GIT_CONFIG_PARAMETERS=.*\" codex .* -c features.memories=false$" "$FH/team.log" && grep -q "^OPENED  reviewer: .*running \`codex [^\`]*(no git push, no auto memory)\`" <<<"$out"'
+check "…and shows it to the lead as a short note, not the long setting" 'grep -q "^OPENED  claude-1: .*running \`claude --permission-mode acceptEdits --model sonnet (no git push, no auto memory)\`" <<<"$out" && ! grep -q GIT_CONFIG <<<"$out"'
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"
