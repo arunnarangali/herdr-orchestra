@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.62.0] - 2026-12-09
+
+**Coders are picked by AI quota.** When `ai-usage --json` works on this computer, `orch pick` reads the quota of the account each tool is logged into now, before each dispatch:
+- a coder whose account is ahead of pace (for example Claude at 70% of its week on day 3, or over 80% of its 5-hour window) is picked after the others, so it is less likely to hit its limit halfway through a milestone;
+- a coder whose quota resets within 30 minutes, with quota left, is picked first: that quota is lost at the reset anyway;
+- a milestone's last coder and its `Prefer:` still come first, and when every free coder is low the order is as before, so a run never waits for quota.
+
+The answer is read at most once per 5 minutes and kept in `.orchestrate/quota.json`. No `ai-usage`, an error or bad JSON changes nothing (one line in `autopilot.log`). `ORCH_QUOTA=0` turns it off; `ORCH_QUOTA_CMD` uses another command that prints the same JSON. No text sent to any agent changed: the choice shows only in `autopilot.log`.
+
 ## [6.61.2] - 2026-12-09
 
 **Architecture video in the README.** A picture at the top of the README opens an 85-second narrated video of how orch works, from your request to the pull request, plus the run board, `orch view`, Sentinel and Pi subagent mode. The video lives on the website (`site/public/video/`), and `.gitattributes` keeps it and the picture out of release downloads, so `npx herdr-orchestra@latest` and `orch update` download nothing extra. No text sent to any agent changed.
