@@ -12,11 +12,11 @@ npx herdr-orchestra@latest
 
 **Website and docs: [herdr-orchestra.vercel.app](https://herdr-orchestra.vercel.app/)** · [Install](#install) · [Quick start](https://herdr-orchestra.vercel.app/docs/quick-start/)
 
-## Watch: the orch workflow in 85 seconds
+## Watch: the orch workflow in 90 seconds
 
 [![Watch the herdr-orchestra workflow video](docs/workflow-video.jpg)](https://herdr-orchestra.vercel.app/video/herdr-orchestra-architecture.mp4)
 
-One feature from idea to pull request, step by step: you, the lead, the plan, coders in parallel, the event manager, checks, reviewer, approve holds, the pull request, the run board, `orch view`, Sentinel and Pi subagent mode.
+One feature from idea to pull request, step by step: you, the lead, the plan, coders in parallel, the event manager, checks, reviewer, approve holds, the pull request, the run board, `orch view`, Sentinel, `orch benchmark` and Pi subagent mode.
 
 ## What is herdr-orchestra?
 
