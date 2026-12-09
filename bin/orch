@@ -1838,6 +1838,10 @@ def cmd_sync(args):
                 errors.append(f"{tid} is `Door: one-way` (hard to undo) — a quick run never is; use `Mode: full`")
             if tid in enabled and not risk_hold:
                 warns.append(f"{tid} is `Door: one-way`, but `Risk hold: off` lets it land without your `orch approve`")
+    for tid in ids:
+        if tid in enabled and field(by_id[tid], "guard") and (reviewer is None or (
+                quick and not field(by_id[tid], "review", "").lower().startswith("y"))):
+            warns.append(f"{tid} has `Guard:`, but no reviewer reads its coder's proof that the guard works")
     # the repo's own words: the plan should use them, and a new word or decision needs a milestone that writes it down
     dst = {"docs": (get("docs").split() or [None])[0]}
     drel = docs_root(dst)[1]
@@ -2136,6 +2140,8 @@ def cmd_sync(args):
             "plain": field(t, "plain"), "why_sep": field(t, "why separate"), "deps_text": field(t, "depends on"),
             # hard to undo: always held for `orch approve`, with the coder's proof (None = easy to undo)
             "door": "one-way" if tid in doors else None, "door_why": doors.get(tid) or None,
+            # a check meant to stop something: its coder shows it fails when the guard is broken (pass-fail-pass)
+            "guard": field(t, "guard") or None,
             "side": side_of.get(tid), "ext_deps": ext_deps.get(tid) or [],
         }
         if prof_of.get(tid) in profs:          # `Profile:`: only when the plan names one, so old state stays as it was
@@ -2652,7 +2658,7 @@ RESULT_FORMAT = {
     "check": {"ran": True, "passed": True, "summary": "lint ok, 42 tests pass"},
     "criteria": [{"id": "AC1", "met": True, "evidence": "test 'rejects a missing amount column' passes"}],
     "questions": ["only when status is question: what you need decided, with 2-3 options"],
-    "proof": "only when task.md says the milestone is hard to undo: what you ran to show it is safe, and what it showed",
+    "proof": "only when task.md asks for proof: what you ran, and what it showed",
 }
 REVIEW_FORMAT = {
     "verdict": "approve | changes",
@@ -3448,6 +3454,12 @@ def lead_approval_section(st):
 
 
 MILD_SEVERITY = ("suggest", "nit", "minor", "info", "low", "optional")   # read as suggestions; any other word pauses
+# other words reviewers use for "fix before merge" (BLOCKING, SHOULD-FIX, ...) and for "ship it" (MERGE, LGTM, ...)
+HARD_SEVERITY = ("block", "should", "must", "fix")
+APPROVE_WORDS = ("approv", "merge", "lgtm", "ship")
+MD_TAG = re.compile(r"[-*\s]*\**\[?\s*((?i:blocker|suggestion)|BLOCKING|SHOULD[- ]?FIX|MUST[- ]?FIX|NIT)\b\s*\]?\**\s*"
+                    r"[:\-—–]?\s*")      # BLOCKER/SUGGESTION as before (any case); the other tags in capitals only
+MD_APPROVE = re.compile(r"[-*\s]*\**\s*(no findings\b.*|(verdict\s*:\s*)?\**\s*(merge|lgtm|approved?)\**[\s.!]*)$", re.I)
 
 
 def review_findings(tid, k):
@@ -3459,7 +3471,7 @@ def review_findings(tid, k):
         d = d if isinstance(d, dict) else {}
         findings, criteria = d.get("findings"), d.get("criteria", [])
         clear = (isinstance(findings, list) and isinstance(criteria, list)
-                 and str(d.get("verdict", "")).strip().lower().startswith("approv"))
+                 and str(d.get("verdict", "")).strip().lower().startswith(APPROVE_WORDS))
         blockers, sugg, odd, seen = [], [], [], set()
         for f in findings if isinstance(findings, list) else []:
             if not isinstance(f, dict):
@@ -3473,7 +3485,7 @@ def review_findings(tid, k):
             if f.get("criterion"):
                 line += f" ({f['criterion']})"
             sev = str(f.get("severity", "")).strip().lower()
-            (blockers if sev.startswith("block") else sugg if sev.startswith(MILD_SEVERITY) else odd).append(line)
+            (sugg if sev.startswith(MILD_SEVERITY) else blockers if sev.startswith(HARD_SEVERITY) else odd).append(line)
         try:
             dfr = deferred_of(load()["tasks"].get(tid, {}))
         except (OSError, ValueError, KeyError, SystemExit):
@@ -3497,9 +3509,13 @@ def review_findings(tid, k):
                 bool(blockers) or (clear and not odd))
     rp = rd / f"review-{k}.md"
     lines = [l.strip() for l in (rp.read_text().splitlines() if rp.exists() else []) if l.strip()]
-    blockers = [l for l in lines if l.upper().startswith("BLOCKER")]
-    sugg = [l for l in lines if l.upper().startswith("SUGGESTION")]
-    known = bool(blockers or sugg or any(l.upper().startswith("NO FINDINGS") for l in lines))
+    blockers, sugg = [], []
+    for l in lines:                    # BLOCKER:/SUGGESTION:, and the BLOCKING / SHOULD-FIX / NIT tags of other reviewers
+        m = MD_TAG.match(l)
+        if m:
+            hard = not m.group(1).lower().startswith(("sugg", "nit"))
+            (blockers if hard else sugg).append(("BLOCKER: " if hard else "SUGGESTION: ") + l[m.end():])
+    known = bool(blockers or sugg or any(MD_APPROVE.match(l) for l in lines))
     return blockers, sugg, known
 
 
@@ -4398,7 +4414,7 @@ def cmd_send(args):
         contract = read_json(d / rel / "task.json")[0] or {}
         sk = contract.get("skills") or []
         hint = f" (the milestone, if you don't have it: {rel}/task.md)"
-        shape = "shaped as `" + fix_result_shape(sk, contract.get("door")) + "`"
+        shape = "shaped as `" + fix_result_shape(sk, contract.get("door") or contract.get("guard")) + "`"
     text = (f"Read {rel}/{fname} and carry it out exactly{hint}. When "
             f"completely finished, write {rel}/result-{k}.json {shape}, and a "
             f"short report {rel}/report-{k}.md (max 20 lines: files changed, what you did; if something "
@@ -4525,6 +4541,22 @@ def review_delta(st, tid, k, base, tree):
     return r.stdout if r.returncode == 0 else ""
 
 
+def latest_proof(td):
+    """The coder's newest proof in task folder td: `proof` in its last result-k.json, else a PROOF: report line."""
+    num = lambda p: int(re.sub(r"\D", "", p.stem) or 0)
+    for r in sorted(td.glob("result-*.json"), key=num, reverse=True):
+        res = read_json(r)[0]
+        pf = str(res.get("proof") or "").strip() if isinstance(res, dict) else ""
+        if pf:
+            return pf[:500]
+    for r in sorted(td.glob("report-*.md"), key=num, reverse=True):
+        pf = next((l.split(":", 1)[1].strip() for l in r.read_text(errors="replace").splitlines()
+                   if l.strip().upper().startswith("PROOF:")), "")
+        if pf:
+            return pf[:500]
+    return ""
+
+
 def delta_review_task(tid, title, k, rel, full, earlier, scope_txt, skills):
     """The review task of a later round: the new changes only. `full` is the last round that sent everything."""
     shape = json.dumps({"verdict": "approve|changes", "criteria": [{"id": "AC1", "met": True, "note": ""}],
@@ -4606,6 +4638,10 @@ def cmd_review(args):
                     + ". Report each as `met: false` with a note; it is not a blocker. Don't raise a blocker for the "
                     "missing deferred part. Do review everything that WAS built, including partial work on it.\n\n"
                     ) if dfr else ""
+    if t.get("guard"):                        # pass-fail-pass: a guard nobody saw fail is not proven
+        deferred_txt += (f"GUARD: this milestone adds a guard ({t['guard']}). The coder's proof that it fails when "
+                         f"the guard is broken: {latest_proof(d / TASK_DIR / tid) or t.get('proof') or 'none given'}. "
+                         "No such proof is a blocker.\n\n")
     try:
         rules = project_rules(st, plan_sections()[0].get(tid, ""))
     except OSError:
@@ -8077,7 +8113,7 @@ WORKER_RULES = """## Rules for you (the coder)
 
 
 # plan.md lines that are for the lead and orch, not the coder: they stay in plan.md and task.json
-LEAD_ONLY_FIELDS = {"depends on", "why separate", "prefer", "model", "tier", "needs", "model why", "estimate", "role", "door", "skills",
+LEAD_ONLY_FIELDS = {"depends on", "why separate", "prefer", "model", "tier", "needs", "model why", "estimate", "role", "door", "guard", "skills",
                     "review", "parallel", "plain", "side", "repo", "profile", "skill gap"}
 
 
@@ -8147,6 +8183,15 @@ def cmd_write_task(args):
                   "run on a copy of the data (rows, time, no lock), a rollback test, the exact request the new API "
                   "answers, a screenshot path.", ""]
         contract["door"] = {"kind": "one-way", "why": t.get("door_why")}
+    if t.get("guard"):
+        parts += ["## Guard: prove it catches the bad case",
+                  f"This milestone adds a guard: {t['guard']}. A passing test is not enough; show it fails without the "
+                  "guard. 1. Run the test that covers it: it passes. 2. Break the guard on purpose (comment out the "
+                  "check), never by doing the harmful thing for real. 3. Run it again: it fails, for this reason. "
+                  "4. Put the guard back: it passes. Try one likely way around it too. Put each run (command and "
+                  "result) in `proof` in your result file, and on a last report line `PROOF: <the same, short>`. "
+                  "Leave nothing broken.", ""]
+        contract["guard"] = t["guard"]
     if rules["glossary"] or rules["adrs"] or rules["standards"]:
         contract["project_rules"] = {"glossary": [g["term"] for g in rules["glossary"]],
                                      "decisions": [p for p, _ in rules["adrs"]], "coding_rules": rules["standards"]}
@@ -9015,6 +9060,8 @@ def cmd_plan(args):
         if t.get("door") == "one-way":
             print("   Hard to undo" + (f": {t['door_why']}" if t.get("door_why") else "") + ". It waits for your OK "
                   f"(`orch approve {tid}`) before it lands, with the coder's proof that it is safe.")
+        if t.get("guard"):
+            print(f"   Guard: {t['guard']}. Its coder shows the check fails when the guard is broken, then passes.")
         if t["status"] != "pending":
             now_ = {"merged": "done, on the branch", "coding": "being built", "verifying": "being checked",
                     "awaiting-review": "waiting for the reviewer", "reviewing": "being reviewed",
@@ -17104,6 +17151,7 @@ def cmd_sentinel(args):
 # is a count from those files; every "fix" is a suggestion. 0 tokens for the lead, coders and reviewer.
 TOK_ORCH_SECTIONS = ("Your role", "House rules", "Rules for you", "Result shape", "Check command", "Skills for this step",
                      "Skills orch does for you", "Acceptance criteria", "Earlier work", "Hard to undo: show proof",
+                     "Guard: prove it catches the bad case",
                      "For the reviewer", "Approved UI preview", "Context: what the tasks")
 TOK_PLAN_SECTIONS = ("Plan text", "Global instructions", "(top)")
 

@@ -4429,5 +4429,56 @@ check "team up starts the coder and the reviewer with it (what herdr runs in the
 check "…and shows it to the lead as a short note, not the long setting" 'grep -q "^OPENED  claude-1: .*running \`claude --permission-mode acceptEdits --model sonnet (no git push, no auto memory)\`" <<<"$out" && ! grep -q GIT_CONFIG <<<"$out"'
 cd "$WORK" || exit
 
+echo "94. reviewer words from other tools (BLOCKING, SHOULD-FIX, NIT, MERGE, FIX FIRST) and pass-fail-pass proof for a Guard (6.63.3)"
+check "the gate reads other reviewers' words; unknown words still pause" 'python3 - "$ORCH" <<PY
+import importlib.machinery, importlib.util, sys, json, tempfile, pathlib
+loader = importlib.machinery.SourceFileLoader("orch", sys.argv[1]); spec = importlib.util.spec_from_loader("orch", loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+d = pathlib.Path(tempfile.mkdtemp()); rd = d / "review" / "M1"; rd.mkdir(parents=True)
+m.ORCH = d; m.load = lambda: {"tasks": {"M1": {}}}
+(rd / "task.json").write_text(json.dumps({"acceptance_criteria": [{"id": "AC1"}]}))
+met = [{"id": "AC1", "met": True}]
+def gate(body):
+    for f in rd.glob("review-1.*"): f.unlink()
+    if isinstance(body, str): (rd / "review-1.md").write_text(body)
+    else: (rd / "review-1.json").write_text(json.dumps(body))
+    b, s, known = m.review_findings("M1", 1)
+    return ("unclear" if not known else "blocked" if b else "approved"), b, s
+def js(verdict, *sev):
+    return {"verdict": verdict, "criteria": met, "findings": [{"severity": x, "file": "a", "line": 1, "problem": "p"} for x in sev]}
+cases = [
+    ("verdict merge", js("merge"), "approved"), ("verdict MERGE", js("MERGE"), "approved"), ("verdict lgtm", js("LGTM"), "approved"),
+    ("merge with a nit", js("merge", "NIT"), "approved"),
+    ("should-fix is a blocker", js("fix first", "SHOULD-FIX"), "blocked"), ("BLOCKING", js("changes", "BLOCKING"), "blocked"),
+    ("must fix", js("changes", "must fix"), "blocked"),
+    ("fix first with nothing listed", js("fix first"), "unclear"), ("critical still pauses", js("approve", "critical"), "unclear"),
+    ("md: BLOCKING ... FIX FIRST", "- **BLOCKING** a.ts:3 — no check\n\nFIX FIRST\n", "blocked"),
+    ("md: [SHOULD-FIX]", "[SHOULD-FIX] a.ts:1 y\nFIX FIRST", "blocked"), ("md: NIT and MERGE", "NIT: b.ts:2 z\nMERGE", "approved"),
+    ("md: Verdict: LGTM", "Verdict: LGTM", "approved"), ("md: **MERGE**", "**MERGE**", "approved"),
+    ("md: BLOCKER as before", "BLOCKER: x", "blocked"), ("md: NO FINDINGS as before", "NO FINDINGS", "approved"),
+    ("md: a sentence that starts with Merge", "Merge conflict in a.ts", "unclear"),
+    ("md: prose, not a tag", "Should fix the naming\nNit: small", "unclear"), ("md: FIX FIRST alone", "FIX FIRST", "unclear"),
+]
+wrong = [(n, got, want) for n, body, want in cases for got in [gate(body)[0]] if got != want]
+assert not wrong, wrong
+assert gate("- **BLOCKING** a.ts:3 — no check\nFIX FIRST")[1] == ["BLOCKER: a.ts:3 — no check"], "the coder gets the finding as a BLOCKER line"
+assert gate("NIT: b.ts:2 z\nMERGE")[2] == ["SUGGESTION: b.ts:2 z"]
+assert "proof" in json.loads(m.fix_result_shape([], "the guard")) and "proof" not in json.loads(m.fix_result_shape([], None))
+PY'
+GPLAN='# Plan: Orders\nBranch: feature/guard\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nREVIEWER\n\n## [x] M94: Only admins delete orders\nDepends on: none\nReview: yes\nGuard: a non-admin can'"'"'t delete an order\nLikely files: g.txt\nGoal: only admins delete orders\nAcceptance criteria:\n- a non-admin gets 403\nOpen questions:\n- none\n'
+newrepo guard
+printf "$GPLAN" | sed 's/REVIEWER/Reviewer: none (developer: test)/' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1)
+check "a Guard nobody reviews is named" 'grep -q "^WARN: M94 has .Guard:., but no reviewer reads its coder.s proof" <<<"$out"'
+printf "$GPLAN" | sed 's/REVIEWER/Reviewer: reviewer (claude)/' > .orchestrate/plan.md; out=$("$ORCH" sync 2>&1)
+check "with a reviewer it syncs quietly, and the card shows the guard" '! grep -q "^ERROR\|^WARN.*Guard" <<<"$out" && "$ORCH" plan show | qgrep -q "^   Guard: a non-admin can.t delete an order\. Its coder shows the check fails when the guard is broken, then passes\."'
+timeout 120 "$ORCH" autopilot > "$WORK/guard.log" 2>&1; code=$?
+T=$(ls "$APP"/../app-wt/claude-1/.orch-task/M94/task.md 2>/dev/null); R=.orchestrate/review/M94
+check "the coder gets the pass-fail-pass steps (not the raw Guard line), and task.json names the guard" '[ -n "$T" ] && grep -q "^## Guard: prove it catches the bad case" "$T" && grep -q "adds a guard: a non-admin can.t delete an order\. .*Break the guard on purpose" "$T" && ! grep -q "^Guard:" "$T" && python3 -c "import json,sys; assert json.load(open(sys.argv[1]))[\"guard\"].startswith(\"a non-admin\")" "$(dirname "$T")/task.json"'
+check "round 1: the reviewer sees no proof, says BLOCKING ... FIX FIRST, and orch reads that as a blocker" 'grep -q "^GUARD: this milestone adds a guard (a non-admin can.t delete an order)\. .*broken: none given\. No such proof is a blocker\." $R/review-task-1.md && [ -f "$APP/../app-wt/claude-1/.orch-task/M94/review-fix-1.md" ] && grep -q "review-fix-1.md.*\"proof\":\"<what you ran and what it showed>\"" "$FH/prompts.log"'
+check "round 2: the coder's PROOF line reaches the reviewer, NIT + MERGE lands it" '[ $code -eq 0 ] && [ "$(status_of M94)" = merged ] && grep -q "^GUARD: .*broken: test_delete passes; guard commented out: test_delete fails (403 expected, got 200); guard back: passes\." $R/review-task-2.md'
+out=$("$ORCH" lead plan quick 2>&1)
+check "a quick plan's text has no Guard line (full plans only)" '! grep -q "Guard" <<<"$out"'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
