@@ -476,6 +476,12 @@ When `ai-usage --json` works on this computer, `orch pick` reads it before each 
 
 Example: Claude is at 70% of its week on day 3 (`ahead`) and Codex is on pace, so the next milestone goes to the Codex coder. No `ai-usage`, an error or bad JSON: orch picks exactly as before, and writes one line to `autopilot.log`. Settings: `ORCH_QUOTA=0` (off) · `ORCH_QUOTA_CMD` (`ai-usage --json`: any command that prints the same JSON list of pools) · `ORCH_QUOTA_TTL_S` (300) · `ORCH_QUOTA_TIMEOUT_S` (20).
 
+### Memory and CPU
+
+Before it starts a job, orch checks this computer (`/proc/meminfo` and the 1-minute load). It starts only as many jobs as fit: free memory must stay above `ORCH_MIN_FREE_MB` (2048) after about `ORCH_JOB_MB` (1024) per new job, and nothing starts while the load is at `ORCH_MAX_LOAD` (the number of cores) or over. When no coder is working, one job still starts, so a run never stops for good.
+
+Example: `Max parallel: 3`, 3500 MB free: one job starts now and the next when one ends. `orch ready` shows `WAIT host busy: 3500 MB memory free ...`, and `autopilot.log` gets one line when holding starts and one when it ends. No `/proc/meminfo` (a Mac): only the load counts. `ORCH_HOST_CHECK=0` turns it off.
+
 ## Develop and release
 
 ```bash

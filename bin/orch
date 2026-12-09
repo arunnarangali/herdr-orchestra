@@ -13,7 +13,7 @@ Task status flow (every change goes through move(), which checks TRANSITIONS)
   side states: needs-answer, paused, failed, conflict, needs-fix, held (waiting for `orch approve`, from the developer or, for some reasons, the lead), skipped
 Also: .orchestrate/events.jsonl (one line per transition), driver.lock (held by autopilot while it drives).
 """
-import atexit, contextlib, fcntl, fnmatch, hashlib, json, os, posixpath, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, threading, time
+import atexit, contextlib, fcntl, fnmatch, hashlib, json, math, os, posixpath, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, threading, time
 from pathlib import Path
 
 HERDR = os.environ.get("HERDR", "herdr")
@@ -3934,6 +3934,8 @@ def cmd_ready(args):
     gone = [n for n, w in st["workers"].items() if not w.get("task") and not w.get("off") and w.get("detect", True)
             and not w.get("pane") and herdr_state(n) is None]
     slots = min(slots, len(present))
+    if slots > 0 and (out or fix_jobs(st)):
+        slots = host_slots(st, slots, waits)
     print(f"SLOTS {max(slots, 0)}")
     if gone:
         print(f"NOAGENT {' '.join(gone)} (no agent in herdr: `orch team up`)")
@@ -3943,6 +3945,60 @@ def cmd_ready(args):
         print(f"READY {tid} {st['tasks'][tid]['title']}")
     for line in waits + ext_wait:
         print(line)
+
+
+HOST_MIN_FREE_MB = int(os.environ.get("ORCH_MIN_FREE_MB", "2048"))
+HOST_JOB_MB = max(int(os.environ.get("ORCH_JOB_MB", "1024")), 1)
+
+
+def host_cores():
+    with contextlib.suppress(AttributeError, OSError):
+        return len(os.sched_getaffinity(0)) or 1        # the cores this process may use, as `nproc` counts them
+    return os.cpu_count() or 1
+
+
+def host_room():
+    """(how many new jobs this computer has room for, why not more), or (None, None) when it has room for any.
+    Free memory must stay above ORCH_MIN_FREE_MB after about ORCH_JOB_MB per new job (the coders are running
+    already: a job adds its checks and builds); none while the 1-minute load is at ORCH_MAX_LOAD (default: the
+    cores) or over. ORCH_HOST_CHECK=0 turns it off; a number it can't read (no /proc/meminfo on a Mac) limits nothing."""
+    if os.environ.get("ORCH_HOST_CHECK", "1") == "0":
+        return None, None
+    room, why = None, []
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        mem = Path(os.environ.get("ORCH_MEMINFO", "/proc/meminfo")).read_text()
+        free_mb = int(re.search(r"^MemAvailable:\s+(\d+)\s*kB", mem, re.M).group(1)) // 1024
+        share = (free_mb - HOST_MIN_FREE_MB) / HOST_JOB_MB     # after the new jobs it must still be above the floor
+        room = math.ceil(share) - 1 if share > 0 else 0
+        why.append(f"{free_mb} MB memory free (ORCH_MIN_FREE_MB={HOST_MIN_FREE_MB}, ORCH_JOB_MB={HOST_JOB_MB} a job)")
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        la = os.environ.get("ORCH_LOADAVG")
+        load = float(Path(la).read_text().split()[0]) if la else os.getloadavg()[0]
+        cap = float(os.environ.get("ORCH_MAX_LOAD") or host_cores())
+        if load >= cap:
+            room, why = 0, [f"load {load:.1f} (ORCH_MAX_LOAD={cap:g})"]
+    return room, ", ".join(why)
+
+
+def host_slots(st, slots, waits):
+    """`slots` cut to the jobs this computer has room for, but one always when no coder works (that work never
+    ends otherwise, so a run never stops for good). Says why in a WAIT line and, when it starts or ends, once in
+    autopilot.log."""
+    room, why = host_room()
+    keep = slots if room is None else max(room, 0 if coders_busy(st) else 1)
+    mark = ORCH / "host-busy"
+    if keep >= slots:
+        if mark.exists():
+            with contextlib.suppress(OSError):
+                mark.unlink()
+            log_line("host: room for new work again")
+        return slots
+    waits.append(f"WAIT host busy: {why}; room for {keep} more now, the rest starts when running work ends")
+    if not mark.exists():
+        with contextlib.suppress(OSError):
+            mark.write_text(why + "\n")
+        log_line(f"host: {why}; holding new work until it eases")
+    return keep
 
 
 def cooling(name, info):
