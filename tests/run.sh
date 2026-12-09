@@ -34,6 +34,8 @@ export ORCH_COMPACT_SETTLE_S=1
 export ORCH_TOKEN_HOME="$WORK/toklogs" ORCH_TOKEN_GRACE_S=0
 # ...nor asks the developer's own `ai-usage` for AI quota (section 90 tests it with a fake)
 export ORCH_QUOTA=0
+# ...nor holds work back because the machine running the tests is busy (section 92 tests it with fake numbers)
+export ORCH_HOST_CHECK=0
 pass=0 fail=0
 ok()   { echo "  ok   $*"; pass=$((pass+1)); }
 bad()  { echo "  FAIL $*"; fail=$((fail+1)); }
@@ -4353,6 +4355,52 @@ out=$(ORCH_BENCH_APP="$BAPP" ORCH_BENCH_DOCTOR=0 ORCH_BENCH_WAIT_S=5 timeout 300
 check "orch benchmark end to end (fake herdr and coder): the repo, the plan, the launch line, autopilot, the score" 'grep -q "claude --permission-mode acceptEdits --model haiku .*bench-coder" <<<"$out" && grep -q "^Workers: bench-coder (claude: haiku)$" "$BAPP/.orchestrate/plan.md" && grep -q "^Reviewer: none (developer: benchmark without a reviewer)$" "$BAPP/.orchestrate/plan.md" && grep -q "autopilot ended with exit" <<<"$out" && [ ! -e "$BAPP/hidden" ] && ! ls "$BAPP" | grep -q hidden'
 check "…the run's repo ignores the check's Python cache (shipped as gitignore: npm leaves a .gitignore out)" '[ -f "$BAPP/.gitignore" ] && [ ! -e "$BAPP/gitignore" ] && grep -q __pycache__ "$BAPP/.gitignore"'
 check "…one row in ~/.local/share/herdr-orchestra/benchmark/results.md with the version and the note; orch benchmark show prints it" 'grep -q "^# orch benchmark results" "$ORCH_SHARE/benchmark/results.md" && grep -qE "^\| [0-9-]+ \| [0-9.]+ \| claude:haiku \| none \| [0-4]/4" "$ORCH_SHARE/benchmark/results.md" && grep -q "| sim run |" "$ORCH_SHARE/benchmark/results.md" && "$ORCH" benchmark show | qgrep -q "sim run" && [ -s "$ORCH_SHARE/benchmark/results.jsonl" ]'
+cd "$WORK" || exit
+
+echo "92. ready starts no new work while this computer is short of memory or CPU, and never stops a run for good (6.63.1)"
+newrepo host
+HPLAN='# Plan: t\nBranch: feature/h\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M1: One\nDepends on: none\nOpen questions:\n- none\n\n## [x] M2: Two\nDepends on: none\nOpen questions:\n- none\n'
+printf '%b' "$HPLAN" > .orchestrate/plan.md
+"$ORCH" sync >/dev/null 2>&1; "$ORCH" start >/dev/null 2>&1
+HS="$WORK/hoststat"; mkdir -p "$HS"
+hset(){ printf 'MemTotal: 16000000 kB\nMemAvailable: %s kB\n' "$1" > "$HS/meminfo"; echo "$2 0.50 0.50 1/100 1" > "$HS/loadavg"; }
+export ORCH_MEMINFO="$HS/meminfo" ORCH_LOADAVG="$HS/loadavg" ORCH_MAX_LOAD=4
+hready(){ ORCH_HOST_CHECK=1 "$ORCH" ready 2>&1; }
+hset 500000 9
+out=$("$ORCH" ready 2>&1)
+check "the check off (as in these tests): ready is as before" 'grep -q "^SLOTS 2" <<<"$out" && ! grep -q "host busy" <<<"$out"'
+hset 8000000 1.0
+out=$(hready)
+check "plenty of memory, low load: both start, no extra line" 'grep -q "^SLOTS 2" <<<"$out" && ! grep -q "host busy" <<<"$out" && [ ! -e .orchestrate/autopilot.log ] || ! grep -q "host:" .orchestrate/autopilot.log'
+hset 500000 1.0
+out=$(hready)
+check "low memory and nobody working: one still starts (a run never waits for good), and ready says why" 'grep -q "^SLOTS 1" <<<"$out" && grep -q "^WAIT host busy: 488 MB memory free (ORCH_MIN_FREE_MB=2048, ORCH_JOB_MB=1024 a job); room for 1 more now" <<<"$out" && grep -q "^READY M2" <<<"$out"'
+check "…one line in autopilot.log" 'grep -q "host: 488 MB memory free .*holding new work" .orchestrate/autopilot.log'
+hset 3584000 1.0
+out=$(hready)
+check "room for one job above the floor (3500 MB free, 2048 kept, 1024 a job): one starts, not two" 'grep -q "^SLOTS 1" <<<"$out" && grep -q "room for 1 more now" <<<"$out"'
+hset 4194304 1.0
+out=$(hready)
+check "two jobs would land exactly on the floor (4096 MB free): still one" 'grep -q "^SLOTS 1" <<<"$out"'
+hset 8000000 4.0
+out=$(hready)
+check "load equal to the cores counts as full: one starts only because nobody works" 'grep -q "^SLOTS 1" <<<"$out" && grep -q "^WAIT host busy: load 4.0 (ORCH_MAX_LOAD=4)" <<<"$out"'
+stpy 'st["workers"]["claude-1"]["task"] = "M1"; st["tasks"]["M1"]["status"] = "coding"'
+hset 8000000 9
+out=$(hready); hready >/dev/null
+check "high load while a coder works: nothing more starts until it eases" 'grep -q "^SLOTS 0" <<<"$out" && grep -q "^WAIT host busy: load 9.0 (ORCH_MAX_LOAD=4)" <<<"$out" && grep -q "^READY M2" <<<"$out"'
+check "…autopilot.log says it once, not at every look" '[ "$(grep -c "holding new work" .orchestrate/autopilot.log)" -eq 1 ]'
+hset 8000000 1.0
+out=$(hready)
+check "once it eases, the free coder starts again, and the log says so" 'grep -q "^SLOTS 1" <<<"$out" && ! grep -q "host busy" <<<"$out" && grep -q "host: room for new work again" .orchestrate/autopilot.log && [ ! -e .orchestrate/host-busy ]'
+out=$(ORCH_HOST_CHECK=1 ORCH_MEMINFO=/no/such ORCH_LOADAVG=/no/such "$ORCH" ready 2>&1)
+check "numbers it can't read (no /proc on a Mac) hold nothing back" 'grep -q "^SLOTS 1" <<<"$out" && ! grep -q "host busy" <<<"$out"'
+newrepo hostrun
+printf '%b' "$HPLAN" > .orchestrate/plan.md
+hset 500000 1.0
+ORCH_HOST_CHECK=1 timeout 120 "$ORCH" autopilot > "$WORK/hostrun.log" 2>&1; code=$?
+check "a whole run with memory low all the time: one at a time, and both milestones land" '[ $code -eq 0 ] && [ "$(status_of M1)$(status_of M2)" = mergedmerged ] && grep -q "holding new work" .orchestrate/autopilot.log'
+unset ORCH_MEMINFO ORCH_LOADAVG ORCH_MAX_LOAD
 cd "$WORK" || exit
 
 echo; echo "passed $pass, failed $fail"

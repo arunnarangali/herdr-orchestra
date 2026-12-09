@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.1] - 2026-12-10
+
+**Orch starts no more work than this computer has memory and CPU for.** Before each dispatch, `orch ready` reads free memory (`/proc/meminfo`) and the 1-minute load, and cuts the free slots to the jobs that fit:
+- free memory must stay above `ORCH_MIN_FREE_MB` (2048) after about `ORCH_JOB_MB` (1024) per new job;
+- no new job while the load is at `ORCH_MAX_LOAD` (the number of cores) or over;
+- when no coder is working, one job still starts, so a run never stops for good.
+
+Example: `Max parallel: 3` with 3500 MB free starts one job; the next starts when it ends. `orch ready` says why (`WAIT host busy: ...`), and `autopilot.log` gets one line when holding starts and one when it ends. With no `/proc/meminfo` (a Mac), only the load counts. `ORCH_HOST_CHECK=0` turns it off. The rule (a floor plus a share per job, load below the cores) follows the dotfiles space board, with a smaller share because orch's coders are running already and a job only adds its checks.
+
+`tests/run.sh` (section 92) checks it with fake numbers; the other sections run with it off, so a busy test machine changes nothing.
+
+No text sent to any agent changed: the WAIT line appears only in `orch ready`, and only when it holds work back.
+
 ## [6.63.0] - 2026-12-09
 
 **`orch benchmark`: a benchmark for cost and correctness, with real agents.** `orch benchmark <coder>[:model] [reviewer]` runs 4 small milestones (a function, parsing with validation, a bug fix, a security check) in a throwaway repo. It records one row in `~/.local/share/herdr-orchestra/benchmark/results.md`, and `orch benchmark show` prints the table:
