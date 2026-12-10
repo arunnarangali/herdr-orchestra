@@ -48,6 +48,10 @@ Terminal windows (`--term-*`) stay dark in both themes, like a real terminal, wi
 
 Line height is 1.6 for text and 1.15 for headings.
 
+## Logo
+
+`public/favicon.svg` (same file as `src/assets/mark.svg`): a dark tile holding a Herdr window, the tall lead pane in `--accent` blue, a coder pane in green and a reviewer pane in brown. Keep it flat, with no outline or shadow.
+
 ## Space and layout
 
 A 4px scale: `--s1` 4, `--s2` 8, `--s3` 12, `--s4` 16, `--s5` 24, `--s6` 32, `--s7` 48, `--s8` 72. Sections are `--s8` (72px) apart with a 1px rule between them. The frame is `--frame` (1160px) wide with 20px sides; text runs at most `--copy` (650px).
