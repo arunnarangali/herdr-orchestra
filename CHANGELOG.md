@@ -2,7 +2,7 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
-## [6.64.0] - 2026-12-10
+## [6.63.5] - 2026-12-10
 
 **New look for the website, with a design system.** The site and the docs now follow one plain style, and every value is a token in `site/src/styles/tokens.css`, explained in `site/DESIGN.md`. For example, to change the line color everywhere you change `--line` once.
 
