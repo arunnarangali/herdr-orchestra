@@ -7,7 +7,7 @@ if [[ $prompt == orch:* ]]; then                        # the lead being woken b
   [ -f "$FH/lead-deaf" ] && { echo idle > "$FH/$agent.status"; exit 0; }
   # the wake-up that never became a turn: the first prompt is lost in the pane, later ones arrive
   [ -f "$FH/lead-deaf-once" ] && { rm "$FH/lead-deaf-once"; echo idle > "$FH/$agent.status"; exit 0; }
-  sleep 1
+  sleep 1      # the lead answers after a second: the lead-wait checks need a wait of at least 1 s
   out=$(ORCH_NO_AUTOSTART=1 "$ORCH_BIN" events 2>&1); printf '%s\n' "$out" >> "$FH/lead-events.log"
   # a scripted lead: answer a coder's question with what the developer said, dispatch what is ready
   for tid in $(grep -oE '^#[0-9]+ PAUSED M[0-9]+' <<<"$out" | grep -oE 'M[0-9]+'); do
@@ -26,19 +26,19 @@ if [[ $prompt == orch:* ]]; then                        # the lead being woken b
 fi
 if [[ $prompt == /compact* ]]; then                    # orch compacts its chat between milestones
   echo "$prompt" >> "$FH/$agent.compacts"; echo "$agent $prompt" >> "$FH/compacts.log"
-  sleep "$(cat "$FH/compact-secs" 2>/dev/null || echo 1)"; echo idle > "$FH/$agent.status"; exit 0
+  sleep "$(cat "$FH/compact-secs" 2>/dev/null || echo 0.5)"; echo idle > "$FH/$agent.status"; exit 0
 fi
 if [[ $prompt == STOP:* ]]; then                        # orch told it to stop: it answers and goes idle,
   echo "$prompt" >> "$FH/$agent.stops"                  # unless it is still busy with its step (agy queues the note)
   [ -f "$FH/$agent.ignores-esc" ] && { echo working > "$FH/$agent.status"; exit 0; }
-  sleep 1; echo idle > "$FH/$agent.status"; exit 0
+  sleep 0.5; echo idle > "$FH/$agent.status"; exit 0
 fi
 file=$(grep -oE '(\.orch-task|\.orchestrate/review)/M[0-9]+/[a-z0-9-]+\.md' <<<"$prompt" | head -1)
 report=$(grep -oE '\.orch-task/M[0-9]+/report-[0-9]+\.md' <<<"$prompt" | head -1)
 result=$(grep -oE '\.orch-task/M[0-9]+/result-[0-9]+\.json' <<<"$prompt" | head -1)
 done_=$(grep -oE '\.orch-task/M[0-9]+/done-[0-9]+' <<<"$prompt" | head -1)
 tid=$(grep -oE 'M[0-9]+' <<<"$file" | head -1); base=$(basename "$file")
-sleep 1
+sleep 0.5
 # its own session log, the way Claude Code writes one: orch's prompt, then a reply with token counts (written twice,
 # as Claude Code does) -- orch reads the tokens from here (ORCH_TOKEN_HOME keeps the developer's real logs out)
 if [ -n "${ORCH_TOKEN_HOME:-}" ] && [ -n "$file" ]; then

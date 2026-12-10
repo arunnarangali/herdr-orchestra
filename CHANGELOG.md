@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.6] - 2026-12-10
+
+**A held milestone is always reported before the event manager stops.** When a milestone needed your OK, its merge (running in the background) marked it held a moment before it finished. If the event manager looked in that gap, it saw nothing left to do and stopped without the `M26 is HELD for your approval: ...` line, so you were not told why. Now it waits for a merge that is still running before it stops.
+
+**The tests' fake agents pause 0.5 seconds instead of 1.** The fake coder and reviewer in `tests/sim/behave.sh` wait half as long at each step (the fake lead keeps its 1 second: the checks of how long a milestone waited for the lead count whole seconds). Faster timing is what showed the bug above, and one test (section 73) that passed only when its fake reviewer was still busy: it now clears the reviewer's last milestone first, so no compact gets in the way of what it checks. Measured on a 12-thread laptop (the same 4 slow groups, 4 at a time), the gain is small, about 3%: most test time is `orch` starting up, which a later change can cut. 12 groups at a time stays the default: 8 at a time was slower (395 s against 363 s).
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.5] - 2026-12-10
 
 **New look for the website, with a design system.** The site and the docs now follow one plain style, and every value is a token in `site/src/styles/tokens.css`, explained in `site/DESIGN.md`. For example, to change the line color everywhere you change `--line` once.
