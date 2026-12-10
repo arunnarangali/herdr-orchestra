@@ -10717,6 +10717,9 @@ def _autopilot(args):
             continue
         if not active and not ready:
             bg_reap()        # a background merge that just ended (held, failed) says so before we stop
+            if bg:           # a merge that already marked its milestone held is still leaving: let it end and say so
+                time.sleep(0.2)
+                continue
             waiting = [f"  {k} {v['status']}: {v.get('reason') or ''}" for k, v in tasks.items()
                        if v["status"] in ("paused", "failed", "needs-answer", "pending", "held")]
             say("STOPPED — needs you:\n" + "\n".join(waiting) +
