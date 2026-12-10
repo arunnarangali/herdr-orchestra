@@ -12,11 +12,11 @@ The idea: plain and honest, like a well made tool's manual. Off-white paper, nea
 4. **Plain labels.** Small labels are normal sentence case, never letter-spaced capitals, and carry no `//`, `>`, `$` or `_` decorations. Home page sections are numbered `1.`, `2.` by a CSS counter, so moving a section renumbers it.
 5. **Plain words.** Full sentences, one idea each. Links are underlined. Example: "The lead writes the plan and picks a model for each step."
 6. **Quiet motion.** Transitions are 150ms or less. Nothing loops or blinks by itself. Timers use tabular numbers.
-7. **Two themes, one set.** Light is the default. Dark is the same tokens with lighter inks, picked with the sun button (it follows you into the docs).
+7. **Two themes, one set.** Dark is the default. Light is the same tokens with darker inks, picked with the sun button (it follows you into the docs).
 
 ## Color
 
-| Token | Light (default) | Dark | Use |
+| Token | Light | Dark (default) | Use |
 |---|---|---|---|
 | `--bg` | `#f7f7f5` | `#141414` | page |
 | `--surface` | `#ffffff` | `#1c1c1c` | cards, install box, diagrams |
@@ -50,7 +50,7 @@ Line height is 1.6 for text and 1.15 for headings.
 
 ## Logo
 
-`public/favicon.svg` (same file as `src/assets/mark.svg`): a dark tile holding a Herdr window, the tall lead pane in `--accent` blue, a coder pane in green and a reviewer pane in brown. Keep it flat, with no outline or shadow.
+`src/assets/mark.svg` / `public/logo-dark.svg` (dark theme) and `mark-light.svg` / `logo-light.svg` (light theme, a white tile with a 1px line): a tile holding a Herdr window, the tall lead pane in `--accent` blue, a coder pane in green and a reviewer pane in brown. Keep it flat, with no shadow. `public/favicon.svg` switches between the two by the browser's own light or dark setting.
 
 ## Space and layout
 

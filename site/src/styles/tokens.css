@@ -1,6 +1,6 @@
 /* Design tokens for the landing pages AND the Starlight docs. See site/DESIGN.md.
    Plain and system-native: no web fonts, one link blue, 1px lines, near-square corners.
-   Light is the default theme; dark is the same set with lighter inks. */
+   Dark is the default theme; light is the same set with darker inks. */
 
 :root {
   /* Color: surfaces and ink */
