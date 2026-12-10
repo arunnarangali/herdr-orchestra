@@ -1,60 +1,53 @@
-/* Starlight docs: the same terminal-minimal palette, fonts and sharp corners as the landing pages. */
+/* Starlight docs: the same tokens, system fonts and corners as the landing pages (see site/DESIGN.md).
+   Starlight's own names: :root is its dark theme, [data-theme='light'] its light theme. */
 :root {
   --sl-font: var(--font-sans);
   --sl-font-mono: var(--font-mono);
   --sl-nav-height: 3.5rem;
-  --sl-color-accent-low: #3a2b0f;
-  --sl-color-accent: #e5a93b;
-  --sl-color-accent-high: #f3d398;
-  --sl-color-white: #ededed;
-  --sl-color-gray-1: #dcdee3;
-  --sl-color-gray-2: #b9bec8;
-  --sl-color-gray-3: #8e95a5;
-  --sl-color-gray-4: #626979;
-  --sl-color-gray-5: #242832;
-  --sl-color-gray-6: #13151a;
-  --sl-color-black: #0d0e11;
-  --sl-color-bg-nav: #0d0e11;
-  --sl-color-bg-sidebar: #0d0e11;
-  --sl-color-hairline: #242832;
-  --sl-color-hairline-shade: #242832;
-  --sl-color-blue-low: #1a1d24;
-  --sl-color-blue: #c6ccd6;
-  --sl-color-blue-high: #ededed;
+  --sl-color-accent-low: #1d2a4d;
+  --sl-color-accent: #7ea2ff;
+  --sl-color-accent-high: #c9d7ff;
+  --sl-color-white: #e9e9e6;
+  --sl-color-gray-1: #d9d9d5;
+  --sl-color-gray-2: #bdbdb7;
+  --sl-color-gray-3: #a3a39c;
+  --sl-color-gray-4: #85857e;
+  --sl-color-gray-5: #333331;
+  --sl-color-gray-6: #1c1c1c;
+  --sl-color-black: #141414;
+  --sl-color-bg-nav: #141414;
+  --sl-color-bg-sidebar: #141414;
+  --sl-color-hairline: #333331;
+  --sl-color-hairline-shade: #333331;
 }
 :root[data-theme='light'] {
-  --sl-color-accent-low: #f6e7c8;
-  --sl-color-accent: #a86b00;
-  --sl-color-accent-high: #4a2f00;
-  --sl-color-white: #121317;
-  --sl-color-gray-1: #24272c;
-  --sl-color-gray-2: #3a3f46;
-  --sl-color-gray-3: #5b6170;
-  --sl-color-gray-4: #8a909c;
-  --sl-color-gray-5: #dcdcd7;
-  --sl-color-gray-6: #eeeeeb;
-  --sl-color-gray-7: #f2f2ef;
-  --sl-color-black: #f6f6f4;
-  --sl-color-bg-nav: #f6f6f4;
-  --sl-color-bg-sidebar: #f6f6f4;
-  --sl-color-hairline: #dcdcd7;
-  --sl-color-hairline-shade: #dcdcd7;
-  --sl-color-blue-low: #eeeeeb;
-  --sl-color-blue: #3c4250;
-  --sl-color-blue-high: #121317;
+  --sl-color-accent-low: #dfe6fb;
+  --sl-color-accent: #1f4fd1;
+  --sl-color-accent-high: #12307f;
+  --sl-color-white: #151515;
+  --sl-color-gray-1: #242424;
+  --sl-color-gray-2: #3b3b37;
+  --sl-color-gray-3: #55554f;
+  --sl-color-gray-4: #76766f;
+  --sl-color-gray-5: #d6d6d1;
+  --sl-color-gray-6: #efefec;
+  --sl-color-gray-7: #f3f3f1;
+  --sl-color-black: #f7f7f5;
+  --sl-color-bg-nav: #f7f7f5;
+  --sl-color-bg-sidebar: #f7f7f5;
+  --sl-color-hairline: #d6d6d1;
+  --sl-color-hairline-shade: #d6d6d1;
 }
 header.header { border-bottom: 1px solid var(--line); }
 .sl-markdown-content h1, .sl-markdown-content h2, .sl-markdown-content h3, .sl-markdown-content h4, h1#_top {
-  font-family: var(--font-mono); letter-spacing: -0.03em; font-weight: 600;
+  font-family: var(--font-sans); letter-spacing: -0.01em; font-weight: 700;
 }
-.sl-markdown-content h2::before { content: '## '; color: var(--accent); }
 .sl-markdown-content :not(pre) > code {
   background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.1em 0.38em;
 }
 .sl-markdown-content table { font-size: 0.95em; }
-.sl-markdown-content th { background: var(--surface); color: var(--faint); font-family: var(--font-mono); font-size: 0.78em; text-transform: uppercase; letter-spacing: 0.05em; }
-.sl-markdown-content a { text-decoration-color: var(--accent); text-underline-offset: 3px; }
-.sidebar-content { font-family: var(--font-mono); font-size: 0.875rem; }
+.sl-markdown-content th { background: var(--surface); color: var(--muted); font-weight: 600; }
+.sl-markdown-content a { color: var(--accent); text-underline-offset: 2px; }
 .sidebar-content a { border-radius: var(--radius); transition: color var(--fast) linear, background var(--fast) linear; }
 .sidebar-content a[aria-current='page'],
 .sidebar-content a[aria-current='page']:hover {
@@ -63,7 +56,7 @@ header.header { border-bottom: 1px solid var(--line); }
   box-shadow: inset 2px 0 0 var(--accent);
   font-weight: 600;
 }
-/* Sharp corners and no shadows on Starlight's own parts (code frames, asides, search, cards, buttons). */
+/* Square corners and no shadows on Starlight's own parts (code frames, asides, search, cards, buttons). */
 .expressive-code, .expressive-code .frame, .expressive-code pre, .starlight-aside, site-search button,
 .sl-link-button, .card, .sl-link-card, .pagination-links a, dialog, starlight-theme-select select, .right-sidebar,
 starlight-menu-button button, mobile-starlight-toc summary, mobile-starlight-toc .toggle, mobile-starlight-toc .dropdown {
@@ -71,4 +64,3 @@ starlight-menu-button button, mobile-starlight-toc summary, mobile-starlight-toc
 }
 .expressive-code { --ec-brdRad: 2px; }
 .starlight-aside { border-left-width: 2px; }
-.pagination-links a { font-family: var(--font-mono); }
