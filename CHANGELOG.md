@@ -8,10 +8,11 @@ All notable changes. Versions follow [semantic versioning](https://semver.org).
 
 - **Plain, no "AI look":** the visitor's own system fonts (no Inter or JetBrains Mono downloads), one link blue for links, the main button and the lead, green for coders, brown for the reviewer, 1px lines, near-square corners. Sections are numbered `1.`, `2.` by CSS.
 - **All the site's text stays as it was.** Only the design changed, plus the new section below.
-- **Light first, dark one click away:** the sun button switches, and the choice follows you into the docs.
+- **Dark first, light one click away:** the sun button switches, and the choice follows you into the docs.
 - **New on the home page:** a section for what came since the last site update: the run board and its tabs, agent profiles and `/orch-onboard`, skills, Orch Sentinel, `orch benchmark`, coders picked by AI quota, Pi subagent mode and the memory check.
+- **Run diagram:** on wide screens the diagram takes most of the width on the left, and each step's details sit beside it on the right.
 - **New docs page:** "Checking orch itself" (Orch Sentinel, `orch sentinel tokens`, `orch benchmark`, AI quota, memory and CPU). "Watch a run" now names the board's four tabs.
-- **New logo:** a Herdr window with a tall blue lead pane beside a green coder pane and a brown reviewer pane. The share image (`og.png`) has the new look too.
+- **New logo:** a Herdr window with a tall blue lead pane beside a green coder pane and a brown reviewer pane, on a dark tile in the dark theme and a white one in the light theme. The share image (`og.png`) has the new look too.
 
 No text sent to any agent changed (only files in `site/`).
 

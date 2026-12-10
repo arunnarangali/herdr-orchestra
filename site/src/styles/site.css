@@ -3,8 +3,8 @@
 *::before,
 *::after { box-sizing: border-box; }
 
-html { color-scheme: light; scroll-behavior: smooth; }
-:root[data-theme='dark'] { color-scheme: dark; }
+html { color-scheme: dark; scroll-behavior: smooth; }
+:root[data-theme='light'] { color-scheme: light; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
 body {
@@ -43,6 +43,8 @@ code, kbd, pre { font-family: var(--font-mono); font-size: 0.88em; }
 .site-header .wrap { display: flex; align-items: center; gap: 24px; height: 56px; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font: 700 16px var(--font-sans); color: var(--text); }
 .brand img { width: 22px; height: 22px; }
+.brand .logo-light, :root[data-theme='light'] .brand .logo-dark { display: none; }
+:root[data-theme='light'] .brand .logo-light { display: block; }
 .nav { display: flex; gap: 22px; margin-left: auto; align-items: center; }
 .nav a { text-decoration: none; color: var(--muted); font: 15px var(--font-sans); transition: color var(--fast) linear; }
 .nav a:hover, .nav a[aria-current='page'] { color: var(--text); }
@@ -324,3 +326,14 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 .link-card { display: block; text-decoration: none; color: inherit; }
 .link-card:hover { border-color: var(--accent); }
 .link-card .cmd { display: inline-block; margin-top: 8px; font-size: 13px; color: var(--muted); }
+
+/* Run diagram: the drawing takes most of the width on the left, the step details sit on its right. */
+@media (min-width: 1100px) {
+  .rf-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 0 28px; align-items: start; }
+  .rf-wrap.rf-wrap.rf-wrap > svg { grid-column: 1; }
+  .rf-wrap.rf-wrap.rf-wrap > .si { grid-column: 2; grid-row: 1 / span 2; margin-top: 0; border-top: 0; padding: 0 0 0 24px; border-left: 1px solid var(--line); }
+  .rf-wrap.rf-wrap .si-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rf-wrap.rf-wrap .si-tab:nth-child(odd) { border-left: 0; }
+  .rf-wrap.rf-wrap .si-tab:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  .rf-wrap.rf-wrap .si-body > div { grid-template-columns: 1fr; gap: 4px; }
+}

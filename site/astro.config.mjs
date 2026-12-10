@@ -14,7 +14,7 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image', content: 'https://herdr-orchestra.vercel.app/og.png' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: 'https://herdr-orchestra.vercel.app/og.png' } },
       ],
-      logo: { src: './src/assets/mark.svg', replacesTitle: false },
+      logo: { dark: './src/assets/mark.svg', light: './src/assets/mark-light.svg', replacesTitle: false },
       favicon: '/favicon.svg',
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/arunnarangali/herdr-orchestra' },
