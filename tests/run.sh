@@ -4480,5 +4480,37 @@ out=$("$ORCH" lead plan quick 2>&1)
 check "a quick plan's text has no Guard line (full plans only)" '! grep -q "Guard" <<<"$out"'
 cd "$WORK" || exit
 
+echo "95. small work waits a little for a small coder instead of going to a dearer one (6.63.4)"
+TPLAN='# Plan: t\nBranch: feature/tw\nCheck command: true\nIsolation: worktree\nMax parallel: 2\nWorkers: codex-1 (codex: gpt-6-luna@high), claude-1 (claude: opus)\nReviewer: none (developer: test)\n\n## [x] M95: One\nDepends on: none\nTier: small\nModel why: one line.\nOpen questions:\n- none\n\n## [x] M96: Two\nDepends on: none\nTier: small\nModel why: one line.\nOpen questions:\n- none\n'
+newrepo tierwait
+printf "$TPLAN" > .orchestrate/plan.md; "$ORCH" sync >/dev/null 2>&1
+stpy 'st["workers"]["codex-1"]["task"] = "M95"'
+out=$("$ORCH" pick M96 --hold-up 2>&1); code=$?
+check "the small coder is busy: --hold-up says to wait for it, and names the dearer one that is free" '[ $code -eq 3 ] && [ "$out" = "WAIT codex-1 claude-1" ]'
+check "a plain orch pick is unchanged: the dearer coder that is free" '[ "$("$ORCH" pick M96 2>&1)" = claude-1 ]'
+stpy 'st["tasks"]["M96"]["last_worker"] = "claude-1"'
+check "no wait when the dearer coder was its last coder (its work is in that folder)" '[ "$("$ORCH" pick M96 --hold-up 2>&1)" = claude-1 ]'
+stpy 'st["tasks"]["M96"].pop("last_worker"); st["tasks"]["M96"]["tier"] = "high"'
+check "no wait for high work: the small coder can't take it anyway" '[ "$("$ORCH" pick M96 --hold-up 2>&1)" = claude-1 ]'
+stpy 'st["tasks"]["M96"]["tier"] = "small"; st["workers"]["codex-1"]["off"] = True'
+check "no wait for a coder that is off" '[ "$("$ORCH" pick M96 --hold-up 2>&1)" = claude-1 ]'
+stpy 'st["workers"]["codex-1"].pop("off")'
+QB="$WORK/tierquota"; mkdir -p "$QB"; printf '#!/bin/sh\ncat "%s/answer"\n' "$QB" > "$QB/ai-usage"; chmod +x "$QB/ai-usage"
+tq(){ printf '[{"agent":"Codex","account":"b","pool":"default","status":"usable","pace":"%s","rows":[{"limit":"5h","used":0.4,"resetSoon":false}]},{"agent":"Claude","account":"a","pool":"default","status":"usable","pace":"on-pace","rows":[{"limit":"5h","used":0.4,"resetSoon":%s}]}]' "$1" "$2" > "$QB/answer"; rm -f .orchestrate/quota.json; ORCH_QUOTA=1 ORCH_QUOTA_CMD="$QB/ai-usage --json" "$ORCH" pick M96 --hold-up 2>&1; }
+check "quota: the small coder's account is ahead of pace, so no wait for it" '[ "$(tq ahead false)" = claude-1 ]'
+check "quota: the dearer coder's quota resets soon (lost anyway), so no wait" '[ "$(tq on-pace true)" = claude-1 ]'
+check "quota: both on pace, so it waits" '[ "$(tq on-pace false)" = "WAIT codex-1 claude-1" ]'
+newrepo tierwait2
+printf "$TPLAN" > .orchestrate/plan.md
+timeout 120 "$ORCH" autopilot > "$WORK/tierwait.log" 2>&1; code=$?
+who(){ python3 -c "import json,sys; t=json.load(open('.orchestrate/state.json'))['tasks'][sys.argv[1]]; print(','.join(a.get('agent','') for a in t.get('attempts',[]) if a.get('kind')=='coder'))" "$1"; }
+check "a run: both small milestones are built by the small coder, the dearer one stays free" '[ $code -eq 0 ] && [ "$(status_of M95)" = merged ] && [ "$(status_of M96)" = merged ] && [ "$(who M95)" = codex-1 ] && [ "$(who M96)" = codex-1 ]'
+check "autopilot.log says why M96 waited, and the summary counts the wait" 'grep -q "tier: M96 waits up to 5m for codex-1 (closer to its tier) before it goes to claude-1" .orchestrate/autopilot.log && grep -q "| M96 | a coder of its tier (a dearer one was free)" .orchestrate/summary.md'
+newrepo tierwait3
+printf "$TPLAN" > .orchestrate/plan.md
+ORCH_TIER_WAIT_S=0 timeout 120 "$ORCH" autopilot > "$WORK/tierwait0.log" 2>&1; code=$?
+check "ORCH_TIER_WAIT_S=0 keeps the old way: M96 goes to the free dearer coder at once" '[ $code -eq 0 ] && [ "$(who M96)" = claude-1 ] && ! grep -q "tier: M96 waits" .orchestrate/autopilot.log'
+cd "$WORK" || exit
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

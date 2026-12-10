@@ -4047,6 +4047,9 @@ QUOTA_TTL_S = int(os.environ.get("ORCH_QUOTA_TTL_S", "300"))       # one read pe
 QUOTA_TIMEOUT_S = float(os.environ.get("ORCH_QUOTA_TIMEOUT_S", "20"))
 QUOTA_AGENTS = {"claude": "claude", "codex": "codex", "agy": "antigravity", "amp": "amp"}   # kind -> ai-usage agent
 QUOTA_LOW = ("empty", "hot", "ahead")
+# small work on small models (6.63.4): when only a coder above a milestone's tier is free and one closer to its tier is
+# busy, autopilot waits this long for the closer one before it uses the stronger (dearer) one. 0 = never wait.
+TIER_WAIT_S = int(os.environ.get("ORCH_TIER_WAIT_S", "300"))
 
 
 def quota_pools():
@@ -4116,17 +4119,42 @@ def quota_order(st, t, names):
     return out
 
 
+def tier_wait_for(st, t, order, choice):
+    """`orch pick --hold-up`: the busy coder closer to t's tier that t should wait for instead of `choice`, a stronger
+    (dearer) one, or None. No wait for t's last coder (its work is there), when the closer coders' quota is ahead of
+    pace, or when `choice`'s quota resets soon (lost at the reset anyway): the reference's backup rule."""
+    k = pick_key(st, t)
+    if choice == t.get("last_worker") or not k(choice)[1]:
+        return None
+    ws = st["workers"]
+    closer = [n for n in order if k(n)[1] < k(choice)[1]
+              and (ws[n].get("task") or still_compacting(st, n, ws[n]) or still_stopping(st, n, ws[n]))]
+    pools = quota_pools() if closer else []
+    if pools:
+        if quota_of(pools, ws[choice]["kind"]) == "soon":
+            return None
+        closer = [n for n in closer if quota_of(pools, ws[n]["kind"]) != "low"]
+    return closer[0] if closer else None
+
+
 def cmd_pick(args):
-    need(args, 1, "pick <Mn>")
+    hold = "--hold-up" in args             # autopilot, for its first TIER_WAIT_S: a closer-tier coder that is busy
+    args = [a for a in args if a != "--hold-up"]    # is waited for before a stronger one is used
+    need(args, 1, "pick <Mn> [--hold-up]")
     st = load()
-    t = task(st, args[0])
+    t = {**task(st, args[0]), "id": args[0]}
     # the last coder first (its work is in its folder), then the tier asked for before a stronger (dearer) one
     order = pick_order(st, t)
     first = next((n for n in order if worker_free(st, n, st["workers"][n])), None)
     if first:
         rest = [n for n in order[order.index(first) + 1:] if worker_free(st, n, st["workers"][n])] \
             if quota_pools() else []          # no quota answer: the first free coder, as before
-        print(quota_order(st, {**t, "id": args[0]}, [first, *rest])[0] if rest else first)
+        choice = quota_order(st, t, [first, *rest])[0] if rest else first
+        wait = tier_wait_for(st, t, order, choice) if hold else None
+        if wait:
+            print(f"WAIT {wait} {choice}")    # <the closer coder it waits for> <the stronger one that is free>
+            sys.exit(3)
+        print(choice)
         return
     print("NONE")
     sys.exit(3)
@@ -10439,7 +10467,7 @@ def _autopilot(args):
         elif not gone and present == before:
             seen["told"] = False
 
-    seen["no_coder"] = {}
+    seen["no_coder"], seen["tier_wait"] = {}, {}
 
     def no_coder(tid):
         """A ready milestone no coder can take. When that is because herdr has no agent for any coder it may go to
@@ -10521,11 +10549,24 @@ def _autopilot(args):
             if slots <= 0:            # (a coder herdr can't find takes no slot either: say so when that is why)
                 no_coder(tid)
                 continue
-            code, worker = run("pick", tid, ok=(0, 3))
+            tw_since = seen["tier_wait"].get(tid)      # (not `held`: that name is the risk-hold step above)
+            tw_hold = TIER_WAIT_S > 0 and time.time() - (tw_since or time.time()) < TIER_WAIT_S
+            code, worker = run("pick", tid, *(["--hold-up"] if tw_hold else []), ok=(0, 3))
+            if worker.startswith("WAIT "):           # small work waits a little for its own coder, not a dearer one
+                if not tw_since:
+                    seen["tier_wait"][tid] = time.time()
+                    log_line(f"tier: {tid} waits up to {_dur(TIER_WAIT_S)} for {worker.split()[1]} (closer to its "
+                             f"tier) before it goes to {worker.split()[2]}")
+                continue
             if code == 3:
                 no_coder(tid)
                 continue          # nobody of its tier (or its assigned coder) is free; others may still start
             seen["no_coder"].pop(tid, None)
+            if tw_since:
+                seen["tier_wait"].pop(tid)
+                tw_secs = round(time.time() - tw_since)
+                patch_state(lambda s_: s_["tasks"][tid].setdefault("waits", {}).update(
+                    tier=s_["tasks"][tid].get("waits", {}).get("tier", 0) + tw_secs))
             guarded(tid, lambda: dispatch(kind, tid, worker))
             slots -= 1
         lead_ready()
@@ -10695,7 +10736,7 @@ def _autopilot(args):
 
 
 WAIT_NAMES = {"check slot": "a free check slot", "merge": "the merge step", "reviewer": "the reviewer",
-              "lead": "the lead's dispatch"}
+              "lead": "the lead's dispatch", "tier": "a coder of its tier (a dearer one was free)"}
 
 
 def wait_table(tasks):

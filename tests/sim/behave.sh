@@ -165,5 +165,8 @@ COMMIT: feat: only admins delete orders";;
   M94:review-fix-*) echo "guard tested" > g.txt; finish "proved the guard
 PROOF: test_delete passes; guard commented out: test_delete fails (403 expected, got 200); guard back: passes
 COMMIT: feat: only admins delete orders";;
+  # small work on small models: two small milestones, one small coder and one dearer one
+  M95:task.md|M96:task.md) echo "$tid" > "$tid.txt"; finish "built $tid
+COMMIT: feat: $tid";;
   *) finish "nothing to do for $tid:$base";;
 esac

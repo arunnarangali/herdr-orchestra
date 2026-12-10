@@ -203,6 +203,7 @@ Model why: one module, a clear contract, an existing endpoint to copy; no design
 ```
 
 - **Dispatch follows the tier.** A milestone goes to a free coder of its tier, or a stronger one when none is free; never to a weaker one while a suitable coder exists.
+- **Small work stays on small models.** When a milestone's own-tier coder is busy and only a stronger (dearer) one is free, the event manager waits up to 5 minutes for the closer one first. It doesn't wait when the stronger coder was the milestone's last coder, when the closer coder's quota is ahead of pace, or when the stronger one's quota resets soon (see [AI quota](#ai-quota)). Example: `haiku` is building M1 and `opus` is free; M2 (`Tier: small`) waits for `haiku` instead of spending `opus`. `autopilot.log` says when a milestone waits, and the summary counts the time. `ORCH_TIER_WAIT_S` (300) sets the wait; `0` turns it off.
 - **One escalation.** A milestone that runs out of fix or review rounds gets one fresh round on a stronger model, with the work so far, before it fails.
 - **Policy.** Ultra-premium models (`*fable*`, `*astra*`) are kept out of runs: `orch sync` refuses a plan that names one. Everything else your agents reach is allowed, open-weight models included. Edit `[policy] deny` to change the list.
 - **Checked against reality.** `summary.md` has a table of planned tier against the model that really did each milestone, and `orch report` shows first-pass rate and escalations per model. When a model does worse than its rating, lower the rating.
