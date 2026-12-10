@@ -5,6 +5,7 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ORCH="$ROOT/bin/orch"
+ORCH_SRC="$ROOT/bin/orch_main.py"   # the code (bin/orch only starts it): greps of orch's text read this file
 export HERDR="$ROOT/tests/sim/herdr" ORCH_POLL_STEP_S=1 ORCH_IDLE_GRACE_S=4 ORCH_BIN="$ORCH" ORCH_LEAD_CONFIRM_S=3
 WORK=$(mktemp -d); trap 'pkill -f -- "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 export ORCH_AGENTS_FILE="$WORK/user-agents.toml"   # keep the developer's own agents.toml out of the tests
@@ -532,7 +533,7 @@ out=$("$ORCH" set M16 coding 2>&1); code=$?
 check "orch set refuses statuses that skip the real steps" '[ $code -eq 2 ] && grep -q "add --force" <<<"$out"'
 out=$("$ORCH" set M16 pending 2>&1); code=$?
 check "merged is final: no transition out of it" '[ $code -eq 2 ] && grep -q "merged -> pending is not an allowed transition" <<<"$out"'
-check "no status is assigned outside move()" '[ "$(grep -cE "\[\"status\"\]\s*=[^=]|status=\"" "$ROOT/bin/orch")" -eq 1 ]'
+check "no status is assigned outside move()" '[ "$(grep -cE "\[\"status\"\]\s*=[^=]|status=\"" "$ORCH_SRC")" -eq 1 ]'
 check "every status has a transition entry" 'python3 -c "
 import importlib.machinery, importlib.util
 l = importlib.machinery.SourceFileLoader(\"orch\", \"$ROOT/bin/orch\"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch\", l)); l.exec_module(m)
@@ -947,7 +948,7 @@ check "report: one row per milestone with estimate, actual, difference and who b
 check "why M1 was late: fix round by its coder, the developer answer, the usage limit, the permission prompt" 'grep -q "Why M1 took 1h00m longer than its 40m estimate" <<<"$out" && grep -qF "20m developer / lead: paused, waiting for the lead or the developer (which currency?)" <<<"$out" && grep -qF "10m claude-1 (sonnet): fix rounds: the check command failed" <<<"$out" && grep -qF "5m claude-1: stopped at a permission prompt or question in its pane" <<<"$out" && grep -qF "24m claude-1 (sonnet): work cut short (claude-1 hit a usage/rate limit)" <<<"$out" && grep -qF "10m claude-1: agent hit a usage limit: benched, work waited for another coder" <<<"$out" && grep -qF "1m check command: checks run again after fixes" <<<"$out" && grep -qF "(M1)" <<<"$out"'
 check "a milestone quicker than its estimate gets no why" '! grep -q "Why M2" <<<"$out"'
 check "report --json carries the time account" '"$ORCH" report --json | python3 -c "import json,sys; t=json.load(sys.stdin)[\"time\"]; assert t[\"feature\"][\"actual_s\"] == 6000 and t[\"feature\"][\"over_s\"] == 600 and t[\"tasks\"][0][\"over_s\"] == 3600"'
-check "the plan playbook asks for estimates and the summary has the time section" 'grep -q "^Estimate:" "$ROOT/playbooks/plan.md" && grep -q "Time: estimate vs actual" "$ROOT/bin/orch"'
+check "the plan playbook asks for estimates and the summary has the time section" 'grep -q "^Estimate:" "$ROOT/playbooks/plan.md" && grep -q "Time: estimate vs actual" "$ORCH_SRC"'
 
 echo "30. after a restart: time orch was down is not agent time"
 newrepo dn; WT="$APP/../app-wt"
@@ -2174,7 +2175,7 @@ git remote set-url origin "$WORK/grd-remote.git"
 check "every agent-facing text has the rule: skills, commands, playbooks" 'for f in skills/orch-plan/SKILL.md skills/orch-run/SKILL.md skills/orch-explain/SKILL.md pi/skills/orch-plan/SKILL.md claude-commands/orch-plan.md claude-commands/orch-run.md claude-commands/orch-explain.md opencode-commands/orch-plan.md opencode-commands/orch-run.md opencode-commands/orch-explain.md; do grep -q "never push to main\|Never push to main" "$ROOT/$f" || { echo "missing in $f"; exit 1; }; done; for f in plan run subagent; do grep -q "\*\*N[a-z]* push[a-z]* to main" "$ROOT/playbooks/$f.md" || { echo "missing in playbooks/$f.md"; exit 1; }; done'
 check "the playbooks tell the lead to refuse a \"push to main\" request and offer a branch and PR" 'grep -q "even when the developer tells you to. Refuse in one line" "$ROOT/playbooks/run.md" && grep -q "even when the developer tells you to. Refuse in one line" "$ROOT/playbooks/subagent.md" && grep -q "even when the developer asks: refuse in one line" "$ROOT/playbooks/plan.md"'
 check "orch events gives the rule to the lead at every wake-up" '"$ORCH" lead run --section rules | qgrep -q "Never push to main"'
-check "coders, reviewers and Pi subagents are told too" 'grep -c "never merge a PR, in any situation, even when the developer or the lead asks" "$ORCH" | qgrep -qx 1 && grep -q "Never commit, push or merge: no agent ever pushes to main" "$ORCH" && [ "$(grep -c "no agent ever pushes to main\|Never push to main (or master) and never merge a PR" "$ORCH")" -ge 3 ]'
+check "coders, reviewers and Pi subagents are told too" 'grep -c "never merge a PR, in any situation, even when the developer or the lead asks" "$ORCH_SRC" | qgrep -qx 1 && grep -q "Never commit, push or merge: no agent ever pushes to main" "$ORCH_SRC" && [ "$(grep -c "no agent ever pushes to main\|Never push to main (or master) and never merge a PR" "$ORCH_SRC")" -ge 3 ]'
 echo "57. run views: the run summary, orch view in the browser, orch board, agent names in herdr's sidebar"
 newrepo vw; printf '%s' "${PLAN5/ISO/worktree}" > .orchestrate/plan.md
 python3 - .orchestrate/plan.md <<'PY'
@@ -2715,7 +2716,7 @@ check "orch plan model locks a milestone; no coder ran that model, so a new one 
 out=$("$ORCH" plan team 2>&1)
 check "the table shows the choice as locked by the developer" 'grep -q "^M2  *Update docs  *codex-3  *gpt-6.2-sol  *low  *locked by you$" <<<"$out"'
 check "orch plan show: only the coder on that model builds it" '"$ORCH" plan show | qgrep -q "^   Built by: codex-3 (gpt-6.2-sol@low) · locked by you to gpt-6.2-sol@low"'
-check "the coder's task never gets the Model line (orch's own)" 'grep -q "\"model\", \"tier\"" "$ORCH"'
+check "the coder's task never gets the Model line (orch's own)" 'grep -q "\"model\", \"tier\"" "$ORCH_SRC"'
 out=$("$ORCH" plan model M1 gpt-6.2-sol@medium 2>&1)
 check "a model a coder already runs: locked to that coder, nobody new" 'grep -q "^LOCKED  M1 to gpt-6.2-sol on medium thinking: only codex-2 takes it" <<<"$out" && ! grep -q "^NEW" <<<"$out"'
 out=$("$ORCH" plan model M1 gpt-6-astra@low 2>&1); code=$?
@@ -3001,7 +3002,7 @@ check "…an agent the run does not have is refused and says where the names are
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color --tab tokens 2>&1); a=$(ORCH_TOKEN_HOME="$TH" "$ORCH" board --once --no-color --tab agents 2>&1)
 check "the Tokens tab has the token table and each milestone's total; the Agents tab has no token table" 'grep -qE "^◆ lead-1 \(lead\) +codex +50k" <<<"$out" && grep -qE "^Per milestone:  M1 42k · " <<<"$out" && ! grep -q "read live" <<<"$a" && grep -qE "codex-1 \(coder\) +codex" <<<"$a"'
 out=$(ORCH_TOKEN_HOME="$TH" "$ORCH" report 2>&1)
-check "orch report prints the token table; the coder is no longer asked to report usage it can't see" 'grep -q "^Tokens per milestone" <<<"$out" && ! grep -q "\`usage\` if your tool shows tokens" "$ROOT/bin/orch" && ! grep -q "\"usage\": {\"input_tokens\"" "$ROOT/bin/orch"'
+check "orch report prints the token table; the coder is no longer asked to report usage it can't see" 'grep -q "^Tokens per milestone" <<<"$out" && ! grep -q "\`usage\` if your tool shows tokens" "$ORCH_SRC" && ! grep -q "\"usage\": {\"input_tokens\"" "$ORCH_SRC"'
 check "the browser view shows tokens on each milestone card, its details and the time and tokens card" 'grep -q "tokShort(m.tokens)" "$ROOT/view/index.html" && grep -q "Time and tokens" "$ROOT/view/index.html" && grep -q "lead (whole run)" "$ROOT/view/index.html"'
 check "the browser view shows the same: tokens per agent (live), and each busy coder's role and skills" 'grep -q "Tokens per agent (live)" "$ROOT/view/index.html" && grep -q "a.step_role" "$ROOT/view/index.html" && python3 -c "import json,sys; v=json.loads(sys.argv[1]); a={x[\"name\"]: x for x in v[\"agents\"]}[\"codex-1\"]; assert a[\"step_role\"] == \"senior frontend engineer\" and [x[\"name\"] for x in a[\"skills\"]] == [\"frontend-developer\", \"ghost-skill\"], a" "$(ORCH_TOKEN_HOME="$TH" "$ORCH" status --json)"'
 check "…and the fresh part (in minus cached), n/a for a log with no cached number" 'grep -q "cached, \" + (r.nocache ? \"n/a\" : tk(r.in - r.cached)) + \" fresh" "$ROOT/view/index.html" && python3 -c "import json,sys; a={x[\"name\"]: x for x in json.loads(sys.argv[1])[\"agent_tokens\"]}; assert a[\"agy-3\"].get(\"nocache\") and not a[\"agy-1\"].get(\"nocache\"), a" "$(ORCH_TOKEN_HOME="$TH" "$ORCH" status --json)"'

@@ -11,7 +11,7 @@ jobs:
       - name: Lint shell scripts
         run: shellcheck -S warning install.sh scripts/release.sh tests/run.sh tests/parallel.sh tests/sim/herdr tests/sim/behave.sh
       - name: Compile orch
-        run: python3 -m py_compile bin/orch
+        run: python3 -m py_compile bin/orch bin/orch_main.py
       - name: End-to-end tests (fake agents)
         run: |
           git config --global user.email ci@example.com

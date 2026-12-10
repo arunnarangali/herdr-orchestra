@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.7] - 2026-12-10
+
+**orch starts about 3.5 times faster.** Every `orch` command used to spend most of its start compiling the whole 17,000-line `bin/orch` again: Python keeps a compiled copy of a file it loads, but never of the file it is started with. The code now lives in `bin/orch_main.py`, and `bin/orch` is a starter of a few lines that runs it from Python's saved copy (`bin/__pycache__/`). Example: `orch --version` took 0.19 s, now 0.055 s (the first start after an install or update takes 0.28 s once, to save the copy).
+
+That start happens all the time in a run: the lead's `orch events` and `orch status`, and the event manager starting `orch pick`, `orch merge` and `orch send` for every step. Nothing else changes: same commands, same output, same files. The code still runs as `bin/orch` (its path, `orch update`, `~/.local/bin/orch`). Where no copy can be saved (a read-only folder, `PYTHONDONTWRITEBYTECODE`), orch compiles each time, as before.
+
+For people changing orch: edit `bin/orch_main.py` (AGENTS.md says so).
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.6] - 2026-12-10
 
 **A held milestone is always reported before the event manager stops.** When a milestone needed your OK, its merge (running in the background) marked it held a moment before it finished. If the event manager looked in that gap, it saw nothing left to do and stopped without the `M26 is HELD for your approval: ...` line, so you were not told why. Now it waits for a merge that is still running before it stops.
