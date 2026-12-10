@@ -340,12 +340,12 @@ const label =
   }
   .rx-step:hover { background: var(--surface); }
   .rx-step:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-  .rx-n { font: 600 13px var(--font-mono); color: var(--faint); border: 1px solid var(--line-strong); height: 26px; display: grid; place-items: center; transition: color var(--fast) linear, border-color var(--fast) linear, background var(--fast) linear; }
-  .rx-title { display: block; font: 600 15px/1.35 var(--font-mono); letter-spacing: -0.02em; color: var(--text); }
+  .rx-n { font: 700 14px var(--font-sans); color: var(--faint); border: 1px solid var(--line-strong); height: 26px; display: grid; place-items: center; transition: color var(--fast) linear, border-color var(--fast) linear, background var(--fast) linear; }
+  .rx-title { display: block; font: 700 16px/1.35 var(--font-sans); color: var(--text); }
   .rx-cmd { display: inline-block; margin-top: 8px; font-size: 12px; color: var(--muted); }
   .rx-body { display: block; margin-top: 8px; color: var(--muted); font-size: 15px; line-height: 1.55; }
   .rx-step[aria-pressed='true'] { border-left-color: var(--accent); background: var(--surface); }
-  .rx-step[aria-pressed='true'] .rx-n { color: #0d0e11; background: var(--accent); border-color: var(--accent); }
+  .rx-step[aria-pressed='true'] .rx-n { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
   .rx-step[aria-pressed='true'] .rx-cmd { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
   /* Collapse the inactive explanations once the script runs, so the active one stands out. */
   .rx.live .rx-step[aria-pressed='false'] .rx-body { display: none; }
@@ -353,12 +353,12 @@ const label =
   /* Diagram */
   .rx-side { display: contents; }
   .rx-flow { border: 1px solid var(--line); background: var(--surface); }
-  .rx-flow-head { display: flex; justify-content: space-between; padding: 8px 14px; border-bottom: 1px solid var(--line); font: 12px var(--font-mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .rx-flow-head { display: flex; justify-content: space-between; padding: 8px 14px; border-bottom: 1px solid var(--line); font: 12px var(--font-mono); color: var(--muted); }
   .rx-stage b { color: var(--accent); font-weight: 600; }
   .rx-flow svg { display: block; width: 100%; height: auto; padding: 8px 10px 4px; }
   .rx-node rect { fill: var(--surface-2); stroke: var(--line-strong); stroke-width: 1; transition: stroke var(--fast) linear, fill var(--fast) linear; }
   .rx-node text { transition: fill var(--fast) linear; }
-  .rx-node .nm { font: 600 12.5px var(--font-mono); fill: var(--text); }
+  .rx-node .nm { font: 600 13px var(--font-sans); fill: var(--text); }
   .rx-node .sb { font: 10.5px var(--font-sans); fill: var(--muted); }
   .rx-edge path { fill: none; stroke: var(--line-strong); stroke-width: 1.25; transition: stroke var(--fast) linear; }
   .rx-edge text { font: 10.5px var(--font-mono); fill: var(--faint); transition: fill var(--fast) linear; }
@@ -382,7 +382,7 @@ const label =
   /* Timeline scrubber */
   .rx-scrub { grid-area: scrub; border: 1px solid var(--line); background: var(--surface); padding: 14px 16px 16px; font-variant-numeric: tabular-nums; }
   .rx-scrub-head { display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: baseline; font: 12px var(--font-mono); color: var(--muted); }
-  .rx-lbl { text-transform: uppercase; letter-spacing: 0.04em; margin-right: auto; }
+  .rx-lbl { margin-right: auto; }
   .rx-kv b { color: var(--text); font-weight: 600; margin-left: 4px; }
   .rx-kv.down b { color: var(--faint); }
   .rx-scrub.has-down .rx-kv.down b { color: var(--accent); }
@@ -403,7 +403,7 @@ const label =
   .rx-panes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 14px; border-top: 1px solid var(--line); }
   .rx-pane { display: grid; grid-template-columns: auto auto; grid-template-rows: auto auto; justify-content: start; gap: 4px 10px; padding: 10px 12px 0; border-left: 1px solid var(--line); min-width: 0; }
   .rx-pane:first-child { border-left: 0; padding-left: 0; }
-  .rx-pn { font: 600 12.5px var(--font-mono); color: var(--text); }
+  .rx-pn { font: 600 13px var(--font-sans); color: var(--text); }
   .rx-ps { font: 11px var(--font-mono); padding: 0 6px; border: 1px solid var(--line-strong); color: var(--muted); }
   .rx-ps.st-working { color: var(--text); border-color: var(--coder); }
   .rx-ps.st-paused { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
@@ -419,18 +419,18 @@ const label =
   .rx-term .bar { flex-wrap: wrap; row-gap: 6px; }
   .rx-ctrl { margin-left: auto; display: flex; gap: 4px; }
   .rx-ctrl button {
-    font: 11.5px var(--font-mono); color: #b9bec8; background: transparent; border: 1px solid #343a47; border-radius: 2px;
+    font: 11.5px var(--font-mono); color: var(--term-text); background: transparent; border: 1px solid var(--term-line-strong); border-radius: 2px;
     padding: 2px 8px; cursor: pointer; white-space: nowrap; transition: color var(--fast) linear, border-color var(--fast) linear;
   }
-  .rx-ctrl button:hover { color: #e5a93b; border-color: #e5a93b; }
-  .rx.playing [data-act='play'], .rx:not(.playing) [data-act='pause'] { color: #e5a93b; border-color: color-mix(in srgb, #e5a93b 50%, #343a47); }
+  .rx-ctrl button:hover { color: var(--term-accent); border-color: var(--term-accent); }
+  .rx.playing [data-act='play'], .rx:not(.playing) [data-act='pause'] { color: var(--term-accent); border-color: color-mix(in srgb, var(--term-accent) 50%, var(--term-line-strong)); }
   .rx-screen { height: 320px; overflow-y: auto !important; overflow-x: hidden !important; white-space: pre-wrap !important; word-break: break-word; }
   .rx-line { display: block; }
   .rx.live .rx-line { display: none; }
   .rx.live .rx-line.shown { display: block; animation: rx-in 0.15s linear; }
   @keyframes rx-in { from { opacity: 0; } }
-  .rx-prompt { color: #e5a93b; }
-  .rx-line.cursor .rx-t::after { content: ''; display: inline-block; width: 0.6em; height: 1.1em; vertical-align: -0.2em; margin-left: 2px; background: #e5a93b; }
+  .rx-prompt { color: var(--term-accent); }
+  .rx-line.cursor .rx-t::after { content: ''; display: inline-block; width: 0.6em; height: 1.1em; vertical-align: -0.2em; margin-left: 2px; background: var(--term-accent); }
   @media (max-width: 560px) {
     /* Phone: the whole diagram fits; names get bigger and the small second lines step aside. */
     .rx-flow svg { padding: 6px 4px 2px; }

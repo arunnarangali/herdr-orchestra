@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.64.0] - 2026-12-10
+
+**New look for the website, with a design system.** The site and the docs now follow one plain style, and every value is a token in `site/src/styles/tokens.css`, explained in `site/DESIGN.md`. For example, to change the line color everywhere you change `--line` once.
+
+- **Plain, no "AI look":** the visitor's own system fonts (no Inter or JetBrains Mono downloads), one link blue for links, the main button and the lead, green for coders, brown for the reviewer, 1px lines, near-square corners. Sections are numbered `1.`, `2.` by CSS.
+- **All the site's text stays as it was.** Only the design changed, plus the new section below.
+- **Light first, dark one click away:** the sun button switches, and the choice follows you into the docs.
+- **New on the home page:** a section for what came since the last site update: the run board and its tabs, agent profiles and `/orch-onboard`, skills, Orch Sentinel, `orch benchmark`, coders picked by AI quota, Pi subagent mode and the memory check.
+- **New docs page:** "Checking orch itself" (Orch Sentinel, `orch sentinel tokens`, `orch benchmark`, AI quota, memory and CPU). "Watch a run" now names the board's four tabs.
+- The logo's four squares use the role colors: blue lead, green coders, brown reviewer.
+
+No text sent to any agent changed (only files in `site/`).
+
 ## [6.63.4] - 2026-12-10
 
 **Small work stays on small models.** Before, when a small milestone was ready and its small coder was busy, orch gave it straight away to any free stronger coder, so `opus` did work `haiku` was planned for, and a hard milestone that came next could find `opus` busy. Now the event manager waits up to 5 minutes for a coder closer to the milestone's tier, and uses the stronger one only after that. It goes up at once when:

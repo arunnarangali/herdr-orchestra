@@ -58,12 +58,22 @@ const handles = [
   { trigger: 'computer restarted', title: 'Picks up where it was', body: 'Agents get their names back, unsaved work is saved, tasks in progress are sent again. The time it was down is not counted.', limit: 'orch resume' },
   { trigger: 'took longer', title: 'Says why, and who', body: 'The summary sets each estimate next to the real time and lists where the extra time went: fix rounds, the reviewer, your answer, a usage limit.', limit: 'orch report' },
 ];
+const extras = [
+  { title: 'The run board', cmd: 'orch board', body: 'Every milestone, agent and event in one place, in a terminal, a Herdr popup (prefix+a) or the browser (orch view). Tabs for Milestones, Agents, Tokens and Skills, and each milestone\'s changed files and diff.', href: '/docs/watching/' },
+  { title: 'Agent profiles', cmd: '/orch-onboard', body: 'Each project keeps its own specialists in .orchestrate/profiles.md: the folders a profile owns, its house rules, its skills and its check. Onboard reads your code and offers only the profiles it calls for.', href: '/docs/project-setup/' },
+  { title: 'Skills that fit', cmd: 'orch onboard skills', body: 'The lead sees every skill in the repo and picks the ones a milestone needs from what each SKILL.md says. The coder, its fixes and its review all get the same set.', href: '/docs/project-setup/' },
+  { title: 'Orch Sentinel', cmd: 'orch sentinel', body: 'After every run, orch checks its own records against what it meant to do, with no AI and no tokens. orch sentinel tokens lists the biggest costs, why, and what to change.', href: '/docs/checking-orch/' },
+  { title: 'A real benchmark', cmd: 'orch benchmark', body: 'Four small milestones with real agents, scored by hidden tests the coder never sees, next to tokens, rounds and time. Compare two versions before you call a change a saving.', href: '/docs/checking-orch/#orch-benchmark' },
+  { title: 'Coders picked by quota', cmd: 'ai-usage --json', body: 'When ai-usage works on your computer, a coder whose account is running low is picked after the others, and one whose quota resets soon goes first. A run never waits for quota.', href: '/docs/checking-orch/#ai-quota' },
+  { title: 'Pi in one window', cmd: '/orch-mode subagent', body: 'In Pi, the lead can run coders and the reviewer as subagents inside the same window, one milestone at a time. Or keep panes for parallel coders.', href: '/docs/pi/' },
+  { title: 'Fits your computer', cmd: 'orch ready', body: 'Before each job orch checks free memory and load, and starts only as many jobs as fit. One job always starts, so a run never stops for good.', href: '/docs/checking-orch/#memory-and-cpu' },
+];
 ---
 <Base structuredData>
   <section class="first">
     <div class="wrap hero">
       <div>
-        <a class="version-pill" href="/changelog"><b>{version()}</b> New: faster handoffs, and a lead that tells you what happened</a>
+        <a class="version-pill" href="/changelog"><b>{version()}</b> New: Orch Sentinel, orch benchmark and picking coders by AI quota</a>
         <p class="eyebrow">herdr-orchestra · AI agent orchestration for Herdr</p>
         <p class="beta-note"><b>Beta</b> In active development: commands, the plan format and behaviour may still change between versions. <a href="/changelog">See the changelog</a>.</p>
         <h1>Your AI agents, <span>working as a team.</span></h1>
@@ -210,6 +220,25 @@ const handles = [
             <p>{h.body}</p>
             <span class="limit">{h.limit}</span>
           </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Watch, check and measure</p>
+        <h2>See the run, check orch, spend less.</h2>
+        <p class="lede">The tools around a run: where to watch it, how each project teaches its agents, and how orch checks its own work and cost.</p>
+      </div>
+      <div class="grid cols-4">
+        {extras.map((x) => (
+          <a class="card link-card" href={x.href}>
+            <h3>{x.title}</h3>
+            <code class="cmd">{x.cmd}</code>
+            <p>{x.body}</p>
+          </a>
         ))}
       </div>
     </div>

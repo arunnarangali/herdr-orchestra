@@ -144,14 +144,14 @@ const startPlan = [`Lead: lead (${withModel('claude', k('claude').high)})`,
   .rm-table { border: 1px solid var(--line); }
   .rm-row { display: grid; grid-template-columns: minmax(180px, 1.6fr) repeat(3, minmax(0, 1fr)); align-items: stretch; border-top: 1px solid var(--line); }
   .rm-row:first-child { border-top: 0; }
-  .rm-head { font: 600 12px var(--font-mono); text-transform: uppercase; letter-spacing: 0.05em; color: var(--faint); background: var(--surface); }
+  .rm-head { font: 600 14px var(--font-sans); color: var(--faint); background: var(--surface); }
   .rm-head span { padding: 10px 14px; }
   .rm-agent { display: flex; align-items: center; gap: 10px; padding: 8px 14px; min-width: 0; }
   .rm-agent .logo {
     width: 32px; height: 32px; display: grid; place-items: center; flex: none;
     background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: var(--radius);
   }
-  .rm-agent .name { display: block; font: 600 13.5px var(--font-mono); }
+  .rm-agent .name { display: block; font: 600 15px var(--font-sans); }
   .rm-agent .bin { display: block; font: 12px var(--font-mono); color: var(--faint); line-height: 1.2; }
   .rm-toggle {
     all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 0 14px;

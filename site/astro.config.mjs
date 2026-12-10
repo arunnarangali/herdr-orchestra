@@ -49,6 +49,7 @@ export default defineConfig({
             { label: 'Git, commits and the PR', slug: 'docs/git' },
             { label: 'When a run needs you', slug: 'docs/when-it-stops' },
             { label: 'Watch a run', slug: 'docs/watching' },
+            { label: 'Checking orch itself', slug: 'docs/checking-orch' },
           ],
         },
         {
