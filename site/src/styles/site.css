@@ -337,3 +337,21 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .rf-wrap.rf-wrap .si-tab:nth-child(n + 3) { border-top: 1px solid var(--line); }
   .rf-wrap.rf-wrap .si-body > div { grid-template-columns: 1fr; gap: 4px; }
 }
+
+/* Branch diagram: the drawing on the left, its four cards stacked on the right. */
+.bf-side .bf-cards { margin-top: 16px; }
+@media (min-width: 1100px) {
+  .bf-side { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 0 16px; align-items: start; }
+  .bf-side .bf-cards.bf-cards { grid-template-columns: 1fr; margin-top: 0; gap: 12px; }
+}
+
+/* Event loop diagram: the drawing on the left, the browser/run rows on its right, step details below both. */
+@media (min-width: 1100px) {
+  .evloop.evloop { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 0 28px; align-items: start; }
+  .evloop.evloop > svg { grid-column: 1; grid-row: 1; }
+  .evloop.evloop > .evmap { grid-column: 2; grid-row: 1; grid-template-columns: 1fr; gap: 6px; margin: 0; padding-left: 24px; border-left: 1px solid var(--line); }
+  .evloop.evloop > .evmap div { display: block; }
+  .evloop.evloop > .evmap div:nth-child(even) { margin-bottom: 6px; }
+  .evloop.evloop > .evmap dd { font-size: 14px; }
+  .evloop.evloop.evloop > .si { grid-column: 1 / -1; grid-row: 2; }
+}
