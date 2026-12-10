@@ -195,12 +195,14 @@ const extras = [
         <h2>Independent work runs side by side, on one branch.</h2>
         <p class="lede">For each pair of milestones the lead asks: could B be built and pass its checks if A never existed? If yes, two coders build them at the same time in separate git worktrees, each on its own model.</p>
       </div>
+      <div class="bf-side">
       <div class="diagram reveal"><BranchFlow /></div>
-      <div class="grid cols-2" style="margin-top:16px">
+      <div class="grid cols-2 bf-cards">
         <div class="card"><h3>Contract first</h3><p>Parallel milestones that must fit together depend on a small milestone that defines the shared types or API.</p></div>
         <div class="card"><h3>Scaffold first</h3><p>Routes, nav, <code>package.json</code> and other hotspot files change in one early milestone, so parallel work never collides.</p></div>
         <div class="card"><h3>The right specialist</h3><p>Every milestone names a <code>Role</code>, such as a frontend engineer with a designer's eye or a database engineer careful with migrations, so each coder works to that standard.</p></div>
         <div class="card"><h3>A normal branch and PR</h3><p>One <code>feature/&lt;name&gt;</code> branch, one commit per milestone with a real message, and <code>orch finish</code> opens the pull request.</p></div>
+      </div>
       </div>
     </div>
   </section>
