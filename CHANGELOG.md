@@ -24,7 +24,6 @@ Token cost: no text sent to any agent changed.
 
 **New look for the website, with a design system.** The site and the docs now follow one plain style, and every value is a token in `site/src/styles/tokens.css`, explained in `site/DESIGN.md`. For example, to change the line color everywhere you change `--line` once.
 
-- **Plain, no "AI look":** the visitor's own system fonts (no Inter or JetBrains Mono downloads), one link blue for links, the main button and the lead, green for coders, brown for the reviewer, 1px lines, near-square corners. Sections are numbered `1.`, `2.` by CSS.
 - **All the site's text stays as it was.** Only the design changed, plus the new section below.
 - **Dark first, light one click away:** the sun button switches, and the choice follows you into the docs.
 - **New on the home page:** a section for what came since the last site update: the run board and its tabs, agent profiles and `/orch-onboard`, skills, Orch Sentinel, `orch benchmark`, coders picked by AI quota, Pi subagent mode and the memory check.
