@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.4] - 2026-12-10
+
+**Small work stays on small models.** Before, when a small milestone was ready and its small coder was busy, orch gave it straight away to any free stronger coder, so `opus` did work `haiku` was planned for, and a hard milestone that came next could find `opus` busy. Now the event manager waits up to 5 minutes for a coder closer to the milestone's tier, and uses the stronger one only after that. It goes up at once when:
+- the stronger coder was the milestone's last coder (its work is in that folder);
+- the closer coder's account is ahead of pace in `ai-usage` (no point waiting for quota you are short of);
+- the stronger coder's quota resets within 30 minutes (that quota is lost at the reset anyway).
+
+Example: `codex-1` (small) builds M95 while `claude-1` (`opus`) is free. M96 (`Tier: small`) waits for `codex-1`, and `autopilot.log` says `tier: M96 waits up to 5m for codex-1 (closer to its tier) before it goes to claude-1`. The summary's Waiting table counts that time. `ORCH_TIER_WAIT_S` sets the wait (300 seconds); `0` keeps the old behaviour. A plain `orch pick` is unchanged; only the event manager asks it to wait (`orch pick <Mn> --hold-up`).
+
+The idea comes from the dotfiles coordinator rules: pick the model by task size, queue work when the machine is short, and use a role's backup only when its default pool is ahead of pace. Changed for orch: no templates or `hc`, the wait reuses orch's tiers and its 6.62.0 quota reading, and it is capped, so a run never stops for a busy coder.
+
+Token cost: no text sent to any agent changed. The lead, coders and reviewer read the same text as in 6.63.3.
+
 ## [6.63.3] - 2026-12-10
 
 **A guard is proven to catch what it should stop (pass, fail, pass).** A milestone that adds a check meant to stop something (a validator, a permission, a limit) can say so in the plan: `Guard: a non-admin can't delete an order`. Its coder then gets a short "Guard: prove it catches the bad case" section: run the test (it passes), break the guard on purpose (it must fail, for that reason), put it back (it passes), and try one likely way around it. The runs go in `proof` in the result file (or a `PROOF:` report line). The reviewer gets a `GUARD:` line with that proof, and no proof is a blocker. `orch plan show` shows the guard, and `orch sync` warns when nobody reviews a `Guard:` milestone.
