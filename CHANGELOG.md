@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.8] - 2026-12-13
+
+**A rate-limited coder is stopped before its task moves on, and finished work is never thrown away.** When a coder paused on a rate limit, Herdr reported it idle, so `orch` benched it and moved the task to `pending` without pressing Esc or sending `STOP:`. The coder could wake up, keep working, and write `done-1` while `orch` handed the task to someone else to redo.
+
+- **Stop on `pending` parks too:** `_park` now stops the coder on `pending` as well as `paused` and `failed`, and `stop_coder` interrupts any live Herdr agent even when Herdr shows it `idle`.
+- **Claim `done-*` before reassigning:** if the previous coder already wrote `done-<attempt>` before `orch` gives the task to a new coder, `orch` moves it straight to `verifying` and lands it instead of rebuilding.
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.7] - 2026-12-10
 
 **orch starts about 3.5 times faster.** Every `orch` command used to spend most of its start compiling the whole 17,000-line `bin/orch` again: Python keeps a compiled copy of a file it loads, but never of the file it is started with. The code now lives in `bin/orch_main.py`, and `bin/orch` is a starter of a few lines that runs it from Python's saved copy (`bin/__pycache__/`). Example: `orch --version` took 0.19 s, now 0.055 s (the first start after an install or update takes 0.28 s once, to save the copy).

@@ -325,9 +325,24 @@ echo "12. recovery: an error in one task never crashes or hangs the run"
 newrepo srl; echo "$APP" > "$FH/claude-1.dir"; echo "$APP" > "$FH/codex-1.dir"
 printf '# Plan: t\nBranch: feature/srl\nCheck command: true\nIsolation: shared\nMax parallel: 1\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M1: Model\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
 touch "$FH/ratelimit-codex-1-M1"
-timeout 120 "$ORCH" autopilot > "$WORK/srl.log" 2>&1; code=$?
+ORCH_HALT_SETTLE_S=0.2 timeout 120 "$ORCH" autopilot > "$WORK/srl.log" 2>&1; code=$?
 check "shared mode: rate-limited task moves to the other coder" '[ $code -eq 0 ] && "$ORCH" status | qgrep -q "M1 .*merged .*claude-1"'
 check "shared mode: partial work came along" 'git show --stat HEAD | qgrep -q partial-M1.txt && ! grep -q Traceback "$WORK/srl.log"'
+check "rate-limited idle worker is stopped before its task is reassigned" 'grep -q "^codex-1 keys esc$" "$FH/keys.log" && grep -q "^codex-1 <- STOP: M1 is pending" "$FH/prompts.log"'
+
+newrepo srlr; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"; echo "$APP/../app-wt/codex-1" > "$FH/codex-1.dir"
+printf '# Plan: t\nBranch: feature/srlr\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude), codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M1: Model\nDepends on: none\nPrefer: codex\nOpen questions:\n- none\n' > .orchestrate/plan.md
+"$ORCH" sync >/dev/null && "$ORCH" start >/dev/null && "$ORCH" prepare M1 codex-1 >/dev/null && "$ORCH" write-task M1 >/dev/null && "$ORCH" send M1 task.md >/dev/null
+sleep 1; pkill -f -- "behave.sh codex-1 $WORK/srlr" 2>/dev/null || true
+echo "Error: You've hit your usage limit. Try again in 3h." > "$FH/codex-1.pane"; echo idle > "$FH/codex-1.status"
+ORCH_HALT_SETTLE_S=0.2 "$ORCH" park M1 pending --lost "codex-1 hit a usage/rate limit" > "$WORK/srlr-park.log" 2>&1
+"$ORCH" cooldown codex-1 60 rate-limit >/dev/null
+echo a > "$APP/../app-wt/codex-1/a.txt"
+printf 'built model\nCOMMIT: feat(model): add a\n' > "$APP/../app-wt/codex-1/.orch-task/M1/report-1.md"
+printf '{"status":"done","commit":"feat(model): add a","files_changed":["a.txt"],"check":{"ran":true,"passed":true,"summary":"ok"},"criteria":[],"questions":[]}\n' > "$APP/../app-wt/codex-1/.orch-task/M1/result-1.json"
+touch "$APP/../app-wt/codex-1/.orch-task/M1/done-1"
+ORCH_HALT_SETTLE_S=0.2 timeout 60 "$ORCH" autopilot > "$WORK/srlr.log" 2>&1; code=$?
+check "completion race: if done-* already exists before reassignment, orch lands it without rebuilding" '[ $code -eq 0 ] && [ "$(status_of M1)" = merged ] && ! grep -q "^claude-1 <-" "$FH/prompts.log" && git show --stat HEAD | qgrep -q a.txt'
 
 newrepo rg; echo "$APP/../app-wt/claude-1" > "$FH/claude-1.dir"; touch "$FH/slow-review"
 printf '# Plan: t\nBranch: feature/rg\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: claude-1 (claude)\nReviewer: reviewer (agy)\n\n## [x] M5: E\nDepends on: none\nReview: yes\nOpen questions:\n- none\n' > .orchestrate/plan.md
