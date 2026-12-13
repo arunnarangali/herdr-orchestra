@@ -541,7 +541,7 @@ def last_crash_lines(n=12):
 # Every status change goes through move(). Statuses not listed as a key are terminal.
 _PARK = {"pending", "paused", "failed"}
 TRANSITIONS = {
-    "pending": {"coding", "needs-answer", "skipped"} | _PARK,
+    "pending": {"coding", "verifying", "needs-answer", "skipped"} | _PARK,
     "needs-answer": {"pending", "skipped"},
     "skipped": {"pending"},
     "coding": {"verifying", "needs-fix", "conflict"} | _PARK,
@@ -2374,7 +2374,7 @@ def stop_coder(st, agent, tid, status, reason):
     watch = watched(st, agent)
     if watch:
         s = herdr_state(agent)
-        if s is None or not busy_word(s):
+        if s is None or (status != "pending" and not busy_word(s)):
             return None
     keys = interrupt(st, agent)
     idle = False
@@ -4160,11 +4160,71 @@ def cmd_pick(args):
     sys.exit(3)
 
 
+def claim_done(st, tid):
+    """If a pending task was parked under a coder that finished anyway (done-k exists for its last parked
+    attempt), claim that completion and move to verifying instead of rebuilding from scratch."""
+    t = st["tasks"][tid]
+    k = t.get("attempt") or 0
+    attempts = t.get("attempts") or []
+    if t["status"] != "pending" or k <= 0 or not attempts \
+            or attempts[-1].get("kind") != "coder" \
+            or not attempts[-1].get("outcome", "").startswith("parked as pending"):
+        return False
+    prev_w = t.get("last_worker")
+    if st["isolation"] == "shared":
+        if any(holds(st, oid) for oid in st["tasks"] if oid != tid):
+            return False
+        prev_d = ROOT
+    else:
+        cand = t.get("dir") or (st["workers"].get(prev_w or "") or {}).get("dir")
+        if not cand:
+            return False
+        prev_d = Path(cand)
+        if any(ot.get("dir") == str(prev_d) and holds(st, oid) for oid, ot in st["tasks"].items() if oid != tid):
+            return False
+    if not (prev_d / TASK_DIR / tid / f"done-{k}").exists():
+        return False
+    if st["isolation"] == "shared":
+        last = st.get("tree_task")
+        if is_dirty(ROOT) and last not in (None, tid):
+            if last in st["tasks"] and st["tasks"][last]["status"] in RESTING:
+                print(shared_fold(st, last))
+            else:
+                return False
+        if ref_ok(task_ref(st, tid)):
+            if is_dirty(ROOT):
+                shared_fold(st, tid)
+            if ref_ok(task_ref(st, tid)):
+                restore_stash(st, tid)
+        st["tree_task"] = tid
+    else:
+        if is_dirty(prev_d):
+            wip_commit(prev_d, f"orch wip {tid}: done-{k}")
+        if ahead_of_branch(st, prev_d):
+            git("update-ref", task_ref(st, tid), "HEAD", cwd=prev_d)
+    t["dir"] = str(prev_d)
+    report_p = str(prev_d / TASK_DIR / tid / f"report-{k}.md")
+    result_p = str(prev_d / TASK_DIR / tid / f"result-{k}.json")
+    t["last_report"] = report_p
+    res, _ = read_result(result_p)
+    t["last_result"] = result_p
+    t["commit_msg"] = ((res or {}).get("commit") or "").strip()[:120] or \
+        report_commit_line(report_p) or t.get("commit_msg")
+    attempts[-1]["outcome"] = "done"
+    move(st, tid, "verifying", f"completed by {prev_w or 'previous coder'} (done-{k})")
+    t["wait"] = None
+    save(st)
+    return True
+
+
 def cmd_prepare(args):
     need(args, 2, "prepare <Mn> <worker>")
     tid, worker = args[0], args[1]
     st = load()
     t = task(st, tid)
+    if claim_done(st, tid):
+        print(f"DONE_CLAIMED {tid}: already finished (done-{t['attempt']})")
+        sys.exit(4)
     w = st["workers"].get(worker) or die(f"unknown worker {worker}")
     if t["status"] not in ("pending", "paused", "conflict", "needs-fix"):
         die(f"{tid} is {t['status']}, expected pending/paused/needs-fix/conflict")
@@ -4505,6 +4565,9 @@ def cmd_handoff(args):
         print("SKIP shared mode keeps the coder until the task lands")
         return
     if not holds(st, tid):
+        if st["isolation"] == "worktree" and (work_ref(st, tid) or t["status"] in ("verifying", "awaiting-review", "reviewing")):
+            print(f"SKIP {tid}: no coder held")
+            return
         die(f"{tid} does not hold a coder")
     d = task_dir(t, tid)
     wip_commit(d, f"orch wip {tid}: for review")
@@ -5248,7 +5311,7 @@ def _park(st, tid, status, reason, force=False):
     d, w = t.get("dir"), t.get("worker")
     wait, note_to = t.get("wait") or {}, None
     if w and holds(st, tid):
-        if status in ("paused", "failed") and wait.get("kind") == "coder" and wait.get("agent") == w \
+        if status in ("paused", "failed", "pending") and wait.get("kind") == "coder" and wait.get("agent") == w \
                 and not Path(wait["sentinel"]).exists():
             note_to = w                        # parked under a coder that had not finished: tell it to stop
         if st["isolation"] == "worktree" and d and Path(d).exists():
@@ -9724,7 +9787,12 @@ def _autopilot(args):
         return True
 
     def write_and_send(tid, fname, body):
-        d = Path(load()["tasks"][tid]["dir"]) / TASK_DIR / tid
+        s_ = load()
+        if not holds(s_, tid):
+            patch_state(lambda s2: (s2["tasks"][tid].update(job={"file": fname, "body": body}),
+                                    move(s2, tid, "needs-fix")))
+            return
+        d = Path(s_["tasks"][tid]["dir"]) / TASK_DIR / tid
         (d / fname).write_text(body)
         code, out = run("send", tid, fname, ok=(0, 5))
         sent(code, out, tid, "the coder")
@@ -10274,9 +10342,12 @@ def _autopilot(args):
                 say(f"{n} finished {w.get('ctx')} and is idle: sent {sent_['cmd']} so its chat does not keep growing")
 
     def dispatch(kind, tid, worker):
-        code, prep = run("prepare", tid, worker, ok=(0, 3))
+        code, prep = run("prepare", tid, worker, ok=(0, 3, 4))
         if code == 3:                  # the coder is busy after all (still stopping its last milestone): next loop
             say(f"{tid}: {worker} is not free yet ({prep.splitlines()[-1][:160] if prep else 'busy'}) — tried again soon")
+            return
+        if code == 4:                  # previous coder already finished (done-k) before reassignment
+            say(prep)
             return
         if "SETUP_NEEDED" in prep:
             d = load()["tasks"][tid]["dir"]
@@ -10337,6 +10408,8 @@ def _autopilot(args):
                     f"Answer it there; autopilot keeps going.", True)
             time.sleep(20)
         elif kind == "IDLE":
+            if w.get("sentinel") and Path(w["sentinel"]).exists():
+                return
             if (w.get("report") and Path(w["report"]).exists()) or (w.get("result") and Path(w["result"]).exists()):
                 Path(w["sentinel"]).touch()
                 say(f"{tid}: {agent} wrote its report but no done file — accepting it")
@@ -10536,6 +10609,9 @@ def _autopilot(args):
         first = {"reviewed": 0, "awaiting-review": 1}
         for tid in sorted(st["order"], key=lambda k: first.get(st["tasks"][k]["status"], 2)):
             t = st["tasks"][tid]
+            if t["status"] == "pending" and claim_done(st, tid):
+                say(f"{tid}: {t.get('last_worker') or 'previous coder'} already finished (done-{t['attempt']}) -> verifying")
+                t = st["tasks"][tid]
             guarded(tid, lambda: handle(tid, t))
 
         # 2. dispatch: queued fix/conflict jobs first, then new milestones, to free coders
