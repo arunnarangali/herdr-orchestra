@@ -113,6 +113,10 @@ COMMIT: feat(api): add the categories endpoint";;
   M5:task.md) echo e > e.txt; finish "built e";;
   M6:task.md) echo g > g.txt; finish "built g";;
   M9:*) echo idle > "$FH/$agent.status";;
+  M97:task.md) if [ ! -f "$FH/m97-once" ]; then touch "$FH/m97-once"
+                 echo "Waiting for background task task-382 and scheduled a 90s timer." > "$FH/$agent.pane"
+                 echo idle > "$FH/$agent.status"
+                 (sleep 7; echo working > "$FH/$agent.status"; echo bg > bg.txt; finish "built after bg wait") & exit 0; fi;;
   M7:task.md) if [ ! -f "$FH/m7-once" ]; then touch "$FH/m7-once" "$FH/$agent.gone"; echo idle > "$FH/$agent.status"
                 (sleep 3; rm -f "$FH/$agent.gone") & exit 0; fi
               echo h > h.txt; finish "built h";;

@@ -20,6 +20,8 @@ HERDR = os.environ.get("HERDR", "herdr")
 CODER_BUDGET_MIN = int(os.environ.get("ORCH_CODER_BUDGET_MIN", "45"))
 REVIEW_BUDGET_MIN = int(os.environ.get("ORCH_REVIEW_BUDGET_MIN", "15"))
 IDLE_GRACE_S = int(os.environ.get("ORCH_IDLE_GRACE_S", "120"))
+IDLE_SETTLE_S = int(os.environ.get("ORCH_IDLE_SETTLE_S", str(min(15, IDLE_GRACE_S))))
+BG_WAIT_MAX_S = int(os.environ.get("ORCH_BG_WAIT_MAX_S", "600"))
 POLL_STEP_S = float(os.environ.get("ORCH_POLL_STEP_S", "10"))
 HERDR_TIMEOUT_S = int(os.environ.get("ORCH_HERDR_TIMEOUT_S", "30"))
 SEND_RETRY_S = int(os.environ.get("ORCH_SEND_RETRY_S", "120"))      # bench an agent we could not prompt
@@ -4351,6 +4353,9 @@ def account_downtime(st, slept=0):
             w["since"] += max(0, t - max(beat, w["since"]))
             if w.get("blocked_since"):
                 w["blocked_since"] += max(0, t - max(beat, w["blocked_since"]))
+            for k in ("idle_since", "bg_wait_since"):
+                if w.get(k):
+                    w[k] += max(0, t - max(beat, w[k]))
         if task_.get("ready_ts"):              # the lead could not dispatch while orch was down either
             task_["ready_ts"] += max(0, t - max(beat, task_["ready_ts"]))
     return t - beat
@@ -4976,12 +4981,22 @@ def cmd_poll(args):
                 elif w.get("blocked_since") and not (s is not None and word(s, "blocked")):
                     w["blocked_s"] = w.get("blocked_s", 0) + now() - w.pop("blocked_since")
                     changed = True
+                if s is None or word(s, "working", "blocked"):
+                    if (w.pop("idle_since", None) is not None) | (w.pop("bg_wait_since", None) is not None):
+                        changed = True
                 if s is None:
                     events.append(f"GONE {tid} agent={agent}")
                 elif word(s, "blocked"):
                     events.append(f"BLOCKED {tid} agent={agent}")
-                elif age > IDLE_GRACE_S and word(s, "idle", "done") and not word(s, "working"):
-                    events.append(f"IDLE {tid} agent={agent} (no sentinel after {age}s)")
+                elif word(s, "idle", "done") and not word(s, "working"):
+                    if "idle_since" not in w:
+                        w["idle_since"], changed = now(), True
+                    bg_since = w.get("bg_wait_since")
+                    holding_bg = bg_since is not None and now() - bg_since < BG_WAIT_MAX_S
+                    if not holding_bg and age > IDLE_GRACE_S and now() - w["idle_since"] >= IDLE_SETTLE_S:
+                        events.append(f"IDLE {tid} agent={agent} (no sentinel after {age}s)")
+                    elif age > budget:
+                        events.append(f"TIMEOUT {tid} agent={agent} after {age // 60} min")
                 elif age > budget:
                     events.append(f"TIMEOUT {tid} agent={agent} after {age // 60} min")
             if BG_DIR.is_dir() and any(BG_DIR.glob("*.exit")):
@@ -9311,6 +9326,8 @@ def cmd_nudge(args):
     _delivered(st, w["agent"])
     w["nudges"] = w.get("nudges", 0) + 1
     w["since"] = now()
+    w.pop("idle_since", None)
+    w.pop("bg_wait_since", None)
     save(st)
     print(f"NUDGED {tid} -> {w['agent']}")
 
@@ -9378,6 +9395,12 @@ def deferred_lines(st):
 
 RATE_RE = re.compile(r"usage limit|rate.?limit|quota|too many requests|\b429\b|limit reached|try again (in|at)|out of credits",
                      re.I)
+BG_WAIT_RE = re.compile(
+    r"\b(?:background\s+tasks?|task-\d+|one-shot\s+timers?|scheduled\s+(?:a\s+|\d+\s+)?(?:\d+\s*(?:s|sec|second|m|min|minute)s?\s+)?timers?|"
+    r"waiting\s+(?:for|on)\s+(?:the\s+)?(?:background|tasks?|timers?|builds?|tests?|checks?|commands?|wakeups?)|"
+    r"run_in_background|NotificationTimeoutSeconds|DurationSeconds)\b",
+    re.I,
+)
 
 
 class _Stop(BaseException):
@@ -10424,12 +10447,18 @@ def _autopilot(args):
                 park(tid, "pending", f"{agent} hit a usage/rate limit", important=False, lost=True)
                 run("cooldown", agent, os.environ.get("ORCH_COOLDOWN_MIN", "60"), "rate-limit")
                 say(f"{agent} benched; {tid} will move to another coder with its work so far", True)
+                return
+            bg_since = w.get("bg_wait_since")
+            if BG_WAIT_RE.search(pane) and (bg_since is None or now() - bg_since < BG_WAIT_MAX_S):
+                if bg_since is None:
+                    patch_state(lambda s2: (s2["tasks"][tid].get("wait") or {}).setdefault("bg_wait_since", now()))
+                    say(f"{tid}: {agent} is idle waiting on a background task/timer — holding nudge")
+                return
+            code, _ = run("nudge", tid, ok=(0, 3))
+            if code == 3:
+                park(tid, "paused", f"{agent} stopped twice without finishing", lost=True)
             else:
-                code, _ = run("nudge", tid, ok=(0, 3))
-                if code == 3:
-                    park(tid, "paused", f"{agent} stopped twice without finishing", lost=True)
-                else:
-                    say(f"{tid}: {agent} went idle early -> nudged once")
+                say(f"{tid}: {agent} went idle early -> nudged once")
         elif kind == "TIMEOUT":
             park(tid, "paused", f"{agent} over its time budget ({ev.split('after')[-1].strip()})")
         elif kind == "GONE":

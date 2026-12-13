@@ -184,6 +184,11 @@ check "blocked task still finished" '[ "$(status_of M8)" = merged ]'
 check "staller nudged then parked" 'grep -q "nudged once" "$WORK/bl.log" && [ "$(status_of M9)" = paused ]'
 check "the permission alert is remembered in state (no second alert after a restart)" '[ "$(grep -c PERMISSION "$WORK/bl.log")" -eq 1 ] && python3 -c "import json; assert json.load(open(\".orchestrate/state.json\"))[\"notified\"]"'
 
+newrepo bgw
+printf '# Plan: t\nBranch: orch/bgw\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: codex-1 (codex)\nReviewer: none (developer: test)\n\n## [x] M97: Background wait\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+timeout 120 "$ORCH" autopilot > "$WORK/bgw.log" 2>&1; code=$?
+check "idle worker waiting on a background task/timer is not nudged and finishes" '[ $code -eq 0 ] && [ "$(status_of M97)" = merged ] && grep -q "waiting on a background task/timer" "$WORK/bgw.log" && ! grep -q "You stopped before finishing" "$FH/prompts.log" && ! grep -q "nudged once" "$WORK/bgw.log"'
+
 echo "7. review pipelining: the coder takes another milestone while its work is in review"
 newrepo pl; touch "$FH/slow-review"; echo 0 > "$FH/compact-secs"   # /compact before M6 takes no time here
 printf '# Plan: t\nBranch: orch/pl\nCheck command: true\nIsolation: worktree\nMax parallel: 1\nWorkers: codex-1 (codex)\nReviewer: reviewer (agy)\n\n## [x] M2: Endpoint\nDepends on: none\nReview: yes\nOpen questions:\n- none\n\n## [x] M6: Other screen\nDepends on: none\nReview: no\nOpen questions:\n- none\n' > .orchestrate/plan.md

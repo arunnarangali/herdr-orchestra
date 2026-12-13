@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.9] - 2026-12-13
+
+**A worker waiting on a background task or scheduled timer is no longer nudged as "stopped early".** When a worker started a background command or timer and ended its turn to wait for wakeup, `orch` saw the `>` prompt and immediately sent `"You stopped before finishing..."`, interrupting the wait.
+
+- **Settle time after going idle:** `cmd_poll` now tracks `idle_since` and waits `ORCH_IDLE_SETTLE_S` (15s by default) after a worker turns idle before raising `IDLE`.
+- **Hold nudge during background waits:** `on_event` checks the worker's pane for background-task or timer indicators (`BG_WAIT_RE`) and holds the nudge for up to `ORCH_BG_WAIT_MAX_S` (600s by default) while the worker waits.
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.8] - 2026-12-13
 
 **A rate-limited coder is stopped before its task moves on, and finished work is never thrown away.** When a coder paused on a rate limit, Herdr reported it idle, so `orch` benched it and moved the task to `pending` without pressing Esc or sending `STOP:`. The coder could wake up, keep working, and write `done-1` while `orch` handed the task to someone else to redo.
