@@ -2560,7 +2560,7 @@ check "orch config compact off is saved and shown" 'grep -q "^compact: off" <<<"
 timeout 120 "$ORCH" autopilot > "$WORK/cmpcfg.log" 2>&1; code=$?
 check "…and the run then sends no /compact" '[ $code -eq 0 ] && [ "$(status_of M6)" = merged ] && ! grep -q "/compact" "$FH/prompts.log"'
 "$ORCH" config compact on >/dev/null
-check "orch config compact on turns it back on and names the tools" 'grep -q "^compact: on — coders and the reviewer on claude, codex, agy get /compact between milestones" <<<"$("$ORCH" config)"'
+check "orch config compact on turns it back on and names the tools" 'grep -q "^compact: on — coders and the reviewer on claude, codex, agy, pi get /compact between milestones" <<<"$("$ORCH" config)"'
 # the rules, by hand
 newrepo cmpr; printf '%s' "${PLAN5/ISO/worktree}" > .orchestrate/plan.md
 "$ORCH" sync >/dev/null && "$ORCH" start >/dev/null
@@ -2599,11 +2599,11 @@ l = importlib.machinery.SourceFileLoader(\"orch\", \"$ROOT/bin/orch\"); m = impo
 cmd, why = m.compact_command({}, \"agy\")
 assert cmd is None and \"agy 1.2.4 is older than 1.2.15\" in why, why"'
 printf '#!/bin/sh\necho "Antigravity CLI v1.5.0"\n' > "$WORK/agybin/agy"
-check "AGY 1.5 gets /compact; Claude Code and Codex always; OpenCode, amp, Pi and Hermes never" 'PATH="$WORK/agybin:$PATH" python3 -c "
+check "AGY 1.5, Claude Code, Codex and Pi get /compact; OpenCode, amp and Hermes never" 'PATH="$WORK/agybin:$PATH" python3 -c "
 import importlib.machinery, importlib.util
 l = importlib.machinery.SourceFileLoader(\"orch\", \"$ROOT/bin/orch\"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch\", l)); l.exec_module(m)
-for k in (\"agy\", \"claude\", \"codex\"): assert m.compact_command({}, k)[0] == \"/compact\", k
-for k in (\"opencode\", \"amp\", \"pi\", \"hermes\"): assert m.compact_command({}, k)[0] is None, k"'
+for k in (\"agy\", \"claude\", \"codex\", \"pi\"): assert m.compact_command({}, k)[0] == \"/compact\", k
+for k in (\"opencode\", \"amp\", \"hermes\"): assert m.compact_command({}, k)[0] is None, k"'
 check "the lead is never compacted" 'python3 -c "
 import importlib.machinery, importlib.util
 l = importlib.machinery.SourceFileLoader(\"orch\", \"$ROOT/bin/orch\"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch\", l)); l.exec_module(m)
