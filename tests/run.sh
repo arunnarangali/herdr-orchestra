@@ -768,6 +768,15 @@ printf '# Plan: t\nBranch: feature/lg\nCheck command: true\nIsolation: worktree\
 ORCH_LEAD_WAIT_MIN=0 timeout 120 "$ORCH" autopilot > "$WORK/lgone.log" 2>&1; code=$?
 check "a lead pane that is gone is reported once, and the run still finishes" '[ $code -eq 0 ] && [ "$(grep -c "is not in herdr" "$WORK/lgone.log")" -eq 1 ]'
 
+newrepo lrec; echo "$APP" > "$FH/lead.dir"; touch "$FH/lead.missing"
+echo "$APP" > "$FH/pane-w1:p99.cwd"; echo claude > "$FH/pane-w1:p99.kind"; echo claude > "$FH/pane-w1:p99.cmd"
+printf '# Plan: t\nBranch: feature/lrec\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+ORCH_LEAD_WAIT_MIN=0 timeout 120 "$ORCH" autopilot > "$WORK/lrec.log" 2>&1; code=$?
+check "when the lead pane lost its name (herdr restarted), autopilot reconnects and wakes it" '[ $code -eq 0 ] && grep -q "reconnected to the lead (lead) in herdr" "$WORK/lrec.log" && grep -q "^rename w1:p99 lead$" "$FH/team.log" && grep -q "ALL_DONE" "$FH/lead-events.log"'
+touch "$FH/lead.missing"
+out=$(HERDR_PANE_ID=w1:p99 "$ORCH" events 2>&1)
+check "orch events from an unnamed lead pane re-registers it and surfaces pending events" 'grep -q "^NAMED   this pane (w1:p99) is now .lead." <<<"$out" && [ ! -f "$FH/lead.missing" ]'
+
 echo "26. the lead's dispatch starts the event manager when none is running"
 newrepo as; echo "$APP" > "$FH/lead.dir"
 printf '# Plan: t\nBranch: feature/as\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md

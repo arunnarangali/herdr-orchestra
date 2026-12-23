@@ -9214,6 +9214,13 @@ def _cmd_events(args):
         if not lead_on(st):
             print("This run has no lead events (plan header: `Lead: lead (<kind>)`, and not `Lead mode: off`).")
             return
+        if not peek and lead_missing(st):
+            if os.environ.get("HERDR_PANE_ID"):
+                _, line = name_lead(st["lead"]["name"], st)
+                print(line)
+            else:
+                print(f"LEAD    the lead ({st['lead']['name']}) is not in herdr: run `orch lead run` from the lead "
+                      f"pane, or `herdr agent rename <its pane id> {st['lead']['name']}`")
         new = unread_events(st)
         old = [e for e in st["lead_events"] if e.get("read") and e["kind"] in LEAD_BLOCKING and event_open(st, e)]
 
@@ -9639,11 +9646,21 @@ def _autopilot(args):
         if watch and not force:
             hs = herdr_state(lead)
             if hs is None:
-                if not lw.get("gone"):
-                    patch_state(lambda s2: s2.update(lead_wake={**(s2.get("lead_wake") or {}), "gone": True}))
-                    say(f"the lead ({lead}) is not in herdr — start it and name it `{lead}`; {len(un)} event(s) wait "
-                        f"for it (`orch events --peek` shows them)", True)
-                return
+                if not lw.get("gone") or now() - lw.get("ts", 0) >= SEND_RETRY_S:
+                    rename_lost(s_, hints=False)
+                    hs = herdr_state(lead)
+                if hs is None:
+                    if not lw.get("gone"):
+                        say(f"the lead ({lead}) is not in herdr — run `orch lead run` (or `orch events`) from the "
+                            f"lead pane, or `herdr agent rename <pane> {lead}`; {len(un)} event(s) wait for it "
+                            f"(`orch events --peek` shows them)", True)
+                    patch_state(lambda s2: s2.update(lead_wake={**(s2.get("lead_wake") or {}), "gone": True,
+                                                                "ts": now()}))
+                    return
+                say(f"reconnected to the lead ({lead}) in herdr — waking it now")
+                patch_state(lambda s2: s2.update(lead_wake={k: v for k, v in (s2.get("lead_wake") or {}).items()
+                                                            if k != "gone"}))
+                lw = load().get("lead_wake") or {}
             if word(hs, "working", "blocked"):
                 return                                # in a turn: the events wait in the queue, one wake when it is idle
         if n >= LEAD_MAX_WAKES:
