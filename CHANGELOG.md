@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.10] - 2026-12-23
+
+**Pi coders now compact their chat between milestones.** In `agents.default.toml`, `[pi]` had `herdr_detect = false` and no `compact` command, so `orch` skipped `/compact` at milestone handoffs even when `compact: on` was set.
+
+- **Enable Herdr detection and `/compact` for Pi:** `[pi]` now sets `herdr_detect = true` and `compact = "/compact"`, matching `herdr agent` support.
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.9] - 2026-12-13
 
 **A worker waiting on a background task or scheduled timer is no longer nudged as "stopped early".** When a worker started a background command or timer and ended its turn to wait for wakeup, `orch` saw the `>` prompt and immediately sent `"You stopped before finishing..."`, interrupting the wait.
