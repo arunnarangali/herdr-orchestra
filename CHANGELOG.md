@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.11] - 2026-12-23
+
+**The lead reconnects automatically after a Herdr restart, and `orch events` re-registers the lead pane if its name was lost.** When Herdr was force-stopped and reopened while autopilot was running, panes came back without their names, so `wake_lead` failed with `agent_not_found` and never tried to find the lead pane again.
+
+- **Auto-reconnect in `wake_lead`:** when the lead is missing in Herdr, autopilot calls `rename_lost` (throttled by `SEND_RETRY_S`) to safely re-attach the lead pane and deliver pending events, or logs a clear recovery command (`orch lead run`, `orch events`, or `herdr agent rename`).
+- **Auto-register in `orch events`:** running `orch events` from an unnamed lead pane (`HERDR_PANE_ID` set) re-registers it as the lead before listing events.
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.10] - 2026-12-23
 
 **Pi coders now compact their chat between milestones.** In `agents.default.toml`, `[pi]` had `herdr_detect = false` and no `compact` command, so `orch` skipped `/compact` at milestone handoffs even when `compact: on` was set.
