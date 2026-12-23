@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.12] - 2026-12-23
+
+**Autopilot notifies the lead when the baseline check fails before any work.** Previously, autopilot logged the failure to `.orchestrate/autopilot.log` and exited with code 3 without recording a lead event or waking the lead.
+
+- **Record and wake on baseline failure:** before exiting, autopilot records a `stopped` lead event with the failed check command, output snippet, log path, and resume command, and calls `wake_lead(force=True)` (keeping the event in `orch events` if delivery fails).
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.11] - 2026-12-23
 
 **The lead reconnects automatically after a Herdr restart, and `orch events` re-registers the lead pane if its name was lost.** When Herdr was force-stopped and reopened while autopilot was running, panes came back without their names, so `wake_lead` failed with `agent_not_found` and never tried to find the lead pane again.
