@@ -10527,9 +10527,18 @@ def _autopilot(args):
         (ORCH / "baseline.txt").write_text(tail)
         if not ok:
             (ORCH / "baseline.txt").unlink()
+            cmd_s = st.get("check_cmd") or "check"
+            snip = " | ".join(l.strip() for l in tail.splitlines()[-3:] if l.strip())[:240]
             say("Baseline check fails on the feature branch before any work. Autopilot needs a green check: fix "
                 "the failures, or narrow the plan's `Check command` to what should pass (ask the lead: "
                 "`orch lead run` helps with this), then run autopilot again. Stopping.\n" + tail, True)
+            patch_state(lambda s2: lead_event(
+                s2, "stopped", None,
+                f"baseline check `{cmd_s}` failed before any work"
+                + (f" ({snip})" if snip else "")
+                + ". Full output: .orchestrate/autopilot.log. Fix the failures (or narrow `Check command` in "
+                  "plan.md and `orch sync`), then run `orch resume` (or `orch autopilot`)."))
+            wake_lead(force=True)
             sys.exit(3)
     if st.get("integration_broken"):
         ok, tail = check(ROOT)

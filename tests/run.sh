@@ -777,6 +777,18 @@ touch "$FH/lead.missing"
 out=$(HERDR_PANE_ID=w1:p99 "$ORCH" events 2>&1)
 check "orch events from an unnamed lead pane re-registers it and surfaces pending events" 'grep -q "^NAMED   this pane (w1:p99) is now .lead." <<<"$out" && [ ! -f "$FH/lead.missing" ]'
 
+newrepo lbase; echo "$APP" > "$FH/lead.dir"
+printf '# Plan: t\nBranch: feature/lbase\nCheck command: echo "boom" && false\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
+"$ORCH" autopilot > "$WORK/lbase1.log" 2>&1; code=$?
+check "baseline fails with reachable lead: blocks dispatch and notifies the lead" '[ $code -eq 3 ] && [ "$(status_of M5)" = pending ] && grep -q "new event(s) in the run" "$FH/lead-wakes.log" && out=$("$ORCH" events --peek) && grep -q "STOPPED: baseline check" <<<"$out" && grep -q "boom" <<<"$out" && grep -q "autopilot.log" <<<"$out" && grep -q "orch resume" <<<"$out"'
+touch "$FH/lead.gone"; : > "$FH/lead-events.log"
+"$ORCH" autopilot > "$WORK/lbase2.log" 2>&1; code=$?
+check "baseline fails with unavailable lead: blocks dispatch and keeps event for orch events" '[ $code -eq 3 ] && [ "$(status_of M5)" = pending ] && "$ORCH" events --peek | grep -q "STOPPED: baseline check"'
+rm -f "$FH/lead.gone"
+sed -i 's/echo "boom" && false/true/' .orchestrate/plan.md
+ORCH_LEAD_WAIT_MIN=0 timeout 120 "$ORCH" autopilot > "$WORK/lbase3.log" 2>&1; code=$?
+check "baseline passes after a failed attempt: dispatches and lands M5 normally" '[ $code -eq 0 ] && [ "$(status_of M5)" = merged ]'
+
 echo "26. the lead's dispatch starts the event manager when none is running"
 newrepo as; echo "$APP" > "$FH/lead.dir"
 printf '# Plan: t\nBranch: feature/as\nCheck command: true\nIsolation: worktree\nLead: lead (claude: opus)\nWorkers: claude-1 (claude: sonnet)\nReviewer: none (developer: test)\n\n## [x] M5: e\nDepends on: none\nOpen questions:\n- none\n' > .orchestrate/plan.md
