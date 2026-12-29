@@ -11316,6 +11316,33 @@ def shown_launch(v, cmd):
     return cmd + (f" ({', '.join(note)})" if note else "")
 
 
+_MODEL_FLAG_CACHE = {}
+
+
+def model_flag_supported(kind, v):
+    """True when `v` has a `model_flag` that this machine's binary appears to support in `--help`.
+    Cached per (resolved binary, help command, flag). When the binary isn't installed or `--help`
+    fails / is empty, trust the registry so tests and dry runs keep working."""
+    flag = v.get("model_flag")
+    if not flag:
+        return False
+    binary = v.get("binary", kind)
+    resolved = shutil.which(binary)
+    if not resolved:
+        return True
+    hcmd = v.get("help_cmd") or f"{binary} --help"
+    key = (resolved, hcmd, flag)
+    if key in _MODEL_FLAG_CACHE:
+        return _MODEL_FLAG_CACHE[key]
+    code, help_ = _probe(hcmd, timeout=5)
+    if code != 0 or not help_.strip():
+        ok = True
+    else:
+        ok = bool(re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_))
+    _MODEL_FLAG_CACHE[key] = ok
+    return ok
+
+
 def launch_cmd(kind, v, model=None, strict=True, role=None, cwd=None, worker=False):
     """The shell command that starts agent `kind` in a pane, on `model` when given. With strict=False a kind
     without a model_flag starts on its default model instead of failing (the caller says so). role="reviewer"
@@ -11336,6 +11363,11 @@ def launch_cmd(kind, v, model=None, strict=True, role=None, cwd=None, worker=Fal
                 return cmd
             die(f"the registry has no `model_flag` for {kind}, so orch can't build the command — choose the "
                 f"model inside {kind}, or set model_flag for it in {user_agents_file()}")
+        if not model_flag_supported(kind, v):
+            if not strict:
+                return cmd
+            die(f"{v.get('binary', kind)} does not support `{v['model_flag']}` in its `--help` — choose the "
+                f"model inside {kind}, or override `model_flag` in {user_agents_file()}")
         kinds = ((cat or {}).get("models", {}).get(model.lower()) or {}).get("kinds")
         if kinds and kind not in kinds:
             print(f"WARN: the catalog lists {model} for {', '.join(kinds)}, not {kind}", file=sys.stderr)
@@ -11421,7 +11453,7 @@ def cmd_team(args):
     else:
         picked = team_pick(cands, coders or 2)
     top = cands[-1][0] if cands else None
-    no_flag = not v.get("model_flag")
+    no_flag = not model_flag_supported(kind, v)
     fmt = lambda name, m: f"{name} ({kind}: {m})" if m and not no_flag else f"{name} ({kind})"
     if prefix is None:                     # another run is going on this machine: names it doesn't use
         prefix, busy_in = team_prefix([f"{kind}-{i + 1}" for i in range(len(picked))] + ["reviewer", "lead"])
@@ -11444,11 +11476,14 @@ def cmd_team(args):
         print(f"\nNOTE: the model catalog has no allowed model for {kind}, so every pane starts on its default model "
               f"(add models in {user_models_file()} to get tiers)")
     if no_flag:
-        print(f"\nNOTE: {kind} has no model option in the registry: pick each pane's model inside {kind}")
+        if v.get("model_flag"):
+            print(f"\nNOTE: {v.get('binary', kind)} does not support `{v['model_flag']}`: pick each pane's model inside {kind}")
+        else:
+            print(f"\nNOTE: {kind} has no model option in the registry: pick each pane's model inside {kind}")
     if top and tier.get(top) != "high":
         print(f"\nNOTE: the strongest allowed {kind} model is {top} ({tier.get(top)} tier): high-tier milestones go to "
               f"it, and `orch sync` will say so")
-    if top and v.get("model_flag") and "lead" in roles:
+    if top and not no_flag and "lead" in roles:
         print(f"\nYour own lead pane on the strongest level (start it like this, then write `Lead: {pre}lead ({kind}: {top})`):"
               f"\n  {launch_cmd(kind, v, top, strict=False, role='lead')}")
     print(f"\nCheck these are models your {kind} really reaches (`--models a,b` to choose others).")
@@ -11829,6 +11864,8 @@ def team_up(args):
                 save(s_)
         if model and not v.get("model_flag"):
             print(f"NOTE    {name}: {kind} has no model option — switch pane {pid} to {model} inside {kind}")
+        elif model and not model_flag_supported(kind, v):
+            print(f"NOTE    {name}: {v.get('binary', kind)} does not support `{v['model_flag']}` — switch pane {pid} to {model} inside {kind}")
         if not v.get("herdr_detect", True):
             _herdr_json([HERDR, "pane", "rename", pid, name])
             print(f"OPENED  {name}: pane {pid} in {short(d)} — herdr can't watch {kind}: write it as "
