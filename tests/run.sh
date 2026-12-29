@@ -4577,21 +4577,53 @@ if log:
     with open(log, "a") as f:
         f.write(json.dumps(args) + "\n")
 cmd = args[0] if args else ""
+def term(address, name=None, state="live", status=None, cwd="/tmp/repo", app=None, labels=None, argv=None, exit_code=None):
+    return {
+        "address": address,
+        "name": name,
+        "state": state,
+        "status": status,
+        "cwd": cwd,
+        "exit_code": exit_code,
+        "labels": labels or {},
+        "argv": argv or ["claude"],
+        "foreground": None if state == "finished" else {"pid": 123, "name": app or "node", "argv": argv or ["claude"], "cwd": cwd},
+        "created_ms": 1,
+        "screen": "exact",
+        "cols": 80,
+        "rows": 24,
+    }
 if cmd == "get":
     name = args[-1]
-    if name in ("gone", "codex-new"):
+    if name in ("gone", "codex-new", "lead"):
         sys.exit(1)
     if name == "dead":
-        print(json.dumps({"id": "t9", "alive": False, "exit_code": 0}))
+        print(json.dumps(term("t9", "dead", state="finished", exit_code=0)))
         sys.exit(0)
-    print(json.dumps({"id": "t7", "name": name, "status": "idle", "cwd": "/tmp/repo"}))
+    if name == "nostatus":
+        print(json.dumps(term("t8", "nostatus", state="live", status=None)))
+        sys.exit(0)
+    print(json.dumps(term("t7", name, state="live", status={"state": "idle", "app": "claude"})))
 elif cmd == "ls":
-    print(json.dumps({"terminals": [{"id": "t7", "name": "claude-1", "foreground": {"cwd": "/tmp/repo", "kind": "claude"}}]}))
+    if "--label" in args:
+        idx = args.index("--label")
+        lbl = args[idx + 1] if idx + 1 < len(args) else ""
+        if lbl == "orch_lead=lead":
+            print(json.dumps({"terminals": [term("t1", None, state="live", status={"state": "idle", "app": "claude"}, labels={"orch_lead": "lead"})], "hidden_finished": 0, "machines": []}))
+        else:
+            print(json.dumps({"terminals": [], "hidden_finished": 0, "machines": []}))
+    else:
+        print(json.dumps({"terminals": [term("t7", "claude-1", state="live", status={"state": "idle", "app": "claude"}, labels={"orch_kind": "claude"})], "hidden_finished": 0, "machines": []}))
 elif cmd == "read":
     print("line 1\nagent ready")
 elif cmd == "run":
-    print(json.dumps({"id": "t12", "name": "claude-1"}))
-elif cmd in ("send", "keys", "label"):
+    print(json.dumps(term("t12", "codex-new", state="live", status=None)))
+elif cmd == "label":
+    if os.environ.get("HC_LABEL_FAIL") == "1":
+        print("permission denied", file=sys.stderr)
+        sys.exit(1)
+    print("{}")
+elif cmd in ("send", "keys"):
     print("{}")
 else:
     sys.exit(0)
@@ -4610,7 +4642,7 @@ if args and args[0] == "ls":
 print("{}")
 HAEOF
 chmod +x "$HC_DIR/hc" "$HC_DIR/herdr-app"
-check "hc backend: detects HC_TERMINAL_ID, presence, ls, read, send, keys, label, name_lead" '
+check "hc backend: real hc schema (address, status.state, labels, read, send, keys, name_lead)" '
 HC_LOG="$WORK/hc.log" HA_LOG="$WORK/ha.log" HC="$HC_DIR/hc" HERDR_APP="$HC_DIR/herdr-app" \
 HC_TERMINAL_ID="t1" HERDR_PANE_ID="" python3 -c "
 import importlib.machinery, importlib.util, json, os
@@ -4618,27 +4650,40 @@ l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
 assert m.backend() == \"hc\"
 assert m.herdr_presence(\"claude-1\") == (\"agent\", \"idle\")
+assert m.herdr_presence(\"nostatus\") == (\"agent\", \"\")
 assert m.herdr_presence(\"dead\") == (\"shell\", None)
 assert m.herdr_presence(\"gone\") == (\"gone\", None)
 assert m.agent_pane(\"claude-1\") == \"t7\"
+assert m.agent_pane(\"lead\") == \"t1\"
 assert m.herdr_current_pane() == (\"t1\", True)
 panes = m.herdr_panes()
 assert \"t7\" in panes and panes[\"t7\"][\"cwds\"] == [\"/tmp/repo\"] and panes[\"t7\"][\"kind\"] == \"claude\"
 assert \"agent ready\" in m._agent_read_text(\"claude-1\", 40)
-m.herdr_prompt(\"claude-1\", \"hello\")
+m.herdr_prompt(\"lead\", \"wake up\")
 assert m.interrupt({\"workers\": {\"claude-1\": {\"kind\": \"claude\"}}}, \"claude-1\") is not None
 ok, msg = m.name_lead(\"lead\")
 assert ok and \"t1\" in msg
 calls = [json.loads(line) for line in open(os.environ[\"HC_LOG\"])]
-assert any(c[:2] == [\"send\", \"claude-1\"] for c in calls)
-assert any(c[:2] == [\"keys\", \"claude-1\"] for c in calls)
-assert any(c[:2] == [\"label\", \"t1\"] for c in calls)
+assert any(c[:2] == [\"send\", \"t1\"] for c in calls), calls
+assert any(c[:2] == [\"keys\", \"t7\"] for c in calls), calls
+assert any(c[:2] == [\"label\", \"t1\"] for c in calls), calls
 "'
-check "hc backend: team_up launches with --outlive-parent and places via herdr-app terminal.keep" '
+check "hc backend: name_lead returns False when hc label fails" '
+HC_LABEL_FAIL=1 HC="$HC_DIR/hc" HC_TERMINAL_ID="t1" HERDR_PANE_ID="" python3 -c "
+import importlib.machinery, importlib.util
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+ok, msg = m.name_lead(\"lead\")
+assert not ok and \"failed\" in msg
+"'
+check "hc backend: orch lead check passes on HC_TERMINAL_ID" '
+HC="$HC_DIR/hc" HC_TERMINAL_ID="t1" HERDR_PANE_ID="" HERDR_ENV="" "$ORCH" lead check | grep -q "OK inside a Herdr Desktop terminal"
+'
+check "hc backend: team_up launches with --outlive-parent --no-notify and places via herdr-app terminal.keep" '
 rm -f "$WORK/hc2.log" "$WORK/ha2.log"
 HC_LOG="$WORK/hc2.log" HA_LOG="$WORK/ha2.log" HC="$HC_DIR/hc" HERDR_APP="$HC_DIR/herdr-app" \
 HC_TERMINAL_ID="t1" HERDR_PANE_ID="" python3 -c "
-import importlib.machinery, importlib.util, json, os, pathlib, tempfile
+import importlib.machinery, importlib.util, json, os, tempfile
 l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
 d = tempfile.mkdtemp()
@@ -4647,7 +4692,7 @@ reg = {\"claude\": {\"binary\": \"claude\", \"base_args\": [], \"herdr_detect\":
 m._team_up_hc(st, [], [(\"codex-new\", st[\"workers\"][\"codex-new\"], d)], reg, False)
 hc_calls = [json.loads(line) for line in open(os.environ[\"HC_LOG\"])]
 ha_calls = [json.loads(line) for line in open(os.environ[\"HA_LOG\"])]
-assert any(c[0] == \"run\" and \"--outlive-parent\" in c and \"--bg\" in c and \"codex-new\" in c for c in hc_calls), hc_calls
+assert any(c[0] == \"run\" and \"--outlive-parent\" in c and \"--no-notify\" in c and \"--bg\" in c and \"orch_kind=claude\" in c and \"codex-new\" in c for c in hc_calls), hc_calls
 assert any(c[:2] == [\"do\", \"terminal.keep\"] and \"t12\" in c[2] for c in ha_calls), ha_calls
 "'
 check "herdr backend remains default when HC_TERMINAL_ID is unset" '

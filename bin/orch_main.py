@@ -36,15 +36,14 @@ def _use_hc():
 
 
 def _hc_tid(data):
-    """Extract a terminal id (`t7`, etc.) from `hc` JSON output."""
+    """Extract a terminal address (`t7`, etc.) from real `hc` JSON output (`address` per OpenRPC schema)."""
     if not isinstance(data, dict):
         return None
-    for k in ("id", "terminal_id"):
-        if isinstance(data.get(k), str) and data[k]:
-            return data[k]
+    if isinstance(data.get("address"), str) and data["address"]:
+        return data["address"]
     t = data.get("terminal")
-    if isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"]:
-        return t["id"]
+    if isinstance(t, dict) and isinstance(t.get("address"), str) and t["address"]:
+        return t["address"]
     return None
 
 
@@ -52,26 +51,63 @@ def _hc_shell_only(data):
     """True when `hc get --json` describes a finished/exited terminal rather than a live agent."""
     if not isinstance(data, dict):
         return False
-    if data.get("alive") is False:
-        return True
     if data.get("exit_code") is not None:
         return True
-    st_word = str(data.get("state") or "").lower()
-    return st_word in ("finished", "exited", "dead")
+    return str(data.get("state") or "").lower() in ("finished", "exited", "dead")
 
 
 def _hc_status(data):
-    """Extract the lowercased status word from `hc get --json` output."""
+    """Extract the lowercased agent status word from `hc get --json` (`status.state` per OpenRPC schema).
+    Returns '' when `status` is null (do not confuse `Terminal.state == 'live'` with an agent status)."""
     if not isinstance(data, dict):
         return ""
-    for src in (data, data.get("agent"), data.get("foreground")):
-        if not isinstance(src, dict):
-            continue
-        for k in ("status", "state"):
-            v = src.get(k)
-            if isinstance(v, str) and v:
-                return v.lower()
-    return _status_field(data).lower()
+    st_obj = data.get("status")
+    if isinstance(st_obj, dict) and isinstance(st_obj.get("state"), str):
+        return st_obj["state"].lower()
+    if isinstance(st_obj, str):
+        return st_obj.lower()
+    return ""
+
+
+def _hc_kind(data):
+    """Best-effort agent kind from real `hc` Terminal fields (`labels.orch_kind`, `status.app`, `template`,
+    `foreground.name`, `argv[0]`)."""
+    if not isinstance(data, dict):
+        return None
+    labels = data.get("labels")
+    if isinstance(labels, dict) and isinstance(labels.get("orch_kind"), str) and labels["orch_kind"]:
+        return labels["orch_kind"].lower()
+    st_obj = data.get("status")
+    if isinstance(st_obj, dict) and isinstance(st_obj.get("app"), str) and st_obj["app"]:
+        return st_obj["app"].lower()
+    if isinstance(data.get("template"), str) and data["template"]:
+        return data["template"].lower()
+    fg = data.get("foreground")
+    if isinstance(fg, dict) and isinstance(fg.get("name"), str) and fg["name"]:
+        fn = fg["name"].lower()
+        if fn not in ("sh", "bash", "zsh", "fish", "dash"):
+            return fn
+    argv = data.get("argv")
+    if isinstance(argv, list) and argv and isinstance(argv[0], str) and argv[0]:
+        return os.path.basename(argv[0]).lower()
+    return None
+
+
+def _hc_target(name):
+    """Resolve an `hc` agent or lead name to its terminal address (checks `hc get`, then `orch_lead`/`orch_name`
+    labels via `hc ls --json`). Returns `(address_or_name, data_or_None)`."""
+    ok, data, _ = _herdr_json([HC, "get", "--json", name])
+    if ok and isinstance(data, dict):
+        return _hc_tid(data) or name, data
+    for lbl in (f"orch_lead={name}", f"orch_name={name}"):
+        ok, ldata, _ = _herdr_json([HC, "ls", "--json", "--label", lbl])
+        if ok and isinstance(ldata, dict):
+            for t in ldata.get("terminals") or []:
+                if isinstance(t, dict) and not _hc_shell_only(t):
+                    tid = _hc_tid(t)
+                    if tid:
+                        return tid, t
+    return None, None
 
 
 def _herdr_app_ok():
@@ -93,11 +129,14 @@ def _herdr_app_do(command, **kwargs):
 
 def _agent_read_text(agent, lines=40):
     """Read the last `lines` from an agent's terminal via `hc read` or `herdr agent read`."""
-    cmd = ([HC, "read", "--lines", str(lines), agent] if _use_hc()
-           else [HERDR, "agent", "read", agent, "--source", "recent-unwrapped", "--lines", str(lines)])
+    if _use_hc():
+        target, _ = _hc_target(agent)
+        cmd = [HC, "read", "--lines", str(lines), target or agent]
+    else:
+        cmd = [HERDR, "agent", "read", agent, "--source", "recent-unwrapped", "--lines", str(lines)]
     try:
         r = subprocess.run(cmd, text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
-        return r.stdout if r.returncode == 0 else ""
+        return (r.stdout + r.stderr) if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
 CODER_BUDGET_MIN = int(os.environ.get("ORCH_CODER_BUDGET_MIN", "45"))
@@ -763,9 +802,15 @@ def _shell_only(obj):
 def herdr_presence(agent):
     """("agent", status) when herdr/hc runs the agent, ("shell", None) when the name is on a pane with no agent in
     it, ("gone", None) when herdr/hc can't find the name (or can't be reached)."""
-    cmd = [HC, "get", "--json", agent] if _use_hc() else [HERDR, "agent", "get", agent]
+    if _use_hc():
+        _, data = _hc_target(agent)
+        if data is None:
+            return "gone", None
+        if _hc_shell_only(data):
+            return "shell", None
+        return "agent", _hc_status(data)
     try:
-        r = subprocess.run(cmd, text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+        r = subprocess.run([HERDR, "agent", "get", agent], text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired):
         return "gone", None
     if r.returncode != 0:
@@ -774,10 +819,6 @@ def herdr_presence(agent):
         data = json.loads(r.stdout)
     except ValueError:
         return "agent", (r.stdout + r.stderr).lower()   # not JSON: the whole text, as before
-    if _use_hc():
-        if _hc_shell_only(data):
-            return "shell", None
-        return "agent", _hc_status(data)
     if _shell_only(data):
         return "shell", None
     return "agent", _status_field(data).lower()
@@ -834,7 +875,11 @@ def _herdr_run(cmd):
 
 
 def herdr_prompt(agent, text):
-    _herdr_run([HC, "send", agent, text] if _use_hc() else [HERDR, "agent", "prompt", agent, text])
+    if _use_hc():
+        target, _ = _hc_target(agent)
+        _herdr_run([HC, "send", target or agent, text])
+        return
+    _herdr_run([HERDR, "agent", "prompt", agent, text])
 
 
 def agent_info(st, name):
@@ -2453,7 +2498,8 @@ def interrupt(st, agent):
     pane = info.get("pane")
     try:
         if _use_hc():
-            _herdr_run([HC, "keys", pane or agent, *keys])
+            target = pane or _hc_target(agent)[0] or agent
+            _herdr_run([HC, "keys", target, *keys])
         else:
             _herdr_run([HERDR, "pane", "send-keys", pane, *keys] if pane else [HERDR, "agent", "send-keys", agent, *keys])
     except DeliveryError:
@@ -3926,8 +3972,9 @@ def cmd_start(args):
     for name, w, label in agents:
         where = f" dir={w['dir']}" if label == "WORKER" else ""
         if w.get("pane"):
+            cmd = [HC, "get", "--json", w["pane"]] if _use_hc() else [HERDR, "pane", "get", w["pane"]]
             try:
-                ok = subprocess.run([HERDR, "pane", "get", w["pane"]], text=True, capture_output=True,
+                ok = subprocess.run(cmd, text=True, capture_output=True,
                                     timeout=HERDR_TIMEOUT_S).returncode == 0
             except (OSError, subprocess.TimeoutExpired):
                 ok = False
@@ -9312,7 +9359,14 @@ def _cmd_events(args):
             print("This run has no lead events (plan header: `Lead: lead (<kind>)`, and not `Lead mode: off`).")
             return
         if not peek and lead_missing(st):
-            if os.environ.get("HERDR_PANE_ID"):
+            if _use_hc():
+                if os.environ.get("HC_TERMINAL_ID"):
+                    _, line = name_lead(st["lead"]["name"], st)
+                    print(line)
+                else:
+                    print(f"LEAD    the lead ({st['lead']['name']}) is not in hc: run `orch lead run` from the lead "
+                          f"terminal, or `hc label <its address> orch_lead={st['lead']['name']}`")
+            elif os.environ.get("HERDR_PANE_ID"):
                 _, line = name_lead(st["lead"]["name"], st)
                 print(line)
             else:
@@ -11871,6 +11925,10 @@ def _team_up_hc(st, args, agents, reg, dry):
     app_open = ("--here" not in args) and (not dry) and _herdr_app_ok()
     app_tab_opened = False
     for name, w, d in todo:
+        if not re.match(r"^[a-z0-9_-]{1,32}$", name):
+            print(f"FAILED  {name}: hc terminal name must be 1-32 chars of a-z, 0-9, - or _")
+            failed += 1
+            continue
         kind, model = w.get("kind"), w.get("model")
         v = reg.get(kind)
         if not v:
@@ -11882,8 +11940,8 @@ def _team_up_hc(st, args, agents, reg, dry):
         shown = shown_launch(v, cmd)
         argv = shlex.split(cmd)
         role = "reviewer" if name == st.get("reviewer") else "worker"
-        hc_cmd = [HC, "run", "--bg", "--outlive-parent", "--name", name, "--cwd", d, "--json",
-                  "--label", f"orch_role={role}", *argv]
+        hc_cmd = [HC, "run", "--bg", "--outlive-parent", "--no-notify", "--name", name, "--cwd", d, "--json",
+                  "--label", f"orch_role={role}", "--label", f"orch_kind={kind}", *argv]
         if dry:
             print(f"WOULD   {name}: " + " ".join(shlex.quote(str(x)) for x in hc_cmd))
             continue
@@ -12111,17 +12169,7 @@ def herdr_panes():
             for src in (d.get("foreground"), d):
                 if isinstance(src, dict) and isinstance(src.get("cwd"), str) and src["cwd"] and src["cwd"] not in cwds:
                     cwds.append(src["cwd"])
-            kind = None
-            for src in (d, d.get("agent"), d.get("foreground")):
-                if not isinstance(src, dict):
-                    continue
-                for k in ("agent_kind", "kind", "agent"):
-                    if isinstance(src.get(k), str) and src[k]:
-                        kind = src[k].lower()
-                        break
-                if kind:
-                    break
-            panes[tid] = {"cwds": cwds, "kind": kind}
+            panes[tid] = {"cwds": cwds, "kind": _hc_kind(d)}
         return panes
     panes, listed = {}, False
     for sub in ("pane", "agent"):
@@ -12145,8 +12193,8 @@ def herdr_panes():
 def agent_pane(name):
     """The pane/terminal id reported for a live agent name, or None."""
     if _use_hc():
-        ok, data, _ = _herdr_json([HC, "get", "--json", name])
-        return _hc_tid(data) if ok and data is not None else None
+        tid, data = _hc_target(name)
+        return _hc_tid(data) if data is not None else tid
     ok, data, _ = _herdr_json([HERDR, "agent", "get", name])
     return _find_key(data, "pane_id") if ok and data is not None else None
 
@@ -14848,6 +14896,15 @@ def lead_check():
     """Preflight: is this agent driving Herdr? HERDR_ENV=1 is the fast path; otherwise ask the herdr server."""
     for line in sandbox_warnings():
         print(line)
+    if _use_hc():
+        tid = os.environ.get("HC_TERMINAL_ID") or "?"
+        ok, _, detail = _herdr_json([HC, "ls", "--json"])
+        if ok:
+            print(f"OK inside a Herdr Desktop terminal (hc, HC_TERMINAL_ID={tid})")
+            return
+        die("herdr-core (`hc`) not reachable: `hc ls --json` failed"
+            + (f" ({detail.splitlines()[-1]})" if detail else "") + ".\n"
+            "  Make sure `hc` is on PATH (or set HC=/path/to/hc).")
     if os.environ.get("HERDR_ENV") == "1":
         print(f"OK inside a Herdr pane (HERDR_ENV=1, pane {os.environ.get('HERDR_PANE_ID') or '?'})")
         return
@@ -14898,8 +14955,10 @@ def name_lead(name, st=None):
         if not tid:
             return False, ("HC_TERMINAL_ID is not set in this shell, so orch can't tell which terminal is yours and "
                            "did not label it")
-        _herdr_json([HC, "label", tid, f"orch_lead={name}"])
-        return True, f"LEAD    this terminal ({tid}) is `{name}`: the event manager can wake it"
+        ok, _, out = _herdr_json([HC, "label", tid, f"orch_lead={name}"])
+        if ok:
+            return True, f"LEAD    this terminal ({tid}) is `{name}`: the event manager can wake it"
+        return False, f"`hc label {tid} orch_lead={name}` failed: {out.splitlines()[-1] if out else 'no answer'}"
     pid = os.environ.get("HERDR_PANE_ID")
     if not pid:
         return False, ("HERDR_PANE_ID is not set in this shell, so orch can't tell which pane is yours and did not "
@@ -15170,6 +15229,14 @@ def lead_self_name():
     """`orch lead plan` / `orch lead run` (not a wake-up's --section): name the pane they run in as the lead. The
     name is the plan's `Lead:` (plan.md, else state.json), else `lead`. Prints one line; never fails."""
     st, name = lead_name_here()
+    if _use_hc():
+        if not os.environ.get("HC_TERMINAL_ID"):
+            print(f"LEAD    label your terminal `{name}` (HC_TERMINAL_ID is unset): "
+                  f"hc label <your terminal address> orch_lead={name}\n")
+            return
+        ok, line = name_lead(name, st)
+        print(line + ("" if ok else f"\n  Label your terminal `{name}` before `orch start`.") + "\n")
+        return
     if not os.environ.get("HERDR_PANE_ID"):
         pid, _ = herdr_current_pane()
         if pid:
