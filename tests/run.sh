@@ -4663,10 +4663,12 @@ m.herdr_prompt(\"lead\", \"wake up\")
 assert m.interrupt({\"workers\": {\"claude-1\": {\"kind\": \"claude\"}}}, \"claude-1\") is not None
 ok, msg = m.name_lead(\"lead\")
 assert ok and \"t1\" in msg
+ok2, msg2 = m.name_lead(\"other-lead\")
+assert ok2 and \"t1\" in msg2
 calls = [json.loads(line) for line in open(os.environ[\"HC_LOG\"])]
 assert any(c[:2] == [\"send\", \"t1\"] for c in calls), calls
 assert any(c[:2] == [\"keys\", \"t7\"] for c in calls), calls
-assert any(c[:2] == [\"label\", \"t1\"] for c in calls), calls
+assert any(c[:3] == [\"label\", \"t1\", \"orch_lead=other-lead\"] for c in calls), calls
 "'
 check "hc backend: name_lead returns False when hc label fails" '
 HC_LABEL_FAIL=1 HC="$HC_DIR/hc" HC_TERMINAL_ID="t1" HERDR_PANE_ID="" python3 -c "
