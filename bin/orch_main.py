@@ -835,8 +835,12 @@ def presence_word(st, name):
     """What `orch status` says about an agent's pane: ok, detect:off, NO AGENT, SHELL ONLY, or a stale pane id."""
     info = agent_info(st, name)
     if info.get("pane"):
-        cmd = [HC, "get", "--json", info["pane"]] if _use_hc() else [HERDR, "pane", "get", info["pane"]]
-        ok, _, _ = _herdr_json(cmd)
+        if _use_hc():
+            ok, data, _ = _herdr_json([HC, "get", "--json", info["pane"]])
+            if not ok or data is None:
+                return "STALE PANE"
+            return "SHELL ONLY" if _hc_shell_only(data) else "ok"
+        ok, _, _ = _herdr_json([HERDR, "pane", "get", info["pane"]])
         return "ok" if ok else "STALE PANE"
     if not info.get("detect", True):
         return "detect:off"
@@ -3972,14 +3976,19 @@ def cmd_start(args):
     for name, w, label in agents:
         where = f" dir={w['dir']}" if label == "WORKER" else ""
         if w.get("pane"):
-            cmd = [HC, "get", "--json", w["pane"]] if _use_hc() else [HERDR, "pane", "get", w["pane"]]
-            try:
-                ok = subprocess.run(cmd, text=True, capture_output=True,
-                                    timeout=HERDR_TIMEOUT_S).returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
-                ok = False
-            herdr = (f"pane {w['pane']} detect:off" if ok else
-                     f"STALE pane {w['pane']} — find its current id with `herdr pane list` and fix plan.md, then `orch sync`")
+            if _use_hc():
+                ok, data, _ = _herdr_json([HC, "get", "--json", w["pane"]])
+                alive = ok and isinstance(data, dict) and not _hc_shell_only(data)
+                herdr = (f"terminal {w['pane']} detect:off" if alive else
+                         f"STALE terminal {w['pane']} — find its current address with `hc ls` and fix plan.md, then `orch sync`")
+            else:
+                try:
+                    ok = subprocess.run([HERDR, "pane", "get", w["pane"]], text=True, capture_output=True,
+                                        timeout=HERDR_TIMEOUT_S).returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    ok = False
+                herdr = (f"pane {w['pane']} detect:off" if ok else
+                         f"STALE pane {w['pane']} — find its current id with `herdr pane list` and fix plan.md, then `orch sync`")
         elif not w.get("detect", True):
             herdr = "detect:off (relying on its done file)"
         else:
@@ -11907,8 +11916,9 @@ def _team_up_hc(st, args, agents, reg, dry):
     todo = []
     for name, w, d in agents:
         if w.get("pane"):
-            ok, _, _ = _herdr_json([HC, "get", "--json", w["pane"]])
-            print(f"ok      {name}: terminal {w['pane']}" if ok else
+            ok, data, _ = _herdr_json([HC, "get", "--json", w["pane"]])
+            alive = ok and isinstance(data, dict) and not _hc_shell_only(data)
+            print(f"ok      {name}: terminal {w['pane']}" if alive else
                   f"STALE   {name}: terminal {w['pane']} is gone — remove `@pane:` from plan.md, `orch sync`, then "
                   f"`orch team up` again")
             continue
@@ -11963,8 +11973,10 @@ def _team_up_hc(st, args, agents, reg, dry):
         tid = _hc_tid(data) or name
         placed_in_app = False
         if app_open and tid:
-            place = "tab" if not app_tab_opened else "right"
-            ok_app, _, _ = _herdr_app_do("terminal.keep", terminal=tid, place=place)
+            if not app_tab_opened:
+                ok_app, _, _ = _herdr_app_do("terminal.keep", terminal=tid)
+            else:
+                ok_app, _, _ = _herdr_app_do("terminal.keep", terminal=tid, place="right")
             if ok_app:
                 app_tab_opened = True
                 placed_in_app = True
@@ -14955,6 +14967,16 @@ def name_lead(name, st=None):
         if not tid:
             return False, ("HC_TERMINAL_ID is not set in this shell, so orch can't tell which terminal is yours and "
                            "did not label it")
+        where, data = _hc_target(name)
+        if where and data is not None and not _hc_shell_only(data):
+            if where == tid:
+                return True, f"LEAD    this terminal ({tid}) is `{name}`: the event manager can wake it"
+            return False, (f"terminal {where} already has `{name}` and is live, so this terminal ({tid}) was not "
+                           f"labeled. If that terminal is not the lead: hc label {where} orch_lead= && "
+                           f"hc label {tid} orch_lead={name}")
+        for n in list((st or {}).get("workers", {})) + ([st["reviewer"]] if (st or {}).get("reviewer") else []):
+            if agent_pane(n) == tid:
+                return False, f"this terminal ({tid}) is {n}, not the lead, so it was not labeled `{name}`"
         ok, _, out = _herdr_json([HC, "label", tid, f"orch_lead={name}"])
         if ok:
             return True, f"LEAD    this terminal ({tid}) is `{name}`: the event manager can wake it"
@@ -15323,6 +15345,22 @@ def cmd_lead(args):
         lead_check()
         return
     if sub == "whoami":
+        if _use_hc():
+            tid = os.environ.get("HC_TERMINAL_ID")
+            if not tid:
+                die("HC_TERMINAL_ID is not set in this shell — start this agent from a Herdr Desktop terminal.")
+            ok, data, out = _herdr_json([HC, "get", "--json", tid])
+            if not ok:
+                die(f"`hc get --json {tid}` failed" + (f": {out.splitlines()[-1]}" if out else ""))
+            status = _hc_status(data) or "unknown"
+            print(f"TERMINAL {tid} agent_status={status}")
+            st, name = lead_name_here()
+            named, line = name_lead(name, st)
+            print(line)
+            if not named:
+                print(f"This terminal is YOU (the lead). Label it:  hc label {tid} orch_lead={name}")
+            print(f"Write `Lead: {name} (<your kind>)` in the plan header, and never prompt this terminal.")
+            return
         try:
             r = subprocess.run([HERDR, "pane", "current"], text=True, capture_output=True, timeout=20)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -16309,9 +16347,10 @@ def lead_kind():
     (calling_agent), else the kind herdr reports for this pane (Antigravity leaves no mark orch knows in its shell,
     but herdr detects it). None when neither can tell."""
     kind = calling_agent()
-    if not kind and os.environ.get("HERDR_PANE_ID"):
+    pane_env = os.environ.get("HC_TERMINAL_ID") if _use_hc() else os.environ.get("HERDR_PANE_ID")
+    if not kind and pane_env:
         with contextlib.suppress(Exception):
-            kind = ((herdr_panes() or {}).get(os.environ["HERDR_PANE_ID"]) or {}).get("kind")
+            kind = ((herdr_panes() or {}).get(pane_env) or {}).get("kind")
     return AGENT_KIND_NAMES.get(kind, kind) if kind else None
 
 

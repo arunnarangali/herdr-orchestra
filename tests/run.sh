@@ -4595,7 +4595,7 @@ def term(address, name=None, state="live", status=None, cwd="/tmp/repo", app=Non
     }
 if cmd == "get":
     name = args[-1]
-    if name in ("gone", "codex-new", "lead"):
+    if name in ("gone", "codex-new", "lead", "other-lead"):
         sys.exit(1)
     if name == "dead":
         print(json.dumps(term("t9", "dead", state="finished", exit_code=0)))
@@ -4673,11 +4673,37 @@ HC_LABEL_FAIL=1 HC="$HC_DIR/hc" HC_TERMINAL_ID="t1" HERDR_PANE_ID="" python3 -c 
 import importlib.machinery, importlib.util
 l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
-ok, msg = m.name_lead(\"lead\")
+ok, msg = m.name_lead(\"other-lead\")
 assert not ok and \"failed\" in msg
-"'
-check "hc backend: orch lead check passes on HC_TERMINAL_ID" '
-HC="$HC_DIR/hc" HC_TERMINAL_ID="t1" HERDR_PANE_ID="" HERDR_ENV="" "$ORCH" lead check | grep -q "OK inside a Herdr Desktop terminal"
+"
+'
+check "hc backend: name_lead guards against collisions and worker terminals" '
+HC="$HC_DIR/hc" HC_TERMINAL_ID="t2" HERDR_PANE_ID="" python3 -c "
+import importlib.machinery, importlib.util
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+ok, msg = m.name_lead(\"lead\")
+assert not ok and \"already has\" in msg
+"
+HC="$HC_DIR/hc" HC_TERMINAL_ID="t7" HERDR_PANE_ID="" python3 -c "
+import importlib.machinery, importlib.util
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+ok, msg = m.name_lead(\"other-lead\", {\"workers\": {\"claude-1\": {}}, \"reviewer\": None})
+assert not ok and \"claude-1\" in msg
+"
+'
+check "hc backend: presence_word treats finished @pane terminal as SHELL ONLY" '
+HC="$HC_DIR/hc" HC_TERMINAL_ID="t1" HERDR_PANE_ID="" python3 -c "
+import importlib.machinery, importlib.util
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+assert m.presence_word({\"workers\": {\"dead\": {\"pane\": \"dead\"}}}, \"dead\") == \"SHELL ONLY\"
+"
+'
+check "hc backend: orch lead check and whoami work on HC_TERMINAL_ID" '
+HC="$HC_DIR/hc" HC_TERMINAL_ID="t1" HERDR_PANE_ID="" HERDR_ENV="" "$ORCH" lead check | grep -q "OK inside a Herdr Desktop terminal" &&
+HC="$HC_DIR/hc" HC_TERMINAL_ID="t1" HERDR_PANE_ID="" HERDR_ENV="" "$ORCH" lead whoami | grep -q "TERMINAL t1"
 '
 check "hc backend: team_up launches with --outlive-parent --no-notify and places via herdr-app terminal.keep" '
 rm -f "$WORK/hc2.log" "$WORK/ha2.log"
