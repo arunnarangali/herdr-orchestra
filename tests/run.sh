@@ -4566,5 +4566,97 @@ ORCH_TIER_WAIT_S=0 timeout 120 "$ORCH" autopilot > "$WORK/tierwait0.log" 2>&1; c
 check "ORCH_TIER_WAIT_S=0 keeps the old way: M96 goes to the free dearer coder at once" '[ $code -eq 0 ] && [ "$(who M96)" = claude-1 ] && ! grep -q "tier: M96 waits" .orchestrate/autopilot.log'
 cd "$WORK" || exit
 
+# --- herdr-core (hc) + Herdr Desktop (herdr-app) backend ---
+HC_DIR="$WORK/fakehc"; mkdir -p "$HC_DIR"
+cat > "$HC_DIR/hc" <<'HCEOF'
+#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("HC_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps(args) + "\n")
+cmd = args[0] if args else ""
+if cmd == "get":
+    name = args[-1]
+    if name in ("gone", "codex-new"):
+        sys.exit(1)
+    if name == "dead":
+        print(json.dumps({"id": "t9", "alive": False, "exit_code": 0}))
+        sys.exit(0)
+    print(json.dumps({"id": "t7", "name": name, "status": "idle", "cwd": "/tmp/repo"}))
+elif cmd == "ls":
+    print(json.dumps({"terminals": [{"id": "t7", "name": "claude-1", "foreground": {"cwd": "/tmp/repo", "kind": "claude"}}]}))
+elif cmd == "read":
+    print("line 1\nagent ready")
+elif cmd == "run":
+    print(json.dumps({"id": "t12", "name": "claude-1"}))
+elif cmd in ("send", "keys", "label"):
+    print("{}")
+else:
+    sys.exit(0)
+HCEOF
+cat > "$HC_DIR/herdr-app" <<'HAEOF'
+#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+log = os.environ.get("HA_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps(args) + "\n")
+if args and args[0] == "ls":
+    print("[]")
+    sys.exit(0)
+print("{}")
+HAEOF
+chmod +x "$HC_DIR/hc" "$HC_DIR/herdr-app"
+check "hc backend: detects HC_TERMINAL_ID, presence, ls, read, send, keys, label, name_lead" '
+HC_LOG="$WORK/hc.log" HA_LOG="$WORK/ha.log" HC="$HC_DIR/hc" HERDR_APP="$HC_DIR/herdr-app" \
+HC_TERMINAL_ID="t1" HERDR_PANE_ID="" python3 -c "
+import importlib.machinery, importlib.util, json, os
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+assert m.backend() == \"hc\"
+assert m.herdr_presence(\"claude-1\") == (\"agent\", \"idle\")
+assert m.herdr_presence(\"dead\") == (\"shell\", None)
+assert m.herdr_presence(\"gone\") == (\"gone\", None)
+assert m.agent_pane(\"claude-1\") == \"t7\"
+assert m.herdr_current_pane() == (\"t1\", True)
+panes = m.herdr_panes()
+assert \"t7\" in panes and panes[\"t7\"][\"cwds\"] == [\"/tmp/repo\"] and panes[\"t7\"][\"kind\"] == \"claude\"
+assert \"agent ready\" in m._agent_read_text(\"claude-1\", 40)
+m.herdr_prompt(\"claude-1\", \"hello\")
+assert m.interrupt({\"workers\": {\"claude-1\": {\"kind\": \"claude\"}}}, \"claude-1\") is not None
+ok, msg = m.name_lead(\"lead\")
+assert ok and \"t1\" in msg
+calls = [json.loads(line) for line in open(os.environ[\"HC_LOG\"])]
+assert any(c[:2] == [\"send\", \"claude-1\"] for c in calls)
+assert any(c[:2] == [\"keys\", \"claude-1\"] for c in calls)
+assert any(c[:2] == [\"label\", \"t1\"] for c in calls)
+"'
+check "hc backend: team_up launches with --outlive-parent and places via herdr-app terminal.keep" '
+rm -f "$WORK/hc2.log" "$WORK/ha2.log"
+HC_LOG="$WORK/hc2.log" HA_LOG="$WORK/ha2.log" HC="$HC_DIR/hc" HERDR_APP="$HC_DIR/herdr-app" \
+HC_TERMINAL_ID="t1" HERDR_PANE_ID="" python3 -c "
+import importlib.machinery, importlib.util, json, os, pathlib, tempfile
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+d = tempfile.mkdtemp()
+st = {\"workers\": {\"codex-new\": {\"kind\": \"claude\", \"dir\": d}}, \"reviewer\": None, \"tasks\": {}}
+reg = {\"claude\": {\"binary\": \"claude\", \"base_args\": [], \"herdr_detect\": True}}
+m._team_up_hc(st, [], [(\"codex-new\", st[\"workers\"][\"codex-new\"], d)], reg, False)
+hc_calls = [json.loads(line) for line in open(os.environ[\"HC_LOG\"])]
+ha_calls = [json.loads(line) for line in open(os.environ[\"HA_LOG\"])]
+assert any(c[0] == \"run\" and \"--outlive-parent\" in c and \"--bg\" in c and \"codex-new\" in c for c in hc_calls), hc_calls
+assert any(c[:2] == [\"do\", \"terminal.keep\"] and \"t12\" in c[2] for c in ha_calls), ha_calls
+"'
+check "herdr backend remains default when HC_TERMINAL_ID is unset" '
+env -u HC_TERMINAL_ID -u ORCH_BACKEND python3 -c "
+import importlib.machinery, importlib.util
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+assert m.backend() == \"herdr\"
+"'
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
