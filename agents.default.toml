@@ -120,7 +120,7 @@ commands_from = "opencode-commands"
 invoke = "/orch-plan <feature>"
 verified = true
 project_skills_reads = [".opencode/skills", ".claude/skills", ".agents/skills"]
-notes = "Reads ~/.agents/skills and ~/.claude/skills, so only its slash commands are installed."
+notes = "Reads ~/.agents/skills and ~/.claude/skills, so only its slash commands are installed. orch checks `opencode --help` before passing --model (OpenCode 2.6.7's TUI rejects it, while 1.x accepts it)."
 
 [hermes]
 binary = "hermes"

@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.63.13] - 2026-12-29
+
+**OpenCode panes no longer crash on launch when `--model` is unsupported (fixes #120).** OpenCode 2.6.7's top-level TUI rejects `--model` (only `opencode run --model` accepts it), while older 1.x versions accept it. Previously, `orch` always passed `--model`, causing every model-assigned OpenCode 2.6.7 pane to exit immediately with status 1.
+
+- **Auto-detect `model_flag` support from `<binary> --help`:** before passing `model_flag` (for example `--model`), `orch` checks the installed tool's `--help` output (cached per process). When the flag is missing — like on OpenCode 2.6.7 — `orch team up` and `orch team` omit `--model` and print a note to pick the model inside the tool, and `orch agents launch` explains why. Older versions that still list `--model` (like OpenCode 1.19.6) keep working automatically.
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.12] - 2026-12-23
 
 **Autopilot notifies the lead when the baseline check fails before any work.** Previously, autopilot logged the failure to `.orchestrate/autopilot.log` and exited with code 3 without recording a lead event or waking the lead.

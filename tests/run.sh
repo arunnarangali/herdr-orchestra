@@ -628,6 +628,17 @@ check "models show prints the evidence" '"$ORCH" models show opus | qgrep -q "ev
 check "launch --model builds the command" '[ "$("$ORCH" agents launch claude --model haiku)" = "claude --permission-mode acceptEdits --model haiku" ]'
 check "launch --model refuses a denied model" '! "$ORCH" agents launch claude --model fable >/dev/null 2>&1'
 check "launch --model says when a kind has no model flag" 'grep -q "no \`model_flag\`" <<<"$("$ORCH" agents launch amp --model x 2>&1)"'
+mkdir -p "$WORK/oc267" "$WORK/oc119"
+printf '#!/bin/sh\n[ "$1" = --help ] && echo "FLAGS:\n  --standalone\n  --server"\nexit 0\n' > "$WORK/oc267/opencode"; chmod +x "$WORK/oc267/opencode"
+printf '#!/bin/sh\n[ "$1" = --help ] && echo "Options:\n  -m, --model  model to use"\nexit 0\n' > "$WORK/oc119/opencode"; chmod +x "$WORK/oc119/opencode"
+check "launch --model detects when opencode --help lacks --model (2.6.7)" 'grep -q "does not support \`--model\`" <<<"$(PATH="$WORK/oc267:$PATH" "$ORCH" agents launch opencode --model x 2>&1)"'
+check "launch --model keeps --model when opencode --help lists it (1.x)" '[ "$(PATH="$WORK/oc119:$PATH" "$ORCH" agents launch opencode --model x)" = "opencode --model x" ]'
+check "launch_cmd with strict=False drops --model when opencode --help lacks it" 'PATH="$WORK/oc267:$PATH" python3 -c "
+import importlib.machinery, importlib.util
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\"); m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+reg = m.registry()
+assert m.launch_cmd(\"opencode\", reg[\"opencode\"], \"anthropic/claude-sonnet-4\", strict=False) == \"opencode\"
+"'
 printf '[models.my-local]\nkinds = ["opencode"]\ntier = "high"\nreasoning = 2\n[policy]\ndeny = ["*fable*", "sonnet"]\n' > "$ORCH_MODELS_FILE"
 check "user models.toml adds a model; a high tier needs the reasoning for it" '"$ORCH" models check my-local | qgrep -q "tier small"'
 check "user models.toml can change the policy" 'grep -q DENIED <<<"$("$ORCH" models check sonnet 2>&1)" && "$ORCH" models check gpt-6-astra-light | qgrep -q UNRATED'
