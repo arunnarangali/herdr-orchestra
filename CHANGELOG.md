@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.64.0] - 2026-12-29
+
+**Added Herdr Desktop (`herdr-app` + `hc`) backend support.** `orch` now detects when it is running inside a Herdr Desktop / `herdr-core` terminal (`HC_TERMINAL_ID` set without `HERDR_PANE_ID`, or `ORCH_BACKEND=hc`) and uses `hc` for agent lifecycle and `herdr-app` for desktop pane placement. Classic terminal `herdr` remains the default with no change in behavior.
+
+- **`hc` backend operations:** agent status/presence (`hc get --json`), output reads (`hc read`), prompts and raw sends (`hc send`), interrupt keys (`hc keys`), pane/terminal listing (`hc ls --json`), labeling (`hc label`), and lead terminal identification (`HC_TERMINAL_ID`).
+- **`orch team up` on `hc` + `herdr-app`:** starts missing agents with `hc run --bg --outlive-parent --name <name> --cwd <dir>` so coders survive if the lead pane restarts. When a Herdr Desktop window is open (`herdr-app ls` succeeds), `orch` also places each launched terminal into the window via `herdr-app do terminal.keep` (first as a new `"tab"`, then `"right"`).
+
+Token cost: no text sent to any agent changed.
+
 ## [6.63.13] - 2026-12-29
 
 **OpenCode panes no longer crash on launch when `--model` is unsupported (fixes #120).** OpenCode 2.6.7's top-level TUI rejects `--model` (only `opencode run --model` accepts it), while older 1.x versions accept it. Previously, `orch` always passed `--model`, causing every model-assigned OpenCode 2.6.7 pane to exit immediately with status 1.
