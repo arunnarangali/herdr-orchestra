@@ -15186,8 +15186,8 @@ def cmd_transfer(args):
                 txt = _transfer_read_preview(target)
             finally:
                 with lock:
-                    preview_pending.discard(target)
                     if gen == refresh_gen[0]:
+                        preview_pending.discard(target)
                         preview_cache[target] = txt
                         dirty_preview[0] = True
 
