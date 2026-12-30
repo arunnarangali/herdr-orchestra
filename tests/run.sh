@@ -4733,16 +4733,26 @@ assert m.backend() == \"herdr\"
 
 check "orch transfer: ANSI clipper, workspace rows, self-handoff guard, prompt, lines cycle, and plugin files" '
 python3 -c "
-import importlib.machinery, importlib.util, json, os, tempfile, tomllib
+import importlib.machinery, importlib.util, json, os, stat, subprocess, tempfile, tomllib
+from unittest.mock import patch
 l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
 
-# 24-bit truecolor ANSI clipper keeps RGB sequence and clips visible width
+# 24-bit truecolor ANSI clipper keeps RGB sequence, handles OSC/tabs/CR, and clips visible width
 rgb = \"\x1b[38;2;100;180;255m\x1b[48;2;10;20;30mhello world\x1b[0m\"
 clipped = m._transfer_clip_ansi(rgb, 5)
 assert \"\x1b[38;2;100;180;255m\" in clipped and \"\x1b[48;2;10;20;30m\" in clipped
 assert m._transfer_strip_ansi(clipped) == \"hello\"
 assert clipped.endswith(\"\x1b[0m\")
+osc = \"\x1b]8;;https://example.com\x07link\x1b]8;;\x07\"
+assert m._transfer_strip_ansi(m._transfer_clip_ansi(osc, 10)) == \"link\"
+assert m._transfer_strip_ansi(m._transfer_clip_ansi(\"old\rnew\", 10)) == \"new\"
+assert m._transfer_strip_ansi(m._transfer_clip_ansi(\"a\tb\", 10)) == \"a   b\"
+
+# selected-row highlight preserves background across inner resets and padding
+padded = m._transfer_pad_ansi(\"\x1b[1;33m>\x1b[0m hi\", 10, bg=\"48;5;236\")
+assert padded.startswith(\"\x1b[48;5;236m\") and \"\x1b[0;48;5;236m\" in padded and padded.endswith(\"\x1b[0m\")
+assert len(m._transfer_strip_ansi(padded)) == 10
 
 # line preset cycling
 assert m._transfer_cycle_lines(500) == 1000
@@ -4764,18 +4774,46 @@ assert m._transfer_next_selectable(rows, 2, -1) == 2
 p = m._transfer_build_prompt(\"/tmp/x.txt\", 42, \"w1:p1\", \"agy\", note=\"run tests\")
 assert \"/tmp/x.txt (42 lines)\" in p and \"w1:p1, agy\" in p and \"run tests\" in p
 
-# render truecolor frame in both wide and narrow sizes
+# render truecolor frame in wide, narrow, and confirm (with working warning)
 frame_w = m.render_transfer(agents, rows, 2, agents[0], None, \"target\", rgb, 2000, 120, 24)
 frame_n = m.render_transfer(agents, rows, 2, agents[0], None, \"target\", rgb, 2000, 80, 24)
-assert len(frame_w) == 24 and len(frame_n) == 24
+frame_c = m.render_transfer(agents, rows, 2, agents[0], agents[1], \"confirm\", \"\", 2000, 100, 24, note=\"please finish\")
+assert len(frame_w) == 24 and len(frame_n) == 24 and len(frame_c) == 24
 assert \"Lines: 2000\" in \"\n\".join(frame_w) and \"[SOURCE]\" in \"\n\".join(frame_w)
+assert \"WARN:\" in \"\n\".join(frame_c) and \"working\" in \"\n\".join(frame_c)
 
-# self-handoff guard
+# _transfer_write_file: 0600 permissions, collision-free, accurate line count
+td = tempfile.mkdtemp()
 try:
-    m._transfer_send(agents[0], agents[0], 2000)
-    raise AssertionError(\"should reject self-handoff\")
-except RuntimeError as e:
-    assert \"same agent\" in str(e)
+    p1, c1 = m._transfer_write_file(\"w1:p1\", \"line1\nline2\", tmp_dir=td)
+    p2, c2 = m._transfer_write_file(\"w1:p1\", \"line1\nline2\", tmp_dir=td)
+    assert p1 != p2 and c1 == 2 and c2 == 2
+    assert stat.S_IMODE(os.stat(p1).st_mode) == 0o600
+    # self-handoff guard (both id and pane_id)
+    try:
+        m._transfer_send(agents[0], agents[0], 2000, tmp_dir=td)
+        raise AssertionError(\"should reject self-handoff\")
+    except RuntimeError as e:
+        assert \"same agent\" in str(e)
+    # empty context guard
+    with patch.object(m, \"_transfer_read_context\", return_value=\"\"):
+        try:
+            m._transfer_send(agents[0], agents[1], 2000, tmp_dir=td)
+            raise AssertionError(\"should reject empty context\")
+        except RuntimeError as e:
+            assert \"no output\" in str(e)
+    # happy path
+    fake_ok = subprocess.CompletedProcess([\"herdr\"], 0, \"\", \"\")
+    with patch.object(m, \"_transfer_read_context\", return_value=\"ctx line\"), \
+         patch.object(m.subprocess, \"run\", return_value=fake_ok) as mrun:
+        hp, hc, sid, did = m._transfer_send(agents[0], agents[1], 2000, note=\"hi\", tmp_dir=td)
+        assert hc == 1 and sid == \"w1:p1\" and did == \"w1:p2\" and os.path.isfile(hp)
+        assert \"hi\" in mrun.call_args[0][0][-1]
+    # preview timeout error is caught cleanly
+    with patch.object(m.subprocess, \"run\", side_effect=subprocess.TimeoutExpired(\"herdr\", 1)):
+        assert \"Unable to read preview\" in m._transfer_read_preview(\"w1:p1\")
+finally:
+    import shutil as _sh; _sh.rmtree(td, ignore_errors=True)
 
 # plugin manifest and desktop app mod
 with open(\"$ROOT/view/herdr-plugin/herdr-plugin.toml\", \"rb\") as f:
@@ -4790,7 +4828,7 @@ assert os.access(\"$ROOT/view/herdr-plugin/transfer.sh\", os.X_OK)
 assert os.access(\"$ROOT/view/herdr-plugin/open-transfer.sh\", os.X_OK)
 "'
 
-check "orch transfer: --once works outside a git repo and transfer key writes prefix+t" '
+check "orch transfer: --once works outside a git repo (herdr + hc), validates --lines, transfer key writes prefix+t" '
 TD=$(mktemp -d)
 cat > "$TD/herdr" <<'"'"'EOF'"'"'
 #!/bin/sh
@@ -4803,9 +4841,21 @@ if [ "$1" = "server" ] && [ "$2" = "reload-config" ]; then
 fi
 exit 0
 EOF
-chmod +x "$TD/herdr"
+cat > "$TD/hc" <<'"'"'EOF'"'"'
+#!/bin/sh
+if [ "$1" = "ls" ]; then
+  echo '"'"'{"terminals":[{"address":"t7","cwd":"/tmp/appdemo","status":{"state":"idle","app":"pi"},"labels":{"orch_kind":"pi"}}]}'"'"'
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$TD/herdr" "$TD/hc"
 out=$(cd "$TD" && PATH="$TD:$PATH" HERDR_ENV=1 "$ORCH" transfer --once --lines 5000)
 echo "$out" | grep -q "default capture: 5000 lines" && echo "$out" | grep -q "demo (w1)" && echo "$out" | grep -q "w1:p1"
+outhc=$(cd "$TD" && PATH="$TD:$PATH" HC="$TD/hc" HC_TERMINAL_ID="t1" HERDR_ENV="" HERDR_PANE_ID="" "$ORCH" transfer --once)
+echo "$outhc" | grep -q "appdemo (hc)" && echo "$outhc" | grep -q "t7"
+! (cd "$TD" && PATH="$TD:$PATH" HERDR_ENV=1 "$ORCH" transfer --lines 0 >/dev/null 2>&1)
+! (cd "$TD" && PATH="$TD:$PATH" HERDR_ENV=1 "$ORCH" transfer --lines abc >/dev/null 2>&1)
 outk=$(cd "$TD" && XDG_CONFIG_HOME="$TD/cfg" PATH="$TD:$PATH" "$ORCH" transfer key)
 grep -q "herdr-orchestra.board.transfer" "$TD/cfg/herdr/config.toml" && grep -q "prefix+t" "$TD/cfg/herdr/config.toml"
 rm -rf "$TD"

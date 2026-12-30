@@ -6,7 +6,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { hc, run, props, focused, spaces, theme, openOverlay, closeOverlay, checking } from "herdr";
 
-const TRANSFER = 'if command -v orch >/dev/null 2>&1; then exec orch transfer; else exec "$HOME/.local/bin/orch" transfer; fi';
+const TRANSFER = 'if command -v orch >/dev/null 2>&1; then orch transfer; else "$HOME/.local/bin/orch" transfer; fi; code=$?; if [ "$code" -ne 0 ]; then printf "\\norch transfer exited (%s). Press Enter to close." "$code"; read _ 2>/dev/null || sleep 15; fi';
 
 export default class OrchTransfer extends View {
   init(_props, cx) {
