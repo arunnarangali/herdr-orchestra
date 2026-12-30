@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.65.0] - 2026-12-30
+
+**Added `orch transfer` — a zero-dependency truecolor TUI to hand off context between any two live Herdr agents.** Works across `agy`, `pi`, `claude`, `codex`, `opencode`, `kimi`, and any other agent Herdr recognizes, both in classic terminal Herdr (popup via `prefix+t`) and in the Herdr Desktop app (`herdr-app`).
+
+- **File-based handoff:** captures up to `--lines N` (default `2000`; press `l` in the TUI to cycle `500`, `1000`, `2000`, `5000`, `10000`) to a timestamped `/tmp/orch-transfer-*.txt` file and sends a short pointer prompt with the line count instead of pasting raw scrollback.
+- **24-bit truecolor preview without external packages:** passes Herdr's raw `--ansi` RGB foreground/background sequences through an ANSI-aware clipper off the UI thread so moving between agents stays responsive.
+- **Safer 2-step flow + confirm:** groups agents by workspace, disables `[SOURCE]` in Step 2 (no self-handoff), warns if the target is `working` or `blocked`, and lets you add an optional note before sending.
+- **Plugin & desktop app integration:** adds the `transfer` popup pane/action to `view/herdr-plugin/` (bind with `orch transfer key`, default `prefix+t`) and `view/herdr-app-mod/orch-transfer/` (installed with `orch view app link`, palette entry `"orch: context transfer"`).
+
+Token cost: no text sent to any agent changed.
+
 ## [6.64.0] - 2026-12-29
 
 **Added Herdr Desktop (`herdr-app` + `hc`) backend support.** `orch` now detects when it is running inside a Herdr Desktop / `herdr-core` terminal (`HC_TERMINAL_ID` set without `HERDR_PANE_ID`, or `ORCH_BACKEND=hc`) and uses `hc` for agent lifecycle and `herdr-app` for desktop pane placement. Classic terminal `herdr` remains the default with no change in behavior.
