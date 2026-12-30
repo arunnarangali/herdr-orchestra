@@ -14739,24 +14739,34 @@ TRANSFER_AGENT_STYLES = {
     "opencode": ("OPENCODE", "96"),
     "kimi": ("KIMI", "95"),
 }
-_TRANSFER_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_TRANSFER_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 def _transfer_strip_ansi(s):
     return _TRANSFER_ANSI_RE.sub("", s)
 
 
+def _transfer_clean_line(line):
+    """Normalize carriage returns (keep final overwritten segment) and expand tabs."""
+    if "\r" in line:
+        line = line.split("\r")[-1]
+    if "\t" in line:
+        line = line.expandtabs(4)
+    return line
+
+
 def _transfer_char_width(ch):
     import unicodedata
-    if unicodedata.combining(ch):
+    if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
         return 0
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
 def _transfer_clip_ansi(line, max_cols):
-    """Clip a line containing 24-bit/256-color ANSI escapes to max_cols visible columns without breaking colors."""
+    """Clip a line containing 24-bit/256-color ANSI/OSC escapes to max_cols visible columns without breaking colors."""
     if max_cols <= 0:
         return ""
+    line = _transfer_clean_line(line)
     out, col, i, has_ansi = [], 0, 0, False
     n = len(line)
     while i < n:
@@ -14778,13 +14788,18 @@ def _transfer_clip_ansi(line, max_cols):
     return "".join(out)
 
 
-def _transfer_pad_ansi(line, width):
-    """Clip or right-pad an ANSI string to an exact visible width."""
+def _transfer_pad_ansi(line, width, bg=None):
+    """Clip or right-pad an ANSI string to an exact visible width. When bg is given (e.g. '48;5;236'), keep that
+    background across inner resets and trailing padding, ending once with \\x1b[0m."""
     clipped = _transfer_clip_ansi(line, width)
     vis = sum(_transfer_char_width(c) for c in _transfer_strip_ansi(clipped))
-    if vis < width:
-        clipped += " " * (width - vis)
-    return clipped
+    pad = " " * max(0, width - vis)
+    if bg:
+        if clipped.endswith("\x1b[0m"):
+            clipped = clipped[:-4]
+        clipped = clipped.replace("\x1b[0m", f"\x1b[0;{bg}m")
+        return f"\x1b[{bg}m{clipped}{pad}\x1b[0m"
+    return clipped + pad
 
 
 def _transfer_agent_target(agent):
@@ -14813,7 +14828,34 @@ def _transfer_agent_summary(agent):
 
 
 def _transfer_list_agents():
-    """Return live agents from `herdr agent list`, sorted by (workspace_id, pane_id)."""
+    """Return live agents from `herdr agent list` (or `hc ls --json`), sorted by (workspace_id, pane_id)."""
+    if _use_hc():
+        r = subprocess.run([HC, "ls", "--json"], text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout).strip() or f"hc ls failed ({r.returncode})")
+        data = json.loads(r.stdout or "{}")
+        items = data.get("terminals") if isinstance(data, dict) else data
+        agents = []
+        for d in items or []:
+            if not isinstance(d, dict) or _hc_shell_only(d):
+                continue
+            tid = _hc_tid(d)
+            if not tid:
+                continue
+            fg = d.get("foreground") if isinstance(d.get("foreground"), dict) else {}
+            labels = d.get("labels") if isinstance(d.get("labels"), dict) else {}
+            kind = _hc_kind(d) or "agent"
+            cwd = fg.get("cwd") or d.get("cwd") or ""
+            title = labels.get("orch_name") or labels.get("orch_lead") or fg.get("name") or d.get("title") or kind
+            agents.append({
+                "agent": kind,
+                "pane_id": tid,
+                "workspace_id": str(d.get("space") or d.get("workspace") or "hc"),
+                "cwd": cwd,
+                "terminal_title_stripped": title,
+                "agent_status": _hc_status(d) or "idle",
+            })
+        return sorted(agents, key=lambda a: (str(a.get("workspace_id") or ""), str(a.get("pane_id") or "")))
     r = subprocess.run([HERDR, "agent", "list"], text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout).strip() or f"herdr agent list failed ({r.returncode})")
@@ -14829,18 +14871,23 @@ def _transfer_list_agents():
 
 
 def _transfer_read_preview(target):
-    r = subprocess.run([HERDR, "agent", "read", target, "--source", "visible", "--ansi", "--lines", "80"],
-                       text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+    cmd = ([HC, "read", "--lines", "80", target] if _use_hc()
+           else [HERDR, "agent", "read", target, "--source", "visible", "--ansi", "--lines", "80"])
+    try:
+        r = subprocess.run(cmd, text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return "(Unable to read preview)"
     if r.returncode != 0:
         return "(Unable to read preview)"
     return r.stdout.rstrip() or "(No output yet)"
 
 
 def _transfer_read_context(target, lines):
-    r = subprocess.run([HERDR, "agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines)],
-                       text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+    cmd = ([HC, "read", "--lines", str(lines), target] if _use_hc()
+           else [HERDR, "agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines)])
+    r = subprocess.run(cmd, text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
     if r.returncode != 0:
-        raise RuntimeError((r.stderr or r.stdout).strip() or f"herdr agent read failed ({r.returncode})")
+        raise RuntimeError((r.stderr or r.stdout).strip() or f"agent read failed ({r.returncode})")
     return r.stdout.strip()
 
 
@@ -14853,11 +14900,20 @@ def _transfer_build_prompt(path, line_count, src_id, src_kind, note=""):
 
 
 def _transfer_write_file(src_id, context, tmp_dir="/tmp"):
+    import tempfile
     safe_id = src_id.replace(":", "_").replace("/", "_")
     ts = time.strftime("%Y%m%d-%H%M%S")
-    path = os.path.join(tmp_dir, f"orch-transfer-{safe_id}-{ts}.txt")
-    with open(path, "w", encoding="utf-8") as f:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix=f"orch-transfer-{safe_id}-{ts}-",
+        suffix=".txt",
+        dir=tmp_dir,
+        delete=False,
+    ) as f:
         f.write(context)
+        path = f.name
+    os.chmod(path, 0o600)
     line_count = len(context.splitlines()) if context else 0
     return path, line_count
 
@@ -14865,17 +14921,22 @@ def _transfer_write_file(src_id, context, tmp_dir="/tmp"):
 def _transfer_send(src, dst, lines, note="", tmp_dir="/tmp"):
     src_id = _transfer_agent_target(src)
     dst_id = _transfer_agent_target(dst)
+    src_pane = str(src.get("pane_id") or "")
+    dst_pane = str(dst.get("pane_id") or "")
     if not src_id or not dst_id:
         raise RuntimeError("Source or target agent has no pane ID")
-    if src_id == dst_id:
+    if src_id == dst_id or (src_pane and dst_pane and src_pane == dst_pane):
         raise RuntimeError("Source and target cannot be the same agent")
     context = _transfer_read_context(src_id, lines)
+    if not context:
+        raise RuntimeError("Source agent has no output to transfer")
     path, line_count = _transfer_write_file(src_id, context, tmp_dir=tmp_dir)
     prompt = _transfer_build_prompt(path, line_count, src_id, _transfer_agent_kind(src), note=note)
-    r = subprocess.run([HERDR, "agent", "prompt", dst_id, prompt],
-                       text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+    cmd = ([HC, "send", dst_id, prompt] if _use_hc()
+           else [HERDR, "agent", "prompt", dst_id, prompt])
+    r = subprocess.run(cmd, text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
     if r.returncode != 0:
-        raise RuntimeError((r.stderr or r.stdout).strip() or f"herdr agent prompt failed ({r.returncode})")
+        raise RuntimeError((r.stderr or r.stdout).strip() or f"agent prompt failed ({r.returncode})")
     return path, line_count, src_id, dst_id
 
 
@@ -14969,7 +15030,7 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
         foot_top = _transfer_pad_ansi(f" \x1b[1;31mError:{R} {error}", cols)
     elif step == "confirm":
         foot_top = _transfer_pad_ansi(
-            " \x1b[2m[Enter] send  [Backspace] edit note  [l] lines  [b/Esc] back  [q] quit\x1b[0m", cols)
+            " \x1b[2m[Enter] send  [Backspace] edit note  [Ctrl+L] lines  [Esc] back\x1b[0m", cols)
     elif step == "target":
         foot_top = _transfer_pad_ansi(
             " \x1b[2m[↑/↓ j/k] move  [Enter] select  [l] lines  [b] back  [r] refresh  [q/Esc] quit\x1b[0m", cols)
@@ -14985,6 +15046,8 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
         warn = ""
         if st_dst in ("working", "blocked"):
             warn = f"\x1b[1;33mWARN:{R} target is currently \x1b[1;{_transfer_status_code(st_dst)}m{st_dst}{R}."
+        note_avail = max(10, cols - 20)
+        shown_note = note if len(note) <= note_avail else "…" + note[-(note_avail - 1):]
         card = [
             "",
             f"  \x1b[1;32mFROM:\x1b[0m  {_transfer_agent_summary(src)}",
@@ -14995,7 +15058,7 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
         if warn:
             card += [f"  {warn}", ""]
         card += [
-            f"  \x1b[1mOptional note:\x1b[0m {note}\x1b[7m \x1b[0m",
+            f"  \x1b[1mOptional note:\x1b[0m {shown_note}\x1b[7m \x1b[0m",
             "  \x1b[2m(type extra instructions to append to the handoff prompt, or press Enter to send)\x1b[0m",
         ]
         for i in range(body_h):
@@ -15032,7 +15095,7 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
                                f"{title[:title_max]:<{title_max}} \x1b[2m{pane_id:<7}\x1b[0m "
                                f"\x1b[{sc}m{status}\x1b[0m")
                     if is_sel:
-                        row_txt = "\x1b[48;5;236m" + _transfer_pad_ansi(row_txt, list_w) + "\x1b[0m"
+                        row_txt = _transfer_pad_ansi(row_txt, list_w, bg="48;5;236")
                     else:
                         row_txt = _transfer_pad_ansi(row_txt, list_w)
                     list_lines.append(row_txt)
@@ -15084,8 +15147,9 @@ def cmd_transfer(args):
         except (IndexError, ValueError):
             die("usage: orch transfer [--lines <positive-number>] [--once]")
     once = "--once" in args or not (sys.stdout.isatty() and sys.stdin.isatty())
-    if os.environ.get("HERDR_ENV") != "1":
-        die("HERDR_ENV is not 1. Run `orch transfer` inside a Herdr-managed pane.")
+    in_hc = _use_hc() and bool(os.environ.get("HC_TERMINAL_ID"))
+    if os.environ.get("HERDR_ENV") != "1" and not in_hc:
+        die("HERDR_ENV is not 1 (and HC_TERMINAL_ID is unset). Run `orch transfer` inside Herdr or Herdr Desktop.")
     try:
         agents = _transfer_list_agents()
     except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError) as e:
@@ -15105,6 +15169,7 @@ def cmd_transfer(args):
     preview_cache = {}
     preview_pending = set()
     dirty_preview = [False]
+    refresh_gen = [0]
 
     def request_preview(target):
         if not target:
@@ -15113,13 +15178,18 @@ def cmd_transfer(args):
             if target in preview_cache or target in preview_pending:
                 return
             preview_pending.add(target)
+            gen = refresh_gen[0]
 
         def _fetch():
-            txt = _transfer_read_preview(target)
-            with lock:
-                preview_cache[target] = txt
-                preview_pending.discard(target)
-                dirty_preview[0] = True
+            txt = "(Unable to read preview)"
+            try:
+                txt = _transfer_read_preview(target)
+            finally:
+                with lock:
+                    preview_pending.discard(target)
+                    if gen == refresh_gen[0]:
+                        preview_cache[target] = txt
+                        dirty_preview[0] = True
 
         threading.Thread(target=_fetch, daemon=True).start()
 
@@ -15134,20 +15204,42 @@ def cmd_transfer(args):
     exit_msg = ""
 
     def read_key():
-        ch = os.read(fd, 1)
-        if not ch:
-            return ""
-        s = ch.decode("utf-8", errors="ignore")
-        if s == "\x1b":
+        b0 = os.read(fd, 1)
+        if not b0:
+            return None
+        first = b0[0]
+        if first == 0x1B:
             if select.select([fd], [], [], 0.03)[0]:
-                seq = os.read(fd, 2).decode("utf-8", errors="ignore")
-                if seq == "[A":
-                    return "UP"
-                if seq == "[B":
-                    return "DOWN"
+                nxt = os.read(fd, 1)
+                if nxt == b"[":
+                    seq = bytearray()
+                    while len(seq) < 16 and select.select([fd], [], [], 0.02)[0]:
+                        c = os.read(fd, 1)
+                        if not c:
+                            break
+                        seq.extend(c)
+                        if 0x40 <= c[0] <= 0x7E:
+                            break
+                    if seq == b"A":
+                        return "UP"
+                    if seq == b"B":
+                        return "DOWN"
+                    return ""
                 return ""
             return "ESC"
-        return s
+        # Read complete multi-byte UTF-8 sequence when leading byte indicates >1 byte
+        need = 0
+        if (first & 0xE0) == 0xC0:
+            need = 1
+        elif (first & 0xF0) == 0xE0:
+            need = 2
+        elif (first & 0xF8) == 0xF0:
+            need = 3
+        buf = bytearray(b0)
+        for _ in range(need):
+            if select.select([fd], [], [], 0.02)[0]:
+                buf.extend(os.read(fd, 1))
+        return buf.decode("utf-8", errors="ignore")
 
     try:
         tty.setcbreak(fd, termios.TCSANOW)
@@ -15180,14 +15272,16 @@ def cmd_transfer(args):
             if not ready:
                 continue
             key = read_key()
+            if key is None:
+                break
             if not key:
                 continue
             error = ""
             if step == "confirm":
-                if key in ("q", "Q") and not note:
-                    break
-                if key in ("ESC", "b") and (key == "ESC" or not note):
+                if key == "ESC":
                     step, dst, note = "target", None, ""
+                elif key == "\x0c":
+                    lines_limit = _transfer_cycle_lines(lines_limit)
                 elif key in ("\x7f", "\b"):
                     note = note[:-1]
                 elif key in ("\r", "\n"):
@@ -15197,8 +15291,6 @@ def cmd_transfer(args):
                         break
                     except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
                         error = str(e)
-                elif key == "l" and not note:
-                    lines_limit = _transfer_cycle_lines(lines_limit)
                 elif len(key) == 1 and key.isprintable():
                     note += key
                 redraw = True
@@ -15216,7 +15308,9 @@ def cmd_transfer(args):
                 try:
                     agents = _transfer_list_agents()
                     with lock:
+                        refresh_gen[0] += 1
                         preview_cache.clear()
+                        preview_pending.clear()
                     src_pane = src.get("pane_id") if src else None
                     rows = _transfer_build_rows(agents, src_pane=src_pane)
                     sel = _transfer_first_selectable(rows)
