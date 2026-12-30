@@ -4731,5 +4731,85 @@ m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\
 assert m.backend() == \"herdr\"
 "'
 
+check "orch transfer: ANSI clipper, workspace rows, self-handoff guard, prompt, lines cycle, and plugin files" '
+python3 -c "
+import importlib.machinery, importlib.util, json, os, tempfile, tomllib
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+
+# 24-bit truecolor ANSI clipper keeps RGB sequence and clips visible width
+rgb = \"\x1b[38;2;100;180;255m\x1b[48;2;10;20;30mhello world\x1b[0m\"
+clipped = m._transfer_clip_ansi(rgb, 5)
+assert \"\x1b[38;2;100;180;255m\" in clipped and \"\x1b[48;2;10;20;30m\" in clipped
+assert m._transfer_strip_ansi(clipped) == \"hello\"
+assert clipped.endswith(\"\x1b[0m\")
+
+# line preset cycling
+assert m._transfer_cycle_lines(500) == 1000
+assert m._transfer_cycle_lines(2000) == 5000
+assert m._transfer_cycle_lines(10000) == 500
+
+# workspace grouping and skipping [SOURCE] + headers
+agents = [
+    {\"agent\": \"agy\", \"pane_id\": \"w1:p1\", \"workspace_id\": \"w1\", \"cwd\": \"/tmp/alpha\", \"agent_status\": \"idle\"},
+    {\"agent\": \"pi\", \"pane_id\": \"w1:p2\", \"workspace_id\": \"w1\", \"cwd\": \"/tmp/alpha\", \"agent_status\": \"working\"},
+]
+rows = m._transfer_build_rows(agents, src_pane=\"w1:p1\")
+assert [r[0] for r in rows] == [\"ws\", \"agent\", \"agent\"]
+assert rows[1][2] is True and rows[2][2] is False
+assert m._transfer_first_selectable(rows) == 2
+assert m._transfer_next_selectable(rows, 2, -1) == 2
+
+# prompt formatting
+p = m._transfer_build_prompt(\"/tmp/x.txt\", 42, \"w1:p1\", \"agy\", note=\"run tests\")
+assert \"/tmp/x.txt (42 lines)\" in p and \"w1:p1, agy\" in p and \"run tests\" in p
+
+# render truecolor frame in both wide and narrow sizes
+frame_w = m.render_transfer(agents, rows, 2, agents[0], None, \"target\", rgb, 2000, 120, 24)
+frame_n = m.render_transfer(agents, rows, 2, agents[0], None, \"target\", rgb, 2000, 80, 24)
+assert len(frame_w) == 24 and len(frame_n) == 24
+assert \"Lines: 2000\" in \"\n\".join(frame_w) and \"[SOURCE]\" in \"\n\".join(frame_w)
+
+# self-handoff guard
+try:
+    m._transfer_send(agents[0], agents[0], 2000)
+    raise AssertionError(\"should reject self-handoff\")
+except RuntimeError as e:
+    assert \"same agent\" in str(e)
+
+# plugin manifest and desktop app mod
+with open(\"$ROOT/view/herdr-plugin/herdr-plugin.toml\", \"rb\") as f:
+    plug = tomllib.load(f)
+assert any(a[\"id\"] == \"transfer\" for a in plug[\"actions\"])
+assert any(p[\"id\"] == \"transfer\" and p[\"placement\"] == \"popup\" for p in plug[\"panes\"])
+with open(\"$ROOT/view/herdr-app-mod/orch-transfer/mod.json\") as f:
+    mod = json.load(f)
+assert mod[\"palette\"][0][\"args\"][\"name\"] == \"orch-transfer\"
+assert os.path.isfile(\"$ROOT/view/herdr-app-mod/orch-transfer/main.js\")
+assert os.access(\"$ROOT/view/herdr-plugin/transfer.sh\", os.X_OK)
+assert os.access(\"$ROOT/view/herdr-plugin/open-transfer.sh\", os.X_OK)
+"'
+
+check "orch transfer: --once works outside a git repo and transfer key writes prefix+t" '
+TD=$(mktemp -d)
+cat > "$TD/herdr" <<'"'"'EOF'"'"'
+#!/bin/sh
+if [ "$1" = "agent" ] && [ "$2" = "list" ]; then
+  echo '"'"'{"result":{"agents":[{"agent":"agy","pane_id":"w1:p1","workspace_id":"w1","cwd":"/tmp/demo","terminal_title_stripped":"agy","agent_status":"idle"}]}}'"'"'
+  exit 0
+fi
+if [ "$1" = "server" ] && [ "$2" = "reload-config" ]; then
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$TD/herdr"
+out=$(cd "$TD" && PATH="$TD:$PATH" HERDR_ENV=1 "$ORCH" transfer --once --lines 5000)
+echo "$out" | grep -q "default capture: 5000 lines" && echo "$out" | grep -q "demo (w1)" && echo "$out" | grep -q "w1:p1"
+outk=$(cd "$TD" && XDG_CONFIG_HOME="$TD/cfg" PATH="$TD:$PATH" "$ORCH" transfer key)
+grep -q "herdr-orchestra.board.transfer" "$TD/cfg/herdr/config.toml" && grep -q "prefix+t" "$TD/cfg/herdr/config.toml"
+rm -rf "$TD"
+'
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]

@@ -120,6 +120,30 @@ Then in the app press Ctrl+Shift+P (Cmd+Shift+P on macOS) and pick **orch: run b
 
 The app runs its terminals on herdr-core (`hc`), so orch starts the board there. Every orch install updates the mod. Two things stay in Herdr in a terminal: `j` in an agent's details can't jump to its pane, and a full orch run (lead, coders, wake-ups) needs Herdr in a terminal. You can run `herdr` itself in one of the app's terminals. If the board doesn't start, the window says why. `orch board` in any app terminal works too.
 
+## orch transfer (context handoff)
+
+`orch transfer` lets you hand off work between any two live Herdr agents (`agy`, `pi`, `claude`, `codex`, `opencode`, `kimi`, and any other agent Herdr recognizes). It needs no external packages and works inside or outside a git repo.
+
+- **File-based handoff:** captures up to `--lines N` (default `2000`; press `l` in the TUI to cycle `500 → 1000 → 2000 → 5000 → 10000`) to `/tmp/orch-transfer-<pane>-<ts>.txt` and sends only a short pointer prompt with the line count so you don't waste tokens pasting raw scrollback.
+- **Live 24-bit truecolor preview:** renders each agent's raw `--ansi` RGB foregrounds and backgrounds off the UI thread as you move through agents grouped by workspace.
+- **Safe 2-step flow + confirm:** pick `SOURCE`, then `TARGET` (the source row is disabled so you can't send to itself), review a warning if the target is `working` or `blocked`, and add an optional note before pressing `Enter` to send.
+- **Keys:** `↑`/`↓` or `j`/`k` move, `Enter` select/send, `l` cycle lines, `b`/`Esc` go back, `r` refresh, `q` quit. `orch transfer --once` prints live agents once.
+
+### Open it with a keybind (terminal Herdr)
+
+Run these once per machine (if you already ran `orch view plugin link` for `orch board`, skip step 1):
+
+```
+orch view plugin link      # registers the board + transfer popups
+orch transfer key          # adds prefix+t to ~/.config/herdr/config.toml and reloads Herdr
+```
+
+Then press your Herdr prefix (default `ctrl+b`), let go, and press `t`. Pick another key with `orch transfer key prefix+u`.
+
+### Open it in the Herdr desktop app
+
+Run `orch view app link` once (undo: `orch view app unlink`). In the app, press Ctrl+Shift+P (Cmd+Shift+P on macOS) and pick **orch: context transfer**.
+
 ## When the view shows an old run
 
 The views read `.orchestrate/state.json`, which `orch sync` writes from `.orchestrate/plan.md`. orch reads that one file name only. A plan saved as `.orchestrate/csv-import.md` is never loaded, so `state.json` still holds the last run. The work in it may even get done by hand, but orch never tracks it: no milestones, no events, nothing on the board.

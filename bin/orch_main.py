@@ -13156,6 +13156,8 @@ description = "orch run board"
 
 BOARD_KEY_BLOCK = ('[[keys.command]]\nkey = "{key}"\ntype = "plugin_action"\n'
                    'command = "herdr-orchestra.board.open"\ndescription = "orch run board"\n')
+TRANSFER_KEY_BLOCK = ('[[keys.command]]\nkey = "{key}"\ntype = "plugin_action"\n'
+                      'command = "herdr-orchestra.board.transfer"\ndescription = "orch context transfer"\n')
 
 
 HERDR_DEFAULT_KEYS = {f"prefix+{c}" for c in "bcefghjklnopqrsvwxyz"}   # herdr 0.9.5's own prefix keys
@@ -13167,35 +13169,45 @@ def herdr_config_path():
     return Path(base) / "herdr" / "config.toml"
 
 
-def board_key_add(key="prefix+a"):
-    """`orch view plugin key [<key>]`: put the board key in herdr's config.toml (once) and make herdr reload it.
-    `orch view plugin link` alone gives no key: herdr reads keys only from its config, so prefix+a did nothing."""
+def _herdr_key_add(key, command_id, block, label, alt_hint):
+    """Put a plugin action keybinding in herdr's config.toml (once) and ask herdr to reload it."""
     if not re.fullmatch(r"[A-Za-z0-9+_-]+", key):
-        die(f"not a herdr key: {key!r} (for example prefix+a or prefix+o)")
+        die(f"not a herdr key: {key!r} (for example prefix+a or prefix+t)")
     cfg = herdr_config_path()
     text = cfg.read_text() if cfg.is_file() else ""
-    m = re.search(r'(?ms)^\[\[keys\.command\]\][^\[]*?command\s*=\s*"herdr-orchestra\.board\.open"', text)
+    m = re.search(rf'(?ms)^\[\[keys\.command\]\][^\[]*?command\s*=\s*"{re.escape(command_id)}"', text)
     if m:
         km = re.search(r'(?m)^key\s*=\s*"([^"]*)"', m.group(0))
-        print(f"the board key is already in {cfg} ({km.group(1) if km else 'no key line'}); nothing added")
+        print(f"the {label} key is already in {cfg} ({km.group(1) if km else 'no key line'}); nothing added")
     else:
         if re.search(rf'(?m)^\s*\w+\s*=\s*"{re.escape(key)}"', text):
             die(f"{key} is already used in {cfg}, and herdr would keep that one. Pick a free key, for example "
-                f"`orch view plugin key prefix+i` (`prefix+?` in herdr shows every key in use)")
+                f"`{alt_hint}` (`prefix+?` in herdr shows every key in use)")
         if key.lower() in HERDR_DEFAULT_KEYS:
             print(f"WARN herdr uses {key} by default; unless your config moved that action, herdr keeps its own and "
-                  f"ignores this one. Free in herdr's defaults: prefix+a, prefix+d, prefix+i, prefix+m, prefix+u")
+                  f"ignores this one. Free in herdr's defaults: prefix+a, prefix+d, prefix+i, prefix+m, prefix+t, prefix+u")
         cfg.parent.mkdir(parents=True, exist_ok=True)
         with open(cfg, "a") as f:
             f.write(("\n" if text and not text.endswith("\n") else "") + ("\n" if text else "")
-                    + BOARD_KEY_BLOCK.format(key=key))
-        print(f"added the board key {key} to {cfg}")
+                    + block.format(key=key))
+        print(f"added the {label} key {key} to {cfg}")
     r = subprocess.run([HERDR, "server", "reload-config"], text=True, capture_output=True)
     if r.returncode == 0:
         print("herdr reloaded its config: press your herdr prefix (default ctrl+b), let go, then the key's letter")
     else:
         print(f"herdr did not reload its config ({(r.stdout + r.stderr).strip() or 'no answer'}): restart herdr, "
               f"or run `herdr server reload-config` inside herdr")
+
+
+def board_key_add(key="prefix+a"):
+    """`orch view plugin key [<key>]`: put the board key in herdr's config.toml (once) and make herdr reload it.
+    `orch view plugin link` alone gives no key: herdr reads keys only from its config, so prefix+a did nothing."""
+    _herdr_key_add(key, "herdr-orchestra.board.open", BOARD_KEY_BLOCK, "board", "orch view plugin key prefix+i")
+
+
+def transfer_key_add(key="prefix+t"):
+    """`orch transfer key [<key>]`: put the context transfer key in herdr's config.toml (once) and reload herdr."""
+    _herdr_key_add(key, "herdr-orchestra.board.transfer", TRANSFER_KEY_BLOCK, "transfer", "orch transfer key prefix+u")
 
 
 def board_plugin_dir():
@@ -13211,6 +13223,7 @@ def board_plugin_dir():
 
 
 APP_MOD_NAME = "orch-board"
+TRANSFER_APP_MOD_NAME = "orch-transfer"
 
 
 def herdr_app_mods_dir():
@@ -13219,24 +13232,32 @@ def herdr_app_mods_dir():
     return Path(base) / "herdr-app" / "mods"
 
 
-def app_mod_install(quiet=False):
-    """Copy the board mod into the desktop app's mods folder (the app reloads a saved mod by itself). A copy, not a
-    link: every install refreshes it (`orch view plugin refresh`), so updates reach the app too."""
-    src = asset(f"view/herdr-app-mod/{APP_MOD_NAME}")
+def _copy_app_mod(name):
+    src = asset(f"view/herdr-app-mod/{name}")
     if not src:
-        die(f"view/herdr-app-mod/{APP_MOD_NAME} not found next to orch or in the install")
-    dest = herdr_app_mods_dir() / APP_MOD_NAME
+        die(f"view/herdr-app-mod/{name} not found next to orch or in the install")
+    dest = herdr_app_mods_dir() / name
     dest.mkdir(parents=True, exist_ok=True)
     for f in src.iterdir():
         if f.is_file():
             shutil.copyfile(f, dest / f.name)
+    return dest
+
+
+def app_mod_install(quiet=False):
+    """Copy the board (and transfer, when present) mods into the desktop app's mods folder (the app reloads a saved
+    mod by itself). A copy, not a link: every install refreshes it (`orch view plugin refresh`), so updates reach the
+    app too."""
+    dest = _copy_app_mod(APP_MOD_NAME)
+    tdest = _copy_app_mod(TRANSFER_APP_MOD_NAME) if asset(f"view/herdr-app-mod/{TRANSFER_APP_MOD_NAME}") else None
     if not quiet:
         print(f"installed the orch board mod for the Herdr desktop app: {dest}\n"
               f"In the app: Ctrl+Shift+P (Cmd+Shift+P on macOS) -> \"orch: run board\". It opens the board for the "
               f"folder of the terminal you were in; q or the x closes it.\n"
               f"For a key, add to ~/.config/herdr-app/keys.json under \"global\": "
               f"\"ctrl-shift-b\": \"mod.open:{APP_MOD_NAME}\" (Ctrl+Shift+P shows whether a key is free).\n"
-              f"Undo with `orch view app unlink`.")
+              + (f"Also installed the context transfer mod: {tdest} (\"orch: context transfer\").\n" if tdest else "")
+              + f"Undo with `orch view app unlink`.")
     return dest
 
 
@@ -13301,10 +13322,15 @@ def cmd_view(args):
             app_mod_install()
             return
         if act == "unlink":
-            dest = herdr_app_mods_dir() / APP_MOD_NAME
-            if dest.is_dir():
-                shutil.rmtree(dest)
-                print(f"removed {dest}")
+            removed = []
+            for mod in (APP_MOD_NAME, TRANSFER_APP_MOD_NAME):
+                dest = herdr_app_mods_dir() / mod
+                if dest.is_dir():
+                    shutil.rmtree(dest)
+                    removed.append(str(dest))
+            if removed:
+                for p in removed:
+                    print(f"removed {p}")
             else:
                 print("the orch board mod is not installed in the Herdr desktop app")
             return
@@ -13332,10 +13358,12 @@ def cmd_view(args):
             if r.returncode == 0:
                 print("Linking adds the popup, not a key. Next, run `orch view plugin key`: it adds prefix+a to "
                       f"herdr's config ({herdr_config_path()}) and makes herdr reload it "
-                      "(another key: `orch view plugin key prefix+i`). Or add these lines yourself, then run `herdr server reload-config` "
-                      "(or restart herdr). prefix+a is free in herdr's defaults; `prefix+?` shows every key in use. "
+                      "(another key: `orch view plugin key prefix+i`). For context transfer, run "
+                      "`orch transfer key` (adds prefix+t). Or add these lines yourself, then run `herdr server reload-config` "
+                      "(or restart herdr). prefix+a and prefix+t are free in herdr's defaults; `prefix+?` shows every key in use. "
                       "If the key is taken, herdr keeps its own and ignores this one.\n\n"
                       + BOARD_KEY_BLOCK.format(key="prefix+a") + "\n"
+                      + TRANSFER_KEY_BLOCK.format(key="prefix+t") + "\n"
                       "Undo with `orch view plugin unlink`.")
             sys.exit(r.returncode)
         if act == "key":
@@ -14700,6 +14728,526 @@ def cmd_board(args):
                 f"after {time.time() - opened:.1f}s\n")
 
 
+TRANSFER_LINE_PRESETS = (500, 1000, 2000, 5000, 10000)
+TRANSFER_DEFAULT_LINES = 2000
+TRANSFER_AGENT_STYLES = {
+    "agy": ("ANTIGRAVITY", "36"),
+    "antigravity": ("ANTIGRAVITY", "36"),
+    "pi": ("PI AGENT", "35"),
+    "claude": ("CLAUDE CODE", "33"),
+    "codex": ("OPENAI CODEX", "32"),
+    "opencode": ("OPENCODE", "96"),
+    "kimi": ("KIMI", "95"),
+}
+_TRANSFER_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _transfer_strip_ansi(s):
+    return _TRANSFER_ANSI_RE.sub("", s)
+
+
+def _transfer_char_width(ch):
+    import unicodedata
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _transfer_clip_ansi(line, max_cols):
+    """Clip a line containing 24-bit/256-color ANSI escapes to max_cols visible columns without breaking colors."""
+    if max_cols <= 0:
+        return ""
+    out, col, i, has_ansi = [], 0, 0, False
+    n = len(line)
+    while i < n:
+        m = _TRANSFER_ANSI_RE.match(line, i)
+        if m:
+            out.append(m.group(0))
+            has_ansi = True
+            i = m.end()
+            continue
+        ch = line[i]
+        w = _transfer_char_width(ch)
+        if col + w > max_cols:
+            break
+        out.append(ch)
+        col += w
+        i += 1
+    if has_ansi:
+        out.append("\x1b[0m")
+    return "".join(out)
+
+
+def _transfer_pad_ansi(line, width):
+    """Clip or right-pad an ANSI string to an exact visible width."""
+    clipped = _transfer_clip_ansi(line, width)
+    vis = sum(_transfer_char_width(c) for c in _transfer_strip_ansi(clipped))
+    if vis < width:
+        clipped += " " * (width - vis)
+    return clipped
+
+
+def _transfer_agent_target(agent):
+    return str(agent.get("name") or agent.get("pane_id") or "")
+
+
+def _transfer_agent_kind(agent):
+    return str(agent.get("agent") or agent.get("kind") or "unknown")
+
+
+def _transfer_agent_title(agent):
+    return str(agent.get("name") or agent.get("terminal_title_stripped") or _transfer_agent_kind(agent))
+
+
+def _transfer_agent_cwd(agent):
+    return os.path.basename(str(agent.get("cwd") or "").rstrip("/")) or "?"
+
+
+def _transfer_agent_status(agent):
+    return str(agent.get("agent_status") or agent.get("state") or "?")
+
+
+def _transfer_agent_summary(agent):
+    return (f"[{_transfer_agent_kind(agent)}] {_transfer_agent_title(agent)} "
+            f"({_transfer_agent_cwd(agent)}, {agent.get('pane_id') or '?'})")
+
+
+def _transfer_list_agents():
+    """Return live agents from `herdr agent list`, sorted by (workspace_id, pane_id)."""
+    r = subprocess.run([HERDR, "agent", "list"], text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip() or f"herdr agent list failed ({r.returncode})")
+    data = json.loads(r.stdout or "{}")
+    if isinstance(data, list):
+        agents = data
+    elif isinstance(data, dict):
+        res = data.get("result")
+        agents = (res.get("agents") if isinstance(res, dict) else data.get("agents")) or []
+    else:
+        agents = []
+    return sorted(agents, key=lambda a: (str(a.get("workspace_id") or ""), str(a.get("pane_id") or "")))
+
+
+def _transfer_read_preview(target):
+    r = subprocess.run([HERDR, "agent", "read", target, "--source", "visible", "--ansi", "--lines", "80"],
+                       text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+    if r.returncode != 0:
+        return "(Unable to read preview)"
+    return r.stdout.rstrip() or "(No output yet)"
+
+
+def _transfer_read_context(target, lines):
+    r = subprocess.run([HERDR, "agent", "read", target, "--source", "recent-unwrapped", "--lines", str(lines)],
+                       text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip() or f"herdr agent read failed ({r.returncode})")
+    return r.stdout.strip()
+
+
+def _transfer_build_prompt(path, line_count, src_id, src_kind, note=""):
+    msg = (f"Read {path} ({line_count} lines) for the previous session's context "
+           f"(from {src_id}, {src_kind}) and continue the task.")
+    if note.strip():
+        msg += f"\n\n{note.strip()}"
+    return msg
+
+
+def _transfer_write_file(src_id, context, tmp_dir="/tmp"):
+    safe_id = src_id.replace(":", "_").replace("/", "_")
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    path = os.path.join(tmp_dir, f"orch-transfer-{safe_id}-{ts}.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(context)
+    line_count = len(context.splitlines()) if context else 0
+    return path, line_count
+
+
+def _transfer_send(src, dst, lines, note="", tmp_dir="/tmp"):
+    src_id = _transfer_agent_target(src)
+    dst_id = _transfer_agent_target(dst)
+    if not src_id or not dst_id:
+        raise RuntimeError("Source or target agent has no pane ID")
+    if src_id == dst_id:
+        raise RuntimeError("Source and target cannot be the same agent")
+    context = _transfer_read_context(src_id, lines)
+    path, line_count = _transfer_write_file(src_id, context, tmp_dir=tmp_dir)
+    prompt = _transfer_build_prompt(path, line_count, src_id, _transfer_agent_kind(src), note=note)
+    r = subprocess.run([HERDR, "agent", "prompt", dst_id, prompt],
+                       text=True, capture_output=True, timeout=HERDR_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip() or f"herdr agent prompt failed ({r.returncode})")
+    return path, line_count, src_id, dst_id
+
+
+def _transfer_build_rows(agents, src_pane=None):
+    """Build display rows: ('ws', cwd_name, ws_id) headers and ('agent', dict, disabled) entries."""
+    rows, last_ws = [], None
+    for ag in agents:
+        ws_id = str(ag.get("workspace_id") or "?")
+        cwd_name = _transfer_agent_cwd(ag)
+        if ws_id != last_ws:
+            rows.append(("ws", cwd_name, ws_id))
+            last_ws = ws_id
+        pane_id = str(ag.get("pane_id") or "")
+        rows.append(("agent", ag, src_pane is not None and pane_id == src_pane))
+    return rows
+
+
+def _transfer_next_selectable(rows, cur, delta):
+    if not rows:
+        return 0
+    idx = max(0, min(cur, len(rows) - 1))
+    n = len(rows)
+    for _ in range(n):
+        nxt = idx + delta
+        if nxt < 0 or nxt >= n:
+            return cur
+        idx = nxt
+        if rows[idx][0] == "agent" and not rows[idx][2]:
+            return idx
+    return cur
+
+
+def _transfer_first_selectable(rows):
+    for i, r in enumerate(rows):
+        if r[0] == "agent" and not r[2]:
+            return i
+    return 0
+
+
+def _transfer_cycle_lines(current):
+    if current in TRANSFER_LINE_PRESETS:
+        return TRANSFER_LINE_PRESETS[(TRANSFER_LINE_PRESETS.index(current) + 1) % len(TRANSFER_LINE_PRESETS)]
+    for p in TRANSFER_LINE_PRESETS:
+        if p > current:
+            return p
+    return TRANSFER_LINE_PRESETS[0]
+
+
+def _transfer_render_once(agents, lines_limit):
+    rows = _transfer_build_rows(agents)
+    out = [f"orch transfer — {len(agents)} live agent(s) (default capture: {lines_limit} lines)"]
+    for r in rows:
+        if r[0] == "ws":
+            out.append(f"\n▾ {r[1]} ({r[2]})")
+        else:
+            ag = r[1]
+            out.append(f"  {_transfer_agent_kind(ag):<10} {_transfer_agent_title(ag)[:34]:<34} "
+                       f"{str(ag.get('pane_id') or '?'):<8} {_transfer_agent_status(ag)}")
+    return "\n".join(out)
+
+
+def _transfer_status_code(status):
+    if status in ("idle", "done"):
+        return "32"
+    if status == "working":
+        return "33"
+    return "31"
+
+
+def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit, cols, height, note="", error=""):
+    """Render the full truecolor transfer TUI frame as a list of lines fitting cols x height."""
+    cols = max(40, cols)
+    height = max(12, height)
+    R = "\x1b[0m"
+    if step == "source":
+        step_txt = f"\x1b[1;32mStep 1/2 — SOURCE:{R} pick the agent to copy context FROM"
+    elif step == "target":
+        step_txt = f"\x1b[1;33mStep 2/2 — TARGET:{R} pick the destination agent"
+    else:
+        step_txt = f"\x1b[1;36mCONFIRM TRANSFER:{R} review and press Enter to send"
+
+    top_lines = [
+        _transfer_pad_ansi(f"\x1b[1;36m orch transfer{R}  {step_txt}  \x1b[2mLines: {lines_limit}{R}", cols),
+    ]
+    if src is not None:
+        top_lines.append(_transfer_pad_ansi(
+            f" \x1b[1;32mSOURCE:{R} {_transfer_agent_summary(src)}", cols))
+    top_lines.append("\x1b[2m" + ("─" * cols) + R)
+
+    if error:
+        foot_top = _transfer_pad_ansi(f" \x1b[1;31mError:{R} {error}", cols)
+    elif step == "confirm":
+        foot_top = _transfer_pad_ansi(
+            " \x1b[2m[Enter] send  [Backspace] edit note  [l] lines  [b/Esc] back  [q] quit\x1b[0m", cols)
+    elif step == "target":
+        foot_top = _transfer_pad_ansi(
+            " \x1b[2m[↑/↓ j/k] move  [Enter] select  [l] lines  [b] back  [r] refresh  [q/Esc] quit\x1b[0m", cols)
+    else:
+        foot_top = _transfer_pad_ansi(
+            " \x1b[2m[↑/↓ j/k] move  [Enter] select  [l] lines  [r] refresh  [q/Esc] quit\x1b[0m", cols)
+
+    body_h = max(4, height - len(top_lines) - 2)
+    body = []
+
+    if step == "confirm" and src is not None and dst is not None:
+        st_dst = _transfer_agent_status(dst)
+        warn = ""
+        if st_dst in ("working", "blocked"):
+            warn = f"\x1b[1;33mWARN:{R} target is currently \x1b[1;{_transfer_status_code(st_dst)}m{st_dst}{R}."
+        card = [
+            "",
+            f"  \x1b[1;32mFROM:\x1b[0m  {_transfer_agent_summary(src)}",
+            f"  \x1b[1;33mTO:\x1b[0m    {_transfer_agent_summary(dst)}",
+            f"  \x1b[1mLINES:\x1b[0m up to \x1b[1;36m{lines_limit}\x1b[0m lines (saved to /tmp/orch-transfer-*.txt)",
+            "",
+        ]
+        if warn:
+            card += [f"  {warn}", ""]
+        card += [
+            f"  \x1b[1mOptional note:\x1b[0m {note}\x1b[7m \x1b[0m",
+            "  \x1b[2m(type extra instructions to append to the handoff prompt, or press Enter to send)\x1b[0m",
+        ]
+        for i in range(body_h):
+            body.append(_transfer_pad_ansi(card[i] if i < len(card) else "", cols))
+    else:
+        wide = cols >= 110
+        list_w = max(38, int(cols * 0.44)) if wide else cols
+        prev_w = (cols - list_w - 1) if wide else cols
+        list_h = body_h if wide else max(4, min(len(rows) + 1, body_h // 2))
+        prev_h = body_h if wide else max(2, body_h - list_h - 1)
+
+        scroll = max(0, min(sel - list_h // 2, max(0, len(rows) - list_h)))
+        list_lines = []
+        if not rows:
+            list_lines.append(_transfer_pad_ansi("  \x1b[2m(No live agents found. Press r to refresh.)\x1b[0m", list_w))
+        else:
+            for idx in range(scroll, min(len(rows), scroll + list_h)):
+                r = rows[idx]
+                if r[0] == "ws":
+                    list_lines.append(_transfer_pad_ansi(f" \x1b[1;36m▾ {r[1]} ({r[2]})\x1b[0m", list_w))
+                else:
+                    ag, disabled = r[1], r[2]
+                    kind = _transfer_agent_kind(ag)
+                    _, color = TRANSFER_AGENT_STYLES.get(kind.lower(), (kind.upper(), "37"))
+                    title = _transfer_agent_title(ag)
+                    pane_id = str(ag.get("pane_id") or "?")
+                    status = _transfer_agent_status(ag)
+                    sc = _transfer_status_code(status)
+                    tag = "\x1b[1;32m[SOURCE]\x1b[0m " if disabled else ""
+                    title_max = max(8, list_w - 28 - (9 if disabled else 0))
+                    is_sel = idx == sel and not disabled
+                    ptr = "\x1b[1;33m>\x1b[0m" if is_sel else " "
+                    row_txt = (f" {ptr} {tag}\x1b[1;{color}m{kind:<7}\x1b[0m "
+                               f"{title[:title_max]:<{title_max}} \x1b[2m{pane_id:<7}\x1b[0m "
+                               f"\x1b[{sc}m{status}\x1b[0m")
+                    if is_sel:
+                        row_txt = "\x1b[48;5;236m" + _transfer_pad_ansi(row_txt, list_w) + "\x1b[0m"
+                    else:
+                        row_txt = _transfer_pad_ansi(row_txt, list_w)
+                    list_lines.append(row_txt)
+        while len(list_lines) < list_h:
+            list_lines.append(" " * list_w)
+
+        sel_agent = rows[sel][1] if (0 <= sel < len(rows) and rows[sel][0] == "agent") else None
+        if sel_agent is not None:
+            sk = _transfer_agent_kind(sel_agent)
+            label, color = TRANSFER_AGENT_STYLES.get(sk.lower(), (sk.upper(), "37"))
+            hdr = _transfer_pad_ansi(
+                f" \x1b[1;{color}m[{label}]\x1b[0m  \x1b[1m{_transfer_agent_target(sel_agent)}\x1b[0m — Live Preview",
+                prev_w)
+        else:
+            hdr = _transfer_pad_ansi(" \x1b[2mLive Preview\x1b[0m", prev_w)
+        raw_lines = (preview_text or "").splitlines()
+        vis_count = max(1, prev_h - 1)
+        shown = raw_lines[-vis_count:] if raw_lines else []
+        prev_lines = [hdr]
+        for ln in shown:
+            prev_lines.append(_transfer_pad_ansi(ln, prev_w))
+        while len(prev_lines) < prev_h:
+            prev_lines.append(" " * prev_w)
+
+        if wide:
+            for i in range(body_h):
+                body.append(list_lines[i] + "\x1b[2m│\x1b[0m" + prev_lines[i])
+        else:
+            body.extend(list_lines)
+            body.append("\x1b[2m" + ("─" * cols) + R)
+            body.extend(prev_lines)
+
+    frame = top_lines + body + ["\x1b[2m" + ("─" * cols) + R, foot_top]
+    return frame[:height]
+
+
+def cmd_transfer(args):
+    """orch transfer [--lines N] [--once] | key [<key>] -> truecolor TUI to hand off context between live Herdr agents."""
+    if args and args[0] == "key":
+        transfer_key_add(args[1] if len(args) > 1 else "prefix+t")
+        return
+    lines_limit = TRANSFER_DEFAULT_LINES
+    if "--lines" in args:
+        i = args.index("--lines")
+        try:
+            lines_limit = int(args[i + 1])
+            if lines_limit <= 0:
+                raise ValueError
+        except (IndexError, ValueError):
+            die("usage: orch transfer [--lines <positive-number>] [--once]")
+    once = "--once" in args or not (sys.stdout.isatty() and sys.stdin.isatty())
+    if os.environ.get("HERDR_ENV") != "1":
+        die("HERDR_ENV is not 1. Run `orch transfer` inside a Herdr-managed pane.")
+    try:
+        agents = _transfer_list_agents()
+    except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError) as e:
+        die(str(e))
+    if once:
+        print(_transfer_render_once(agents, lines_limit))
+        return
+
+    import select
+    import termios
+    import threading
+    import tty
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    lock = threading.Lock()
+    preview_cache = {}
+    preview_pending = set()
+    dirty_preview = [False]
+
+    def request_preview(target):
+        if not target:
+            return
+        with lock:
+            if target in preview_cache or target in preview_pending:
+                return
+            preview_pending.add(target)
+
+        def _fetch():
+            txt = _transfer_read_preview(target)
+            with lock:
+                preview_cache[target] = txt
+                preview_pending.discard(target)
+                dirty_preview[0] = True
+
+        threading.Thread(target=_fetch, daemon=True).start()
+
+    step = "source"
+    src = dst = None
+    note = ""
+    error = ""
+    rows = _transfer_build_rows(agents)
+    sel = _transfer_first_selectable(rows)
+    redraw = True
+    last_size = (0, 0)
+    exit_msg = ""
+
+    def read_key():
+        ch = os.read(fd, 1)
+        if not ch:
+            return ""
+        s = ch.decode("utf-8", errors="ignore")
+        if s == "\x1b":
+            if select.select([fd], [], [], 0.03)[0]:
+                seq = os.read(fd, 2).decode("utf-8", errors="ignore")
+                if seq == "[A":
+                    return "UP"
+                if seq == "[B":
+                    return "DOWN"
+                return ""
+            return "ESC"
+        return s
+
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)
+        sys.stdout.write("\x1b[?1049h\x1b[?25l")
+        sys.stdout.flush()
+        while True:
+            size = shutil.get_terminal_size((100, 30))
+            if (size.columns, size.lines) != last_size:
+                last_size = (size.columns, size.lines)
+                redraw = True
+            with lock:
+                if dirty_preview[0]:
+                    dirty_preview[0] = False
+                    redraw = True
+            if step in ("source", "target") and 0 <= sel < len(rows) and rows[sel][0] == "agent":
+                request_preview(_transfer_agent_target(rows[sel][1]))
+            if redraw:
+                redraw = False
+                ptxt = ""
+                if 0 <= sel < len(rows) and rows[sel][0] == "agent":
+                    t = _transfer_agent_target(rows[sel][1])
+                    with lock:
+                        ptxt = preview_cache.get(t, "Loading preview…")
+                frame = render_transfer(agents, rows, sel, src, dst, step, ptxt,
+                                        lines_limit, size.columns, size.lines, note=note, error=error)
+                sys.stdout.write("\x1b[H\x1b[2J" + "\r\n".join(frame))
+                sys.stdout.flush()
+
+            ready, _, _ = select.select([fd], [], [], 0.08)
+            if not ready:
+                continue
+            key = read_key()
+            if not key:
+                continue
+            error = ""
+            if step == "confirm":
+                if key in ("q", "Q") and not note:
+                    break
+                if key in ("ESC", "b") and (key == "ESC" or not note):
+                    step, dst, note = "target", None, ""
+                elif key in ("\x7f", "\b"):
+                    note = note[:-1]
+                elif key in ("\r", "\n"):
+                    try:
+                        path, count, sid, did = _transfer_send(src, dst, lines_limit, note=note)
+                        exit_msg = f"Transferred {sid} -> {did} ({count} lines saved to {path})"
+                        break
+                    except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
+                        error = str(e)
+                elif key == "l" and not note:
+                    lines_limit = _transfer_cycle_lines(lines_limit)
+                elif len(key) == 1 and key.isprintable():
+                    note += key
+                redraw = True
+                continue
+
+            if key in ("q", "Q", "ESC"):
+                break
+            elif key in ("UP", "k", "K"):
+                sel = _transfer_next_selectable(rows, sel, -1)
+            elif key in ("DOWN", "j", "J"):
+                sel = _transfer_next_selectable(rows, sel, 1)
+            elif key in ("l", "L"):
+                lines_limit = _transfer_cycle_lines(lines_limit)
+            elif key in ("r", "R"):
+                try:
+                    agents = _transfer_list_agents()
+                    with lock:
+                        preview_cache.clear()
+                    src_pane = src.get("pane_id") if src else None
+                    rows = _transfer_build_rows(agents, src_pane=src_pane)
+                    sel = _transfer_first_selectable(rows)
+                except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError) as e:
+                    error = str(e)
+            elif key in ("b", "B") and step == "target":
+                step, src, dst = "source", None, None
+                rows = _transfer_build_rows(agents)
+                sel = _transfer_first_selectable(rows)
+            elif key in ("\r", "\n"):
+                if 0 <= sel < len(rows) and rows[sel][0] == "agent" and not rows[sel][2]:
+                    chosen = rows[sel][1]
+                    if step == "source":
+                        src = chosen
+                        step = "target"
+                        rows = _transfer_build_rows(agents, src_pane=str(src.get("pane_id") or ""))
+                        sel = _transfer_first_selectable(rows)
+                    elif step == "target":
+                        dst = chosen
+                        step = "confirm"
+            redraw = True
+    except KeyboardInterrupt:
+        pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.stdout.write("\x1b[?25h\x1b[?1049l")
+        sys.stdout.flush()
+    if exit_msg:
+        print(exit_msg)
+
+
 COMMANDS = {
     "resume": cmd_resume,
     "sync": cmd_sync, "start": cmd_start, "ready": cmd_ready, "pick": cmd_pick, "prepare": cmd_prepare,
@@ -14713,11 +15261,12 @@ COMMANDS = {
     "escalate": cmd_escalate, "fix": cmd_fix, "plan": cmd_plan, "story": cmd_story, "manual": cmd_manual, "team": cmd_team, "bench": cmd_bench, "stop": cmd_stop,
     "free": cmd_free, "doctor": lambda a: cmd_doctor_crash(a), "check": lambda a: cmd_check(a), "sub": lambda a: cmd_sub(a),
     "view": lambda a: cmd_view(a), "board": lambda a: cmd_board(a), "changes": lambda a: cmd_changes(a),
+    "transfer": lambda a: cmd_transfer(a),
     "onboard": lambda a: cmd_onboard(a), "drafts": lambda a: cmd_drafts(a), "sentinel": lambda a: cmd_sentinel(a),
 }
 # they lock per step instead of for the whole command (long-running, or they start the event manager after)
 UNLOCKED = {"manual", "autopilot", "poll", "merge", "events", "dispatch", "answer", "defer", "fix", "team", "resume", "bench", "stop",
-            "doctor", "check", "free", "view", "board", "changes", "onboard", "drafts", "sentinel"}
+            "doctor", "check", "free", "view", "board", "transfer", "changes", "onboard", "drafts", "sentinel"}
 
 USAGE = """usage: orch <command> [args]
   version                  print the installed herdr-orchestra version
@@ -14815,6 +15364,8 @@ USAGE = """usage: orch <command> [args]
                            a herdr pane or popup (any terminal); tabs Milestones, Agents, Tokens, Skills ([tab], [←→] or 1-4);
                            [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff;
                            [enter] on an agent its details (tokens, milestones), [j] there jumps to its pane
+  transfer [--lines N] [--once] | key [<key>]   truecolor TUI to transfer context between any two live Herdr agents
+                           (file-based handoff, prefix+t popup keybind via `orch transfer key`)
   changes [Mn [file]] [--json]  what each milestone changed: files with +/- counts, or one file's diff
                            (live while a coder works, unsaved files included; landed = its commit). Read-only
   sentinel [--json]        Orch Sentinel's findings for this run: what orch meant to do vs what its records show
@@ -18217,7 +18768,8 @@ if __name__ == "__main__":
         sys.exit(0)
     NO_REPO_COMMANDS = {"lead": cmd_lead, "agents": cmd_agents, "doctor": cmd_doctor, "models": cmd_models,
                         "team": cmd_team, "update": cmd_update, "config": cmd_config, "mode": cmd_mode,
-                        "setup": cmd_setup, "guard": cmd_guard, "benchmark": cmd_benchmark}
+                        "setup": cmd_setup, "guard": cmd_guard, "benchmark": cmd_benchmark,
+                        "transfer": cmd_transfer}
     if (len(sys.argv) >= 2 and sys.argv[1] in NO_REPO_COMMANDS      # work outside a git repo
             and sys.argv[2:3] not in (["up"], ["tidy"], ["--crash"])):         # (`orch team up|tidy` read the run's state)
         try:
