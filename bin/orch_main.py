@@ -15012,7 +15012,7 @@ def _transfer_status_code(status):
     return "31"
 
 
-def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit, cols, height, note="", error=""):
+def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit, cols, height, note="", error="", view_lines=None, view_scroll=0):
     """Render the full truecolor transfer TUI frame as a list of lines fitting cols x height."""
     cols = max(40, cols)
     height = max(12, height)
@@ -15034,9 +15034,12 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
 
     if error:
         foot_top = _transfer_pad_ansi(f" \x1b[1;31mError:{R} {error}", cols)
+    elif step == "confirm" and view_lines is not None:
+        foot_top = _transfer_pad_ansi(
+            f" \x1b[2m[↑/↓ j/k] scroll ({len(view_lines)} lines)  [Ctrl+V/Esc/q] back to confirm\x1b[0m", cols)
     elif step == "confirm":
         foot_top = _transfer_pad_ansi(
-            " \x1b[2m[Enter] send  [Backspace] edit note  [Ctrl+L] lines  [Esc] back\x1b[0m", cols)
+            " \x1b[2m[Enter] send  [Backspace] edit note  [Ctrl+V] view file  [Ctrl+L] lines  [Esc] back\x1b[0m", cols)
     elif step == "target":
         foot_top = _transfer_pad_ansi(
             " \x1b[2m[↑/↓ j/k] move  [Enter] select  [l] lines  [b] back  [r] refresh  [q/Esc] quit\x1b[0m", cols)
@@ -15047,7 +15050,14 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
     body_h = max(4, height - len(top_lines) - 2)
     body = []
 
-    if step == "confirm" and src is not None and dst is not None:
+    if step == "confirm" and src is not None and dst is not None and view_lines is not None:
+        max_sc = max(0, len(view_lines) - body_h)
+        sc = max(0, min(view_scroll, max_sc))
+        for i in range(body_h):
+            idx = sc + i
+            line = view_lines[idx] if idx < len(view_lines) else ""
+            body.append(_transfer_pad_ansi(" " + line, cols))
+    elif step == "confirm" and src is not None and dst is not None:
         st_dst = _transfer_agent_status(dst)
         warn = ""
         if st_dst in ("working", "blocked"):
@@ -15208,6 +15218,8 @@ def cmd_transfer(args):
     redraw = True
     last_size = (0, 0)
     exit_msg = ""
+    view_lines = None
+    view_scroll = 0
 
     def read_key():
         b0 = os.read(fd, 1)
@@ -15270,7 +15282,8 @@ def cmd_transfer(args):
                     with lock:
                         ptxt = preview_cache.get(t, "Loading preview…")
                 frame = render_transfer(agents, rows, sel, src, dst, step, ptxt,
-                                        lines_limit, size.columns, size.lines, note=note, error=error)
+                                        lines_limit, size.columns, size.lines, note=note, error=error,
+                                        view_lines=view_lines, view_scroll=view_scroll)
                 sys.stdout.write("\x1b[H\x1b[2J" + "\r\n".join(frame))
                 sys.stdout.flush()
 
@@ -15284,8 +15297,25 @@ def cmd_transfer(args):
                 continue
             error = ""
             if step == "confirm":
+                if view_lines is not None:
+                    if key in ("ESC", "\x16", "q", "Q"):
+                        view_lines = None
+                        view_scroll = 0
+                    elif key in ("UP", "k", "K"):
+                        view_scroll = max(0, view_scroll - 1)
+                    elif key in ("DOWN", "j", "J"):
+                        view_scroll = min(max(0, len(view_lines) - 1), view_scroll + 1)
+                    redraw = True
+                    continue
                 if key == "ESC":
                     step, dst, note = "target", None, ""
+                elif key == "\x16":
+                    try:
+                        raw = _transfer_capture_pane(src, lines_limit, ansi=False)
+                        view_lines = raw.splitlines() or ["(empty capture)"]
+                        view_scroll = max(0, len(view_lines) - 20)
+                    except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
+                        error = str(e)
                 elif key == "\x0c":
                     lines_limit = _transfer_cycle_lines(lines_limit)
                 elif key in ("\x7f", "\b"):
