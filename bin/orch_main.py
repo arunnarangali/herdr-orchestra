@@ -13206,8 +13206,14 @@ def board_key_add(key="prefix+a"):
 
 
 def transfer_key_add(key="prefix+t"):
-    """`orch transfer key [<key>]`: put the context transfer key in herdr's config.toml (once) and reload herdr."""
+    """`orch transfer key [<key>]`: put the context transfer key in herdr's config.toml (once), refresh the board
+    plugin if linked, and reload herdr."""
     _herdr_key_add(key, "herdr-orchestra.board.transfer", TRANSFER_KEY_BLOCK, "transfer", "orch transfer key prefix+u")
+    d = board_plugin_dir()
+    if d and board_plugin_linked():
+        r = board_plugin_link(d)
+        if r.returncode != 0:
+            warn(f"could not refresh the herdr board plugin ({r.stderr.strip() or r.stdout.strip()}); run: orch view plugin refresh")
 
 
 def board_plugin_dir():
