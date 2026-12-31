@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.65.1] - 2026-12-31
+
+**Refresh the Herdr board plugin during `orch transfer key` and warn if `install.sh` cannot refresh it.**
+
+- **`orch transfer key`**: when the `herdr-orchestra.board` plugin is already linked in Herdr, re-links it to `current` so `prefix+t` works immediately without `Action rejected: plugin action not found`.
+- **`install.sh`**: prints a warning instead of silently ignoring errors when `orch view plugin refresh` fails during an update.
+
+Token cost: no text sent to any agent changed.
+
 ## [6.65.0] - 2026-12-30
 
 **Added `orch transfer` — a zero-dependency truecolor TUI to hand off context between any two live Herdr agents.** Works across `agy`, `pi`, `claude`, `codex`, `opencode`, `kimi`, and any other agent Herdr recognizes, both in classic terminal Herdr (popup via `prefix+t`) and in the Herdr Desktop app (`herdr-app`).
