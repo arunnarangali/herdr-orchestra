@@ -198,7 +198,8 @@ if ! "$CUR/bin/orch" agents sync; then
 fi
 # the board popup plugin: a link made by an older version points at that version's folder; move it to `current`
 if ! REFRESH_OUT=$(ORCH_SHARE="$SHARE" "$CUR/bin/orch" view plugin refresh 2>&1); then
-  warn "could not refresh the herdr board plugin (${REFRESH_OUT:-unknown error}); it will auto-refresh next time orch runs inside herdr, or run: orch view plugin refresh"
+  REFRESH_ERR=$(printf '%s\n' "$REFRESH_OUT" | grep -m1 '^WARN ' || printf '%s\n' "$REFRESH_OUT" | head -n1)
+  warn "could not refresh the herdr board plugin (${REFRESH_ERR:-unknown error}); it will auto-refresh next time orch runs inside herdr, or run: orch view plugin refresh"
 fi
 
 # clean up files from pre-repo kit versions

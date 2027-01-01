@@ -13175,10 +13175,26 @@ def herdr_key_bound(command_id):
     if not cfg.is_file():
         return False
     try:
-        text = cfg.read_text()
+        raw = cfg.read_bytes()
     except OSError:
         return False
-    return bool(re.search(rf'(?ms)^\[\[keys\.command\]\][^\[]*?command\s*=\s*"{re.escape(command_id)}"', text))
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+        cmds = (data.get("keys") or {}).get("command") or []
+        return any(isinstance(entry, dict) and entry.get("command") == command_id for entry in cmds)
+    except Exception:
+        in_block = False
+        for line in text.splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("["):
+                in_block = s == "[[keys.command]]"
+            elif in_block and re.match(rf'^command\s*=\s*"{re.escape(command_id)}"(?:\s*(?:#.*)?)?$', s):
+                return True
+        return False
 
 
 def _herdr_key_add(key, command_id, block, label, alt_hint):
@@ -13203,7 +13219,11 @@ def _herdr_key_add(key, command_id, block, label, alt_hint):
             f.write(("\n" if text and not text.endswith("\n") else "") + ("\n" if text else "")
                     + block.format(key=key))
         print(f"added the {label} key {key} to {cfg}")
-    r = subprocess.run([HERDR, "server", "reload-config"], text=True, capture_output=True)
+    try:
+        r = subprocess.run([HERDR, "server", "reload-config"], text=True, capture_output=True,
+                           timeout=HERDR_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        r = subprocess.CompletedProcess([HERDR], 1, "", f"herdr did not answer ({e})")
     if r.returncode == 0:
         print("herdr reloaded its config: press your herdr prefix (default ctrl+b), let go, then the key's letter")
     else:
@@ -13211,26 +13231,31 @@ def _herdr_key_add(key, command_id, block, label, alt_hint):
               f"or run `herdr server reload-config` inside herdr")
 
 
-def board_key_add(key="prefix+a"):
-    """`orch view plugin key [<key>]`: put the board key in herdr's config.toml (once), refresh the board plugin if
-    linked, and make herdr reload it."""
-    _herdr_key_add(key, "herdr-orchestra.board.open", BOARD_KEY_BLOCK, "board", "orch view plugin key prefix+i")
+def _refresh_board_plugin_if_linked():
+    """Refresh the linked Herdr board plugin, warning (and queuing auto-refresh) if Herdr fails."""
     d = board_plugin_dir()
     if d and board_plugin_linked():
         r = board_plugin_link(d)
         if r.returncode != 0:
-            warn(f"could not refresh the herdr board plugin ({r.stderr.strip() or r.stdout.strip()}); run: orch view plugin refresh")
+            st = settings_load()
+            st["plugin_refresh_needed"] = True
+            settings_save(st)
+            err = (r.stderr or r.stdout).strip() or "unknown error"
+            print(f"WARN could not refresh the herdr board plugin ({err}); run: orch view plugin refresh")
+
+
+def board_key_add(key="prefix+a"):
+    """`orch view plugin key [<key>]`: put the board key in herdr's config.toml (once), refresh the board plugin if
+    linked, and make herdr reload it."""
+    _herdr_key_add(key, "herdr-orchestra.board.open", BOARD_KEY_BLOCK, "board", "orch view plugin key prefix+i")
+    _refresh_board_plugin_if_linked()
 
 
 def transfer_key_add(key="prefix+t"):
     """`orch transfer key [<key>]`: put the context transfer key in herdr's config.toml (once), refresh the board
     plugin if linked, and reload herdr."""
     _herdr_key_add(key, "herdr-orchestra.board.transfer", TRANSFER_KEY_BLOCK, "transfer", "orch transfer key prefix+u")
-    d = board_plugin_dir()
-    if d and board_plugin_linked():
-        r = board_plugin_link(d)
-        if r.returncode != 0:
-            warn(f"could not refresh the herdr board plugin ({r.stderr.strip() or r.stdout.strip()}); run: orch view plugin refresh")
+    _refresh_board_plugin_if_linked()
 
 
 def board_plugin_dir():
@@ -13325,8 +13350,18 @@ def maybe_refresh_board_plugin():
     if not settings_load().get("plugin_refresh_needed"):
         return
     d = board_plugin_dir()
-    if d:
-        with contextlib.suppress(OSError):
+    if not d:
+        return
+    lock_path = share_dir() / ".plugin-refresh.lock"
+    with contextlib.suppress(OSError):
+        share_dir().mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "w") as lf:
+            try:
+                fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            if not settings_load().get("plugin_refresh_needed"):
+                return
             board_plugin_link(d, timeout=min(5, HERDR_TIMEOUT_S))
 
 
@@ -16912,9 +16947,13 @@ def settings_load():
 def settings_save(data):
     with contextlib.suppress(OSError):
         share_dir().mkdir(parents=True, exist_ok=True)
-        tmp = share_dir() / "settings.json.tmp"
-        tmp.write_text(json.dumps(data, indent=1))
-        os.replace(tmp, share_dir() / "settings.json")
+        tmp = share_dir() / f"settings.json.{os.getpid()}.tmp"
+        try:
+            tmp.write_text(json.dumps(data, indent=1))
+            os.replace(tmp, share_dir() / "settings.json")
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
 
 
 def auto_update_on():
@@ -19249,8 +19288,8 @@ if __name__ == "__main__":
         print(f"herdr-orchestra {installed_version()}")
         update_notice()
         sys.exit(0)
-    if not (len(sys.argv) >= 2 and sys.argv[1] == "update") and not (
-            len(sys.argv) >= 4 and sys.argv[1:3] == ["view", "plugin"] and sys.argv[3] in ("refresh", "unlink")):
+    if (len(sys.argv) >= 2 and sys.argv[1] not in ("--help", "-h", "help", "update") and not (
+            len(sys.argv) >= 4 and sys.argv[1:3] == ["view", "plugin"] and sys.argv[3] in ("link", "refresh", "unlink"))):
         maybe_refresh_board_plugin()
     NO_REPO_COMMANDS = {"lead": cmd_lead, "agents": cmd_agents, "doctor": cmd_doctor, "models": cmd_models,
                         "team": cmd_team, "update": cmd_update, "config": cmd_config, "mode": cmd_mode,
