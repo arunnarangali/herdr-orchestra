@@ -2453,6 +2453,24 @@ env -u HERDR_ENV -u HERDR_PANE_ID ORCH_SHARE="$PS" "$PS/current/bin/orch" config
 check "…auto-refresh does not run outside herdr" '! grep -q "^plugin link" "$FH/team.log" && grep -q "\"plugin_refresh_needed\": true" "$PS/settings.json"'
 HERDR_ENV=1 ORCH_SHARE="$PS" "$PS/current/bin/orch" config >/dev/null 2>&1
 check "…auto-refresh re-links the board plugin and clears the flag next time orch runs inside herdr" 'grep -q "^plugin link $PS/current/view/herdr-plugin$" "$FH/team.log" && ! grep -q "plugin_refresh_needed" "$PS/settings.json"'
+# unlink clears plugin_refresh_needed too
+HERDR=/nonexistent-herdr-bin pso view plugin refresh >/dev/null 2>&1 || true
+pso view plugin unlink >/dev/null 2>&1
+check "orch view plugin unlink clears plugin_refresh_needed" '! grep -q "plugin_refresh_needed" "$PS/settings.json"'
+# board_key_add / transfer_key_add warn cleanly (no NameError) and set plugin_refresh_needed when herdr plugin link fails
+pso view plugin link >/dev/null 2>&1
+KCFG="$WORK/kcfg"; mkdir -p "$KCFG/herdr"
+out=$(XDG_CONFIG_HOME="$KCFG" HERDR=/nonexistent-herdr-bin pso view plugin key 2>&1); rc=$?
+check "orch view plugin key warns cleanly without crashing when herdr plugin link fails" '[ "$rc" -eq 0 ] && grep -q "WARN could not refresh" <<<"$out" && grep -q "\"plugin_refresh_needed\": true" "$PS/settings.json"'
+# herdr_key_bound ignores comments and handles brackets in preceding fields
+cat > "$KCFG/herdr/config.toml" <<'TOML'
+[[keys.command]]
+key = "prefix+a"
+description = "board [popup]"
+# command = "herdr-orchestra.board.transfer"
+command = "herdr-orchestra.board.open"
+TOML
+check "herdr_key_bound handles brackets and ignores commented-out command lines" 'XDG_CONFIG_HOME="$KCFG" python3 -c "import sys; sys.path.insert(0, \"$ROOT/bin\"); import orch_main as m; sys.exit(0 if m.herdr_key_bound(\"herdr-orchestra.board.open\") and not m.herdr_key_bound(\"herdr-orchestra.board.transfer\") else 1)"'
 pso view plugin unlink >/dev/null 2>&1
 check "the installer refreshes the board plugin link after every install and update" 'grep -q "orch\" view plugin refresh" "$ROOT/install.sh"'
 # the popup must start in the repo of the pane you were in (herdr starts it in the plugin's own folder otherwise)
