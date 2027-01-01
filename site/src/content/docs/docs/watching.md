@@ -132,8 +132,8 @@ The app runs its terminals on herdr-core (`hc`), so orch starts the board there.
 **How it works:**
 - **File-based handoff:** captures up to `--lines N` (default `2000`; press `l` in the TUI to cycle `500 → 1000 → 2000 → 5000 → 10000`) to `/tmp/orch-transfer-<pane>-<ts>.txt` and sends only a short pointer prompt with the line count so you don't waste tokens pasting raw scrollback.
 - **Live 24-bit truecolor preview:** renders each agent's raw `--ansi` RGB foregrounds and backgrounds off the UI thread as you move through agents grouped by workspace.
-- **Safe 2-step flow + confirm:** pick `SOURCE`, then `TARGET` (the source row is disabled so you can't send to itself), review a warning if the target is `working` or `blocked`, and add an optional note before pressing `Enter` to send.
-- **Keys:** `↑`/`↓` or `j`/`k` move, `Enter` select/send, `l` cycle lines, `b`/`Esc` go back, `r` refresh, `q` quit. `orch transfer --once` prints live agents once.
+- **Safe 2-step flow + confirm:** pick `SOURCE`, then `TARGET` (the source row is disabled so you can't send to itself), review a warning if the target is `working` or `blocked`, and add an optional note before pressing `Enter` to send. Click **`✦`** at the right end of the note box (or press `Ctrl+G`) to have the selected target agent draft an editable handoff note from the captured context.
+- **Keys:** `↑`/`↓` or `j`/`k` move, `Enter` select/send, `l` cycle lines, `b`/`Esc` go back, `r` refresh, `q` quit; on confirm: `Ctrl+G` or click `✦` to draft note, `Ctrl+U` clear note, `Ctrl+V` view captured text, `Ctrl+L` cycle lines. `orch transfer --once` prints live agents once.
 
 ### Open it with a keybind (terminal Herdr)
 

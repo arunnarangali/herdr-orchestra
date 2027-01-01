@@ -15802,7 +15802,7 @@ USAGE = """usage: orch <command> [args]
                            [f] or [enter] on a milestone shows its changed files, [enter] on a file its diff;
                            [enter] on an agent its details (tokens, milestones), [j] there jumps to its pane
   transfer [--lines N] [--once] | key [<key>]   truecolor TUI to transfer context between any two live Herdr agents
-                           (file-based handoff, prefix+t popup keybind via `orch transfer key`)
+                           (file-based handoff, AI-drafted note via ✦/Ctrl+G, prefix+t via `orch transfer key`)
   changes [Mn [file]] [--json]  what each milestone changed: files with +/- counts, or one file's diff
                            (live while a coder works, unsaved files included; landed = its commit). Read-only
   sentinel [--json]        Orch Sentinel's findings for this run: what orch meant to do vs what its records show
