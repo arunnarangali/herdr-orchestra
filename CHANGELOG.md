@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.66.1] - 2027-01-01
+
+**Auto-heal stale Herdr board/transfer plugins after an update and stop hiding refresh errors.**
+
+- **Non-zero exit & real error in `install.sh`:** `orch view plugin refresh` now exits non-zero when `herdr plugin link` fails (instead of exiting `0` and hiding the warning behind `>/dev/null`), and `install.sh` prints the actual reason.
+- **Auto-refresh inside Herdr:** if `orch update` runs while Herdr isn't running, `orch` records `plugin_refresh_needed` in `settings.json` and automatically re-links the Herdr plugin to `current` the next time `orch` runs inside Herdr, so `orch board` and `orch transfer` popups stay up to date without manual steps.
+- **`orch update` transfer key hint & `orch view plugin key` refresh:** `orch update` prints a 1-line tip to run `orch transfer key` when the board plugin is linked without a `prefix+t` binding, and `orch view plugin key` also refreshes the linked plugin.
+
+Token cost: no text sent to any agent changed.
+
 ## [6.66.0] - 2027-01-01
 
 **AI-drafted handoff notes and a multi-line note textbox on the `orch transfer` confirm screen.**

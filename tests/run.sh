@@ -2445,6 +2445,14 @@ out=$(pso view plugin refresh 2>&1)
 check "…a link made by an older version (herdr lists it, orch left no note) is moved to current" 'grep -q "^plugin link $PS/current/view/herdr-plugin$" "$FH/team.log" && grep -q "re-linked" <<<"$out"'
 rm -f "$FH/plugins"; : > "$FH/team.log"; pso view plugin refresh >/dev/null 2>&1
 check "…after that orch remembers the link and refreshes it on its own" 'grep -q "^plugin link $PS/current/view/herdr-plugin$" "$FH/team.log"'
+# when herdr is unavailable during update/refresh, refresh exits non-zero, marks plugin_refresh_needed, and auto-heals inside herdr
+: > "$FH/team.log"
+out=$(HERDR=/nonexistent-herdr-bin pso view plugin refresh 2>&1); rc=$?
+check "orch view plugin refresh exits non-zero and marks plugin_refresh_needed when herdr fails" '[ "$rc" -ne 0 ] && grep -q "WARN could not re-link" <<<"$out" && grep -q "\"plugin_refresh_needed\": true" "$PS/settings.json"'
+env -u HERDR_ENV -u HERDR_PANE_ID ORCH_SHARE="$PS" "$PS/current/bin/orch" config >/dev/null 2>&1
+check "…auto-refresh does not run outside herdr" '! grep -q "^plugin link" "$FH/team.log" && grep -q "\"plugin_refresh_needed\": true" "$PS/settings.json"'
+HERDR_ENV=1 ORCH_SHARE="$PS" "$PS/current/bin/orch" config >/dev/null 2>&1
+check "…auto-refresh re-links the board plugin and clears the flag next time orch runs inside herdr" 'grep -q "^plugin link $PS/current/view/herdr-plugin$" "$FH/team.log" && ! grep -q "plugin_refresh_needed" "$PS/settings.json"'
 pso view plugin unlink >/dev/null 2>&1
 check "the installer refreshes the board plugin link after every install and update" 'grep -q "orch\" view plugin refresh" "$ROOT/install.sh"'
 # the popup must start in the repo of the pane you were in (herdr starts it in the plugin's own folder otherwise)
