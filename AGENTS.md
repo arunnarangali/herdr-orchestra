@@ -30,4 +30,5 @@ The goal is low **total** token use in a run: the lead, every coder and the revi
 - **Full check:** run `bash tests/parallel.sh` after every change. Never run `tests/run.sh` directly: it is only the source `parallel.sh` reads. Re-check all existing features, not only the new one.
 - **Version and changelog:** every PR bumps `VERSION` and `package.json` to the next free version above `main` and adds a `CHANGELOG.md` entry. A merge to main with a new version releases by itself.
 - **Never push to main** and never merge a PR. Work on a branch and open a PR; the maintainer merges by hand ("Rebase and merge", so keep the branch linear, no merge commits).
+- **PR review loop:** after opening any PR, always follow `.agents/skills/pr-review-loop/SKILL.md` (spawn an independent reviewer agent to review and comment on the PR, fix every finding, push, and repeat until the reviewer posts `APPROVED`).
 - **Plain words:** changelogs, PR descriptions and lead text use simple language with a short example.

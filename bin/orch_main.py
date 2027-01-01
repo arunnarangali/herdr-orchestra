@@ -13169,6 +13169,18 @@ def herdr_config_path():
     return Path(base) / "herdr" / "config.toml"
 
 
+def herdr_key_bound(command_id):
+    """True when `command_id` already has a [[keys.command]] entry in herdr's config.toml."""
+    cfg = herdr_config_path()
+    if not cfg.is_file():
+        return False
+    try:
+        text = cfg.read_text()
+    except OSError:
+        return False
+    return bool(re.search(rf'(?ms)^\[\[keys\.command\]\][^\[]*?command\s*=\s*"{re.escape(command_id)}"', text))
+
+
 def _herdr_key_add(key, command_id, block, label, alt_hint):
     """Put a plugin action keybinding in herdr's config.toml (once) and ask herdr to reload it."""
     if not re.fullmatch(r"[A-Za-z0-9+_-]+", key):
@@ -13200,9 +13212,14 @@ def _herdr_key_add(key, command_id, block, label, alt_hint):
 
 
 def board_key_add(key="prefix+a"):
-    """`orch view plugin key [<key>]`: put the board key in herdr's config.toml (once) and make herdr reload it.
-    `orch view plugin link` alone gives no key: herdr reads keys only from its config, so prefix+a did nothing."""
+    """`orch view plugin key [<key>]`: put the board key in herdr's config.toml (once), refresh the board plugin if
+    linked, and make herdr reload it."""
     _herdr_key_add(key, "herdr-orchestra.board.open", BOARD_KEY_BLOCK, "board", "orch view plugin key prefix+i")
+    d = board_plugin_dir()
+    if d and board_plugin_linked():
+        r = board_plugin_link(d)
+        if r.returncode != 0:
+            warn(f"could not refresh the herdr board plugin ({r.stderr.strip() or r.stdout.strip()}); run: orch view plugin refresh")
 
 
 def transfer_key_add(key="prefix+t"):
@@ -13280,22 +13297,37 @@ def board_plugin_linked():
     return r.returncode == 0 and VIEW_PLUGIN_ID in r.stdout
 
 
-def board_plugin_link(d):
+def board_plugin_link(d, timeout=None):
     """Link the board plugin folder `d` in herdr. Unlinks first, so a link to another folder (an older version's)
     is replaced instead of refused as a duplicate id."""
+    t = HERDR_TIMEOUT_S if timeout is None else timeout
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
         subprocess.run([HERDR, "plugin", "unlink", VIEW_PLUGIN_ID], text=True, capture_output=True,
-                       timeout=HERDR_TIMEOUT_S, stdin=subprocess.DEVNULL)
+                       timeout=t, stdin=subprocess.DEVNULL)
     try:
         r = subprocess.run([HERDR, "plugin", "link", str(d)], text=True, capture_output=True,
-                           timeout=HERDR_TIMEOUT_S, stdin=subprocess.DEVNULL)
+                           timeout=t, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
         return subprocess.CompletedProcess([HERDR], 1, "", f"herdr did not answer ({e})")
     if r.returncode == 0:
         st = settings_load()
         st["board_plugin_linked"] = True
+        st.pop("plugin_refresh_needed", None)
         settings_save(st)
     return r
+
+
+def maybe_refresh_board_plugin():
+    """If an install/update could not re-link the Herdr board plugin (e.g. Herdr was not running), quietly retry
+    once orch runs inside Herdr so popups and new actions (like transfer) work without manual steps."""
+    if not (os.environ.get("HERDR_ENV") == "1" or os.environ.get("HERDR_PANE_ID")):
+        return
+    if not settings_load().get("plugin_refresh_needed"):
+        return
+    d = board_plugin_dir()
+    if d:
+        with contextlib.suppress(OSError):
+            board_plugin_link(d, timeout=min(5, HERDR_TIMEOUT_S))
 
 
 def cmd_view(args):
@@ -13346,15 +13378,25 @@ def cmd_view(args):
         d = board_plugin_dir()
         if act == "refresh":
             # run by install.sh after every install or update: a link made by an older version points at that
-            # version's own folder, so herdr kept running the old popup. Quiet and never fails the install.
+            # version's own folder, so herdr kept running the old popup. Exits non-zero if re-linking fails so
+            # install.sh can warn, and remembers to retry automatically next time orch runs inside herdr.
+            rc = 0
             if d and board_plugin_linked():
                 r = board_plugin_link(d)
-                print(f"board popup plugin re-linked to {d}" if r.returncode == 0
-                      else f"WARN could not re-link the board popup plugin: {(r.stdout + r.stderr).strip()} "
-                           f"(run `orch view plugin link`)")
+                if r.returncode == 0:
+                    print(f"board popup plugin re-linked to {d}")
+                else:
+                    rc = r.returncode or 1
+                    st = settings_load()
+                    st["plugin_refresh_needed"] = True
+                    settings_save(st)
+                    print(f"WARN could not re-link the board popup plugin: {(r.stdout + r.stderr).strip()} "
+                          f"(run `orch view plugin refresh`)")
             if (herdr_app_mods_dir() / APP_MOD_NAME / "mod.json").is_file():     # the desktop app's board mod
                 with contextlib.suppress(OSError, SystemExit):
                     print(f"desktop app board mod updated: {app_mod_install(quiet=True)}")
+            if rc:
+                sys.exit(rc)
             return
         if act == "link":
             if not d:
@@ -13379,7 +13421,9 @@ def cmd_view(args):
             r = subprocess.run([HERDR, "plugin", "unlink", VIEW_PLUGIN_ID], text=True, capture_output=True)
             print((r.stdout + r.stderr).strip() or f"unlinked {VIEW_PLUGIN_ID}")
             st = settings_load()
-            if st.pop("board_plugin_linked", None) is not None:
+            changed = st.pop("board_plugin_linked", None) is not None
+            changed = (st.pop("plugin_refresh_needed", None) is not None) or changed
+            if changed:
                 settings_save(st)
             sys.exit(r.returncode)
         die("usage: orch view plugin link|key [<key>]|unlink|refresh   (herdr 0.7.4 or newer)")
@@ -17188,6 +17232,8 @@ def cmd_update(args):
             print(f"  - {x}")
     if ver_tuple(cur):
         print(f"Go back any time: orch update --version v{cur}")
+    if board_plugin_linked() and not herdr_key_bound("herdr-orchestra.board.transfer"):
+        print("Tip: run `orch transfer key` to bind prefix+t in Herdr for context transfer.")
 
 
 # ---------------------------------------------------------------- run modes: panes (herdr) or subagent (one Pi window)
@@ -19203,6 +19249,9 @@ if __name__ == "__main__":
         print(f"herdr-orchestra {installed_version()}")
         update_notice()
         sys.exit(0)
+    if not (len(sys.argv) >= 2 and sys.argv[1] == "update") and not (
+            len(sys.argv) >= 4 and sys.argv[1:3] == ["view", "plugin"] and sys.argv[3] in ("refresh", "unlink")):
+        maybe_refresh_board_plugin()
     NO_REPO_COMMANDS = {"lead": cmd_lead, "agents": cmd_agents, "doctor": cmd_doctor, "models": cmd_models,
                         "team": cmd_team, "update": cmd_update, "config": cmd_config, "mode": cmd_mode,
                         "setup": cmd_setup, "guard": cmd_guard, "benchmark": cmd_benchmark,
