@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow [semantic versioning](https://semver.org).
 
+## [6.66.0] - 2027-01-01
+
+**AI-drafted handoff notes and a multi-line note textbox on the `orch transfer` confirm screen.**
+
+- **One-click AI note drafting (`✦` / `Ctrl+G`):** On the last step of `orch transfer`, click the **`✦`** icon at the right end of the **Optional note** box (or press `Ctrl+G`) to have the selected **TO** agent's CLI read the captured transfer context and draft a short handoff note in the background (`claude`, `codex`, `agy`, `pi`, `opencode`, `amp`, `hermes`, `gemini`). An animated spinner shows progress until the note arrives.
+- **Multi-line wrapped note box with full editing:** Long notes wrap onto multiple lines instead of scrolling horizontally, and you can edit anywhere with `↑`/`↓`/`←`/`→`, `Backspace`, `Ctrl+A`/`Ctrl+E`, and `Ctrl+U` before pressing `Enter` to send.
+- **Clean error surfacing & `Ctrl+V` fix:** Extracts the real error line from agent CLIs (skipping `Warning:` / `session_id:` noise), passes `--skip-git-repo-check --ephemeral` to `codex exec`, and fixes `Ctrl+V` file preview on the confirm screen to use `_transfer_read_context`.
+
+Token cost: no text sent to any agent changed.
+
 ## [6.65.1] - 2026-12-31
 
 **Refresh the Herdr board plugin during `orch transfer key` and warn if `install.sh` cannot refresh it.**

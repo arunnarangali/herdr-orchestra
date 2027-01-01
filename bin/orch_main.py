@@ -15012,7 +15012,193 @@ def _transfer_status_code(status):
     return "31"
 
 
-def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit, cols, height, note="", error="", view_lines=None, view_scroll=0):
+TRANSFER_AI_TIMEOUT_S = 60
+TRANSFER_AI_MAX_CHARS = 12000
+TRANSFER_SPINNER = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
+
+def _transfer_ai_prompt(context, src, dst):
+    clean = _transfer_strip_ansi(context or "").strip()
+    if len(clean) > TRANSFER_AI_MAX_CHARS:
+        clean = clean[-TRANSFER_AI_MAX_CHARS:]
+    src_kind = _transfer_agent_kind(src) if isinstance(src, dict) else "agent"
+    dst_kind = _transfer_agent_kind(dst) if isinstance(dst, dict) else "agent"
+    return (
+        f"You are drafting a handoff note for a {dst_kind} coding agent taking over from a {src_kind} session.\n"
+        "Read the terminal transcript below and write a concise 1-2 sentence handoff note summarizing "
+        "what was being worked on, current progress/status, and the immediate next step.\n"
+        "Output ONLY the plain note text on a single line — no quotes, no markdown, no bullet points, no preamble.\n\n"
+        "--- TRANSCRIPT ---\n"
+        f"{clean}"
+    )
+
+
+def _transfer_ai_cmd(kind, prompt):
+    """Return (argv, stdin_text) to run the selected TO agent's CLI in one-shot mode."""
+    k = (kind or "").strip().lower()
+    specs = {
+        "claude": ("claude", ["claude", "-p", "--output-format", "text", "--no-session-persistence", "--tools", ""], prompt),
+        "codex": ("codex", ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-"], prompt),
+        "agy": ("agy", ["agy", "--output-format", "text", "--disable-slash-commands", "--effort", "low", f"-p={prompt}"], None),
+        "pi": ("pi", ["pi", "-p", "--no-session", "--no-tools", "--", prompt], None),
+        "opencode": ("opencode", ["opencode", "run", prompt], None),
+        "amp": ("amp", ["amp", "-x"], prompt),
+        "hermes": ("hermes", ["hermes", "chat", "--query-file", "-", "--oneshot", "-Q"], prompt),
+        "gemini": ("gemini", ["gemini", "-p", prompt], None),
+    }
+    spec = specs.get(k)
+    if not spec:
+        raise RuntimeError(f"Agent '{k or 'unknown'}' does not support one-shot note generation")
+    binary, argv, stdin_text = spec
+    if not shutil.which(binary):
+        raise RuntimeError(f"Agent CLI '{binary}' not found on PATH")
+    return argv, stdin_text
+
+
+def _transfer_clean_ai_note(text):
+    clean = _transfer_strip_ansi(text or "").strip()
+    lines = [ln.strip() for ln in clean.splitlines() if ln.strip()]
+    joined = " ".join(lines)
+    if len(joined) >= 2 and joined[0] == joined[-1] and joined[0] in ('"', "'", "`"):
+        joined = joined[1:-1].strip()
+    return joined
+
+
+def _transfer_ai_error(stdout, stderr, fallback):
+    """Extract the most informative error line from an agent CLI's stderr/stdout."""
+    lines = []
+    for raw in (stderr, stdout):
+        for ln in _transfer_strip_ansi(raw or "").splitlines():
+            s = ln.strip()
+            if s:
+                lines.append(s)
+    if not lines:
+        return fallback
+    meaningful = [ln for ln in lines if not ln.lower().startswith(("warning:", "session_id:"))]
+    picked = meaningful[-1] if meaningful else lines[-1]
+    return picked[:140]
+
+
+def _transfer_generate_note(src, dst, lines, timeout=TRANSFER_AI_TIMEOUT_S):
+    """Read source transfer context and ask the selected TO agent's CLI to draft a handoff note."""
+    src_id = _transfer_agent_target(src)
+    if not src_id:
+        raise RuntimeError("Source agent has no pane ID")
+    context = _transfer_read_context(src_id, lines)
+    if not context:
+        raise RuntimeError("Source agent has no output to summarize")
+    prompt = _transfer_ai_prompt(context, src, dst)
+    argv, stdin_text = _transfer_ai_cmd(_transfer_agent_kind(dst), prompt)
+    r = subprocess.run(argv, input=stdin_text, text=True, capture_output=True, timeout=timeout)
+    if r.returncode != 0:
+        msg = _transfer_ai_error(r.stdout, r.stderr, f"{argv[0]} exited with {r.returncode}")
+        raise RuntimeError(f"AI note failed: {msg}")
+    note = _transfer_clean_ai_note(r.stdout)
+    if not note:
+        err = _transfer_ai_error("", r.stderr, "")
+        raise RuntimeError(f"AI note failed: {err}" if err else "AI agent returned an empty note")
+    return note
+
+
+def _transfer_ai_box_layout(cols, has_warn, box_lines=1):
+    """Compute 1-indexed screen geometry for the confirm-step note textbox and right-end AI icon button."""
+    cols = max(40, cols)
+    box_w = max(32, cols - 4)
+    btn_inner = 3  # " ✦ "
+    text_w = max(10, box_w - btn_inner - 3)  # borders: │ text │ btn │
+    row_top = 10 + (2 if has_warn else 0)
+    col_btn_start = 4 + text_w
+    col_btn_end = col_btn_start + btn_inner + 1
+    box_lines = max(1, box_lines)
+    return {
+        "box_w": box_w,
+        "text_w": text_w,
+        "btn_inner": btn_inner,
+        "box_lines": box_lines,
+        "row_start": row_top,
+        "row_end": row_top + box_lines + 1,
+        "col_start": col_btn_start,
+        "col_end": col_btn_end,
+    }
+
+
+def _transfer_wrap_note(note, cursor, inner_w):
+    """Word-wrap note into [(start, end), ...] slices and return (slices, cur_line, cur_col)."""
+    inner_w = max(4, inner_w)
+    cur = len(note) if cursor is None else max(0, min(cursor, len(note)))
+    if not note:
+        return [(0, 0)], 0, 0
+    lines = []
+    pos, n = 0, len(note)
+    while pos < n:
+        if n - pos <= inner_w:
+            lines.append((pos, n))
+            pos = n
+        else:
+            brk = note.rfind(" ", pos, pos + inner_w)
+            if brk > pos:
+                lines.append((pos, brk))
+                pos = brk + 1
+            else:
+                lines.append((pos, pos + inner_w))
+                pos += inner_w
+    if note.endswith(" ") and lines and lines[-1][1] < n:
+        lines.append((n, n))
+    cur_line, cur_col = len(lines) - 1, lines[-1][1] - lines[-1][0]
+    for li, (s, e) in enumerate(lines):
+        if s <= cur <= e:
+            if cur == e and li + 1 < len(lines) and lines[li + 1][0] == e:
+                cur_line, cur_col = li + 1, 0
+            else:
+                cur_line, cur_col = li, cur - s
+            break
+    if cur_col >= inner_w:
+        lines.append((n, n))
+        cur_line, cur_col = len(lines) - 1, 0
+    return lines, cur_line, cur_col
+
+
+def _transfer_render_note_lines(note, cursor, inner_w, max_lines=6, ai_loading=False, dst_kind="", ai_tick=0):
+    """Render wrapped, editable note input lines (each with exact visible width == inner_w)."""
+    inner_w = max(4, inner_w)
+    max_lines = max(1, max_lines)
+    if ai_loading:
+        spin = TRANSFER_SPINNER[ai_tick % len(TRANSFER_SPINNER)]
+        msg = f"{spin} Generating note with {dst_kind or 'agent'}…"
+        if len(msg) > inner_w:
+            msg = msg[:inner_w - 1] + "…"
+        return [f"\x1b[3;36m{msg:<{inner_w}}\x1b[0m"]
+    lines, cur_line, cur_col = _transfer_wrap_note(note, cursor, inner_w)
+    if len(lines) > max_lines:
+        win_start = max(0, min(cur_line - max_lines + 1, len(lines) - max_lines))
+        vis = lines[win_start:win_start + max_lines]
+        rel_cur_line = cur_line - win_start
+    else:
+        vis = lines
+        rel_cur_line = cur_line
+    out = []
+    for li, (s, e) in enumerate(vis):
+        seg = note[s:e]
+        if li == rel_cur_line:
+            before = seg[:cur_col]
+            ch = seg[cur_col] if cur_col < len(seg) else " "
+            after = seg[cur_col + 1:] if cur_col < len(seg) else ""
+            pad = inner_w - (len(before) + 1 + len(after))
+            out.append(f"{before}\x1b[7m{ch}\x1b[0m{after}{' ' * max(0, pad)}")
+        else:
+            out.append(f"{seg:<{inner_w}}")
+    return out
+
+
+def _transfer_move_cursor_vert(note, cursor, inner_w, delta):
+    """Move cursor up (delta=-1) or down (delta=+1) one wrapped visual line."""
+    lines, cur_line, cur_col = _transfer_wrap_note(note, cursor, inner_w)
+    target = max(0, min(len(lines) - 1, cur_line + delta))
+    s, e = lines[target]
+    return min(e, s + cur_col)
+
+
+def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit, cols, height, note="", error="", view_lines=None, view_scroll=0, note_cursor=None, ai_loading=False, ai_tick=0):
     """Render the full truecolor transfer TUI frame as a list of lines fitting cols x height."""
     cols = max(40, cols)
     height = max(12, height)
@@ -15039,7 +15225,7 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
             f" \x1b[2m[↑/↓ j/k] scroll ({len(view_lines)} lines)  [Ctrl+V/Esc/q] back to confirm\x1b[0m", cols)
     elif step == "confirm":
         foot_top = _transfer_pad_ansi(
-            " \x1b[2m[Enter] send  [Backspace] edit note  [Ctrl+V] view file  [Ctrl+L] lines  [Esc] back\x1b[0m", cols)
+            " \x1b[2m[Enter] send  [Ctrl+G / click ✦] draft note  [Ctrl+U] clear  [Ctrl+V] view file  [Ctrl+L] lines  [Esc] back\x1b[0m", cols)
     elif step == "target":
         foot_top = _transfer_pad_ansi(
             " \x1b[2m[↑/↓ j/k] move  [Enter] select  [l] lines  [b] back  [r] refresh  [q/Esc] quit\x1b[0m", cols)
@@ -15059,11 +15245,25 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
             body.append(_transfer_pad_ansi(" " + line, cols))
     elif step == "confirm" and src is not None and dst is not None:
         st_dst = _transfer_agent_status(dst)
+        dst_kind = _transfer_agent_kind(dst)
         warn = ""
         if st_dst in ("working", "blocked"):
             warn = f"\x1b[1;33mWARN:{R} target is currently \x1b[1;{_transfer_status_code(st_dst)}m{st_dst}{R}."
-        note_avail = max(10, cols - 20)
-        shown_note = note if len(note) <= note_avail else "…" + note[-(note_avail - 1):]
+        lay = _transfer_ai_box_layout(cols, bool(warn))
+        text_w = lay["text_w"]
+        btn_inner = lay["btn_inner"]
+        inner_w = max(4, text_w - 2)
+        base_rows = 9 + (2 if warn else 0)  # rows above + borders + hint
+        max_note_lines = max(1, body_h - base_rows)
+        rendered_lines = _transfer_render_note_lines(
+            note, note_cursor, inner_w, max_lines=max_note_lines,
+            ai_loading=ai_loading, dst_kind=dst_kind, ai_tick=ai_tick,
+        )
+        spin = TRANSFER_SPINNER[ai_tick % len(TRANSFER_SPINNER)]
+        btn_txt = f"\x1b[1;36m {spin} \x1b[0m" if ai_loading else "\x1b[1;35m ✦ \x1b[0m"
+        btn_blank = " " * btn_inner
+        icon_row = len(rendered_lines) // 2
+        bc = "\x1b[36m" if ai_loading else "\x1b[2m"
         card = [
             "",
             f"  \x1b[1;32mFROM:\x1b[0m  {_transfer_agent_summary(src)}",
@@ -15074,8 +15274,15 @@ def render_transfer(agents, rows, sel, src, dst, step, preview_text, lines_limit
         if warn:
             card += [f"  {warn}", ""]
         card += [
-            f"  \x1b[1mOptional note:\x1b[0m {shown_note}\x1b[7m \x1b[0m",
-            "  \x1b[2m(type extra instructions to append to the handoff prompt, or press Enter to send)\x1b[0m",
+            f"  \x1b[1mOptional note:\x1b[0m",
+            f"  {bc}┌{'─' * text_w}┬{'─' * btn_inner}┐{R}",
+        ]
+        for li, rline in enumerate(rendered_lines):
+            cell = btn_txt if li == icon_row else btn_blank
+            card.append(f"  {bc}│{R} {rline} {bc}│{R}{cell}{bc}│{R}")
+        card += [
+            f"  {bc}└{'─' * text_w}┴{'─' * btn_inner}┘{R}",
+            f"  \x1b[2m(type/edit note, click ✦ or press Ctrl+G to draft with {dst_kind}, Enter to send)\x1b[0m",
         ]
         for i in range(body_h):
             body.append(_transfer_pad_ansi(card[i] if i < len(card) else "", cols))
@@ -15212,6 +15419,7 @@ def cmd_transfer(args):
     step = "source"
     src = dst = None
     note = ""
+    note_cursor = 0
     error = ""
     rows = _transfer_build_rows(agents)
     sel = _transfer_first_selectable(rows)
@@ -15220,6 +15428,33 @@ def cmd_transfer(args):
     exit_msg = ""
     view_lines = None
     view_scroll = 0
+    ai_loading = [False]
+    ai_gen = [0]
+    ai_result = [None]  # (gen, ok, payload)
+    ai_tick = 0
+
+    def start_ai_note():
+        with lock:
+            if ai_loading[0]:
+                return
+            ai_loading[0] = True
+            ai_gen[0] += 1
+            gen = ai_gen[0]
+            ai_result[0] = None
+        cur_src, cur_dst, cur_lines = src, dst, lines_limit
+
+        def _worker():
+            try:
+                generated = _transfer_generate_note(cur_src, cur_dst, cur_lines)
+                res = (gen, True, generated)
+            except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
+                res = (gen, False, str(e))
+            with lock:
+                if gen == ai_gen[0]:
+                    ai_loading[0] = False
+                    ai_result[0] = res
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def read_key():
         b0 = os.read(fd, 1)
@@ -15231,7 +15466,7 @@ def cmd_transfer(args):
                 nxt = os.read(fd, 1)
                 if nxt == b"[":
                     seq = bytearray()
-                    while len(seq) < 16 and select.select([fd], [], [], 0.02)[0]:
+                    while len(seq) < 24 and select.select([fd], [], [], 0.02)[0]:
                         c = os.read(fd, 1)
                         if not c:
                             break
@@ -15242,6 +15477,19 @@ def cmd_transfer(args):
                         return "UP"
                     if seq == b"B":
                         return "DOWN"
+                    if seq == b"C":
+                        return "RIGHT"
+                    if seq == b"D":
+                        return "LEFT"
+                    if seq.startswith(b"<") and seq.endswith(b"M"):
+                        parts = seq[1:-1].decode("ascii", errors="ignore").split(";")
+                        if len(parts) == 3:
+                            try:
+                                btn, col, row = int(parts[0]), int(parts[1]), int(parts[2])
+                                if btn == 0:
+                                    return ("MOUSE", col, row)
+                            except ValueError:
+                                pass
                     return ""
                 return ""
             return "ESC"
@@ -15261,7 +15509,7 @@ def cmd_transfer(args):
 
     try:
         tty.setcbreak(fd, termios.TCSANOW)
-        sys.stdout.write("\x1b[?1049h\x1b[?25l")
+        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h")
         sys.stdout.flush()
         while True:
             size = shutil.get_terminal_size((100, 30))
@@ -15272,6 +15520,17 @@ def cmd_transfer(args):
                 if dirty_preview[0]:
                     dirty_preview[0] = False
                     redraw = True
+                if ai_result[0] is not None:
+                    _, ok, payload = ai_result[0]
+                    ai_result[0] = None
+                    if ok:
+                        note = payload
+                        note_cursor = len(note)
+                        error = ""
+                    else:
+                        error = payload
+                    redraw = True
+                is_ai_loading = ai_loading[0]
             if step in ("source", "target") and 0 <= sel < len(rows) and rows[sel][0] == "agent":
                 request_preview(_transfer_agent_target(rows[sel][1]))
             if redraw:
@@ -15283,12 +15542,16 @@ def cmd_transfer(args):
                         ptxt = preview_cache.get(t, "Loading preview…")
                 frame = render_transfer(agents, rows, sel, src, dst, step, ptxt,
                                         lines_limit, size.columns, size.lines, note=note, error=error,
-                                        view_lines=view_lines, view_scroll=view_scroll)
+                                        view_lines=view_lines, view_scroll=view_scroll,
+                                        note_cursor=note_cursor, ai_loading=is_ai_loading, ai_tick=ai_tick)
                 sys.stdout.write("\x1b[H\x1b[2J" + "\r\n".join(frame))
                 sys.stdout.flush()
 
             ready, _, _ = select.select([fd], [], [], 0.08)
             if not ready:
+                if is_ai_loading:
+                    ai_tick += 1
+                    redraw = True
                 continue
             key = read_key()
             if key is None:
@@ -15307,19 +15570,59 @@ def cmd_transfer(args):
                         view_scroll = min(max(0, len(view_lines) - 1), view_scroll + 1)
                     redraw = True
                     continue
+                if isinstance(key, tuple) and key[0] == "MOUSE":
+                    _, mcol, mrow = key
+                    has_warn = _transfer_agent_status(dst) in ("working", "blocked")
+                    base_lay = _transfer_ai_box_layout(size.columns, has_warn)
+                    inner_w = max(4, base_lay["text_w"] - 2)
+                    body_h = max(4, max(12, size.lines) - 5)
+                    max_nl = max(1, body_h - (9 + (2 if has_warn else 0)))
+                    cur_lines = 1 if is_ai_loading else min(max_nl, len(_transfer_wrap_note(note, note_cursor, inner_w)[0]))
+                    lay = _transfer_ai_box_layout(size.columns, has_warn, box_lines=cur_lines)
+                    if lay["row_start"] <= mrow <= lay["row_end"] and lay["col_start"] <= mcol <= lay["col_end"]:
+                        start_ai_note()
+                        redraw = True
+                    continue
                 if key == "ESC":
-                    step, dst, note = "target", None, ""
+                    with lock:
+                        ai_gen[0] += 1
+                        ai_loading[0] = False
+                        ai_result[0] = None
+                    step, dst, note, note_cursor = "target", None, "", 0
+                elif key == "\x07":
+                    start_ai_note()
                 elif key == "\x16":
                     try:
-                        raw = _transfer_capture_pane(src, lines_limit, ansi=False)
-                        view_lines = raw.splitlines() or ["(empty capture)"]
+                        raw = _transfer_read_context(_transfer_agent_target(src), lines_limit)
+                        view_lines = _transfer_strip_ansi(raw).splitlines() or ["(empty capture)"]
                         view_scroll = max(0, len(view_lines) - 20)
                     except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
                         error = str(e)
                 elif key == "\x0c":
                     lines_limit = _transfer_cycle_lines(lines_limit)
+                elif is_ai_loading:
+                    redraw = True
+                    continue
+                elif key == "UP":
+                    inner_w = max(4, _transfer_ai_box_layout(size.columns, False)["text_w"] - 2)
+                    note_cursor = _transfer_move_cursor_vert(note, note_cursor, inner_w, -1)
+                elif key == "DOWN":
+                    inner_w = max(4, _transfer_ai_box_layout(size.columns, False)["text_w"] - 2)
+                    note_cursor = _transfer_move_cursor_vert(note, note_cursor, inner_w, 1)
+                elif key == "LEFT":
+                    note_cursor = max(0, note_cursor - 1)
+                elif key == "RIGHT":
+                    note_cursor = min(len(note), note_cursor + 1)
+                elif key == "\x01":
+                    note_cursor = 0
+                elif key == "\x05":
+                    note_cursor = len(note)
+                elif key == "\x15":
+                    note, note_cursor = "", 0
                 elif key in ("\x7f", "\b"):
-                    note = note[:-1]
+                    if note_cursor > 0:
+                        note = note[:note_cursor - 1] + note[note_cursor:]
+                        note_cursor -= 1
                 elif key in ("\r", "\n"):
                     try:
                         path, count, sid, did = _transfer_send(src, dst, lines_limit, note=note)
@@ -15327,11 +15630,14 @@ def cmd_transfer(args):
                         break
                     except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
                         error = str(e)
-                elif len(key) == 1 and key.isprintable():
-                    note += key
+                elif isinstance(key, str) and len(key) == 1 and key.isprintable():
+                    note = note[:note_cursor] + key + note[note_cursor:]
+                    note_cursor += 1
                 redraw = True
                 continue
 
+            if isinstance(key, tuple):
+                continue
             if key in ("q", "Q", "ESC"):
                 break
             elif key in ("UP", "k", "K"):
@@ -15366,13 +15672,14 @@ def cmd_transfer(args):
                         sel = _transfer_first_selectable(rows)
                     elif step == "target":
                         dst = chosen
+                        note, note_cursor = "", 0
                         step = "confirm"
             redraw = True
     except KeyboardInterrupt:
         pass
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        sys.stdout.write("\x1b[?25h\x1b[?1049l")
+        sys.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
         sys.stdout.flush()
     if exit_msg:
         print(exit_msg)

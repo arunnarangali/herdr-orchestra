@@ -4861,5 +4861,91 @@ grep -q "herdr-orchestra.board.transfer" "$TD/cfg/herdr/config.toml" && grep -q 
 rm -rf "$TD"
 '
 
+check "orch transfer: AI note generation via TO agent, note textbox + right-end AI button layout" '
+python3 -c "
+import importlib.machinery, importlib.util, subprocess
+from unittest.mock import patch
+l = importlib.machinery.SourceFileLoader(\"orch_main\", \"$ROOT/bin/orch_main.py\")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(\"orch_main\", l)); l.exec_module(m)
+
+agents = [
+    {\"agent\": \"agy\", \"pane_id\": \"w1:p1\", \"workspace_id\": \"w1\", \"cwd\": \"/tmp/alpha\", \"agent_status\": \"idle\"},
+    {\"agent\": \"claude\", \"pane_id\": \"w1:p2\", \"workspace_id\": \"w1\", \"cwd\": \"/tmp/alpha\", \"agent_status\": \"idle\"},
+    {\"agent\": \"codex\", \"pane_id\": \"w1:p3\", \"workspace_id\": \"w1\", \"cwd\": \"/tmp/alpha\", \"agent_status\": \"working\"},
+]
+rows = m._transfer_build_rows(agents, src_pane=\"w1:p1\")
+
+# AI icon appears at the right end of the Optional note textbox, and layout coords match rendered button
+frame_idle = m.render_transfer(agents, rows, 2, agents[0], agents[1], \"confirm\", \"\", 2000, 100, 24, note=\"hello\")
+plain_idle = [m._transfer_strip_ansi(ln) for ln in frame_idle]
+lay_idle = m._transfer_ai_box_layout(100, False)
+mid_row = plain_idle[lay_idle[\"row_start\"]]  # 1-indexed row_start+1 == 0-indexed row_start
+assert \"✦\" in mid_row[lay_idle[\"col_start\"] - 1:lay_idle[\"col_end\"]]
+assert \"✦ AI\" not in mid_row
+assert \"hello\" in mid_row
+
+# Working warning shifts the box down by 2 rows; layout stays aligned
+frame_warn = m.render_transfer(agents, rows, 3, agents[0], agents[2], \"confirm\", \"\", 2000, 100, 24, note=\"edit me\")
+plain_warn = [m._transfer_strip_ansi(ln) for ln in frame_warn]
+lay_warn = m._transfer_ai_box_layout(100, True)
+assert lay_warn[\"row_start\"] == lay_idle[\"row_start\"] + 2
+assert \"✦\" in plain_warn[lay_warn[\"row_start\"]][lay_warn[\"col_start\"] - 1:lay_warn[\"col_end\"]]
+
+# Loading state renders animated spinner and agent kind
+frame_load = m.render_transfer(agents, rows, 2, agents[0], agents[1], \"confirm\", \"\", 2000, 100, 24, ai_loading=True, ai_tick=1)
+joined_load = m._transfer_strip_ansi(\"\n\".join(frame_load))
+assert \"Generating note with claude\" in joined_load and m.TRANSFER_SPINNER[1] in joined_load
+
+# Long note wraps onto multiple lines inside the textbox instead of horizontally scrolling
+long_note = \"Working on branch fix-auth-lineage to fix a backend gap where final answers using custom query results are saved without linked verified lineage, causing the Exploratory badge to be missing.\"
+frame_wrap = m.render_transfer(agents, rows, 2, agents[0], agents[1], \"confirm\", \"\", 2000, 80, 24, note=long_note)
+joined_wrap = m._transfer_strip_ansi(\"\n\".join(frame_wrap))
+assert \"Working on branch\" in joined_wrap and \"badge to be missing.\" in joined_wrap
+wlines, _, _ = m._transfer_wrap_note(long_note, len(long_note), 68)
+assert len(wlines) >= 3
+assert m._transfer_move_cursor_vert(long_note, len(long_note), 68, -1) < len(long_note)
+
+# _transfer_clean_ai_note strips ANSI, collapses lines, and removes surrounding quotes
+assert m._transfer_clean_ai_note(\"\x1b[32m\\\"Fixed auth bug.\nRun tests next.\\\"\x1b[0m\") == \"Fixed auth bug. Run tests next.\"
+
+# _transfer_ai_cmd maps TO agent kind to one-shot CLI
+with patch.object(m.shutil, \"which\", return_value=\"/usr/bin/fake\"):
+    argv, stdin_t = m._transfer_ai_cmd(\"claude\", \"prompt text\")
+    assert argv[0] == \"claude\" and \"-p\" in argv and stdin_t == \"prompt text\"
+    argv2, stdin_t2 = m._transfer_ai_cmd(\"codex\", \"prompt text\")
+    assert argv2[:2] == [\"codex\", \"exec\"] and stdin_t2 == \"prompt text\"
+    argv3, stdin_t3 = m._transfer_ai_cmd(\"agy\", \"prompt text\")
+    assert argv3[0] == \"agy\" and \"-p=prompt text\" in argv3 and stdin_t3 is None
+try:
+    m._transfer_ai_cmd(\"unknown-bot\", \"p\")
+    raise AssertionError(\"should reject unknown agent\")
+except RuntimeError as e:
+    assert \"does not support\" in str(e)
+
+# _transfer_generate_note reads source context and runs the selected TO agent CLI
+fake_ai = subprocess.CompletedProcess([\"claude\"], 0, \"Finished login API; next add unit tests.\n\", \"\")
+with patch.object(m, \"_transfer_read_context\", return_value=\"\x1b[32mworking on login API\x1b[0m\"), \
+     patch.object(m.shutil, \"which\", return_value=\"/usr/bin/claude\"), \
+     patch.object(m.subprocess, \"run\", return_value=fake_ai) as mrun:
+    note = m._transfer_generate_note(agents[0], agents[1], 2000)
+    assert note == \"Finished login API; next add unit tests.\"
+    assert mrun.call_args[0][0][0] == \"claude\"
+    assert \"working on login API\" in mrun.call_args[1][\"input\"]
+
+# _transfer_ai_error skips warning/session_id noise and surfaces stderr errors on empty RC=0 stdout
+assert m._transfer_ai_error(\"billing error\", \"Warning: token expiring\", \"fallback\") == \"billing error\"
+assert m._transfer_ai_error(\"provider down\", \"session_id: abc\", \"fallback\") == \"provider down\"
+fake_amp_err = subprocess.CompletedProcess([\"amp\"], 0, \"\", \"Error: model unsupported\n\")
+with patch.object(m, \"_transfer_read_context\", return_value=\"ctx\"), \
+     patch.object(m.shutil, \"which\", return_value=\"/usr/bin/amp\"), \
+     patch.object(m.subprocess, \"run\", return_value=fake_amp_err):
+    try:
+        m._transfer_generate_note(agents[0], {\"agent\": \"amp\", \"pane_id\": \"w1:p9\"}, 2000)
+        raise AssertionError(\"should raise on empty stdout with stderr error\")
+    except RuntimeError as e:
+        assert \"model unsupported\" in str(e)
+"
+'
+
 echo; echo "passed $pass, failed $fail"
 [ $fail -eq 0 ]
